@@ -193,7 +193,7 @@ mod tests {
     fn instruction_docs_json() {
         use std::fs;
 
-        let expected = fs::read_to_string("docs.json").expect("Missing docs.json");
+        let expected = fs::read_to_string("../docs/instructions/docs.json").expect("Missing docs.json");
         let current = {
             let docs = Docs {
                 instructions: OpCode::get_docs(),

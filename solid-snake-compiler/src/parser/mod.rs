@@ -8,8 +8,8 @@ use std::fmt;
 
 use crate::ast::Span;
 use crate::error_reporting::{CompileError, CompileErrorList};
-use crate::new_parser::error::ParseError;
-use crate::new_parser::lexer::token::{Spanned, Token};
+use crate::parser::error::ParseError;
+use crate::parser::lexer::token::{Spanned, Token};
 
 pub type ParseResult<T> = Result<T, ParseError>;
 
@@ -193,9 +193,9 @@ impl TokenStream<'_> {
 #[cfg(test)]
 mod tests {
     use crate::assert_text_eq;
-    use crate::new_parser::{lexer::error::LexingError, *};
+    use crate::parser::{lexer::error::LexingError, *};
     use crate::{
-        new_parser::{lexer::lex, statement::parse_program},
+        parser::{lexer::lex, statement::parse_program},
         preprocessor::preprocess_indentation,
     };
 

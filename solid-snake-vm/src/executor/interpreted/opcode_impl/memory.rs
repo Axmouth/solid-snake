@@ -66,7 +66,7 @@ pub fn allocate_handler(
 
     debug!(
         "Allocate: Section with R{} ({}) bytes, store pointer to R{} ({})",
-        reg_target, section_idx, reg_size, size
+        reg_size, size, reg_target, section_idx
     );
 
     executor
@@ -119,12 +119,11 @@ pub fn memcpy_handler(
     );
 
     let src = executor.heap().section(src_idx as usize)?;
-    println!("src len {}", src.len());
+
     let src_bytes = src
         .bytes_n_with_offset(size as usize, src_offset as usize)?
         .to_vec();
     let dest = executor.heap_mut().section_mut(dest_idx as usize)?;
-    println!("dest len {}", dest.len());
 
     let dest_bytes = dest.bytes_n_with_offset_mut(size as usize, dest_offset as usize)?;
 

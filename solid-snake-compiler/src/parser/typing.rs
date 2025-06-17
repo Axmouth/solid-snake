@@ -1,6 +1,6 @@
 use crate::ast::{IntermediateEnumVariant, IntermediateType};
-use crate::new_parser::lexer::token::{Spanned, Token};
-use crate::new_parser::{ParseContext, ParseError, ParseResult, TokenStream};
+use crate::parser::lexer::token::{Spanned, Token};
+use crate::parser::{ParseContext, ParseError, ParseResult, TokenStream};
 
 use std::collections::BTreeMap;
 
@@ -390,8 +390,8 @@ pub fn parse_enum_body(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::new_parser::TokenStream;
-    use crate::new_parser::lexer::lex;
+    use crate::parser::TokenStream;
+    use crate::parser::lexer::lex;
     use crate::preprocessor::preprocess_indentation;
 
     fn parse_type_from_str(input: &str) -> (IntermediateType, Vec<ParseError>) {

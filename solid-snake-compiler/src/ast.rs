@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::{error_reporting::CompileError, new_parser::lexer::token::Token, parser::Rule};
+use crate::{error_reporting::CompileError, parser::lexer::token::Token};
 
 #[derive(Debug)]
 pub struct ASTNodeContainer {
@@ -518,22 +518,6 @@ pub struct Span {
     pub column: usize,
     pub start: usize, // byte offset
     pub end: usize,   // byte offset
-}
-
-impl Span {
-    pub fn from_pair(pair: &pest::iterators::Pair<Rule>) -> Self {
-        let span = pair.as_span();
-        let (line, column) = pair.line_col();
-        let start = span.start();
-        let end = span.end();
-
-        Span {
-            line,
-            column,
-            end,
-            start,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

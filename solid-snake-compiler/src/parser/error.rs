@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::ast::Span;
 use crate::error_reporting::CompileError;
-use crate::new_parser::lexer::token::{Spanned, Token};
+use crate::parser::lexer::token::{Spanned, Token};
 
 use super::StreamError;
 use super::lexer::error::LexingError;
@@ -16,6 +16,12 @@ pub struct ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.message)
+    }
+}
+
+impl From<ParseError> for CompileError {
+    fn from(error: ParseError) -> CompileError {
+        error.to_compile_error()
     }
 }
 

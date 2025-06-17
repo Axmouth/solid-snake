@@ -1,0 +1,6 @@
+[package]
+name = "solid-snake-bytecode-file-format"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]

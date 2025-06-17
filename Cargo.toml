@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "solid-snake-bytecode-file-format",
     "solid-snake-compiler",
     "solid-snake-vm",
     "solid-snake-vm-macros",

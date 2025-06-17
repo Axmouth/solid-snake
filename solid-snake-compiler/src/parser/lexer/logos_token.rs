@@ -1,6 +1,6 @@
 use crate::{
     ast::Span,
-    new_parser::lexer::error::{LexingError, LexingErrorKind},
+    parser::lexer::error::{LexingError, LexingErrorKind},
 };
 use logos::{Lexer, Logos};
 

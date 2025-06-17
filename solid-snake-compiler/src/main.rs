@@ -2,7 +2,6 @@ pub mod ast;
 pub mod bytecode_gen;
 pub mod error_reporting;
 pub mod intermediate_pass1;
-pub mod new_parser;
 pub mod parser;
 pub mod preprocessor;
 #[cfg(test)]
@@ -14,14 +13,14 @@ use bytecode_gen::lower_ir_to_bytecode_stage_one;
 use colored::Colorize;
 use error_reporting::report_error;
 use intermediate_pass1::analyze_ast;
-use parser::{Rule, SolidSnakeParser, build_ast};
 use preprocessor::{PreprocessResult, preprocess_indentation};
 
-use pest::Parser;
 use solid_snake_vm::{
     executor::{ext::VmExecutorExt, interpreted::implimentation::VmInterpretedExecutor},
     opcodes::{DecodedInstruction, UnprocessedInstruction},
 };
+
+use crate::parser::{lexer::{error::LexingError, token::{Spanned, Token}}, statement::parse_program, TokenStream};
 
 // TODO unary op type checking?
 fn main() {
@@ -36,25 +35,17 @@ fn main() {
     // TODO report pest errors in same way
     match preprocess_indentation(&source) {
         Ok(preprocessed) => {
-            // println!("{}", preprocessed.transformed);
-            match SolidSnakeParser::parse(Rule::Program, &preprocessed.transformed) {
-                Ok(pairs) => {
-                    // dbg!(&pairs);
-                    let (ast, errors_list, _) = build_ast(pairs, 0);
-
-                    // dbg!(&ast);
-
-                    let mut context = analyze_ast(&ast);
-                    context.errors_mut().extend(errors_list);
-
-                    // dbg!(context.ir());
-                    for ir in context.ir() {
-                        // println!("{ir}");
-                    }
-                    // dbg!(context.var_type_map());
-                    // dbg!(&scope_errors);
-
-                    // dbg!(use_map);
+            let lexed: Vec<Result<Spanned<Token>, LexingError>> = parser::lexer::lex(&preprocessed.transformed);
+            let (tokens, lex_errors): (Vec<_>, Vec<_>) = lexed.into_iter().partition(Result::is_ok);
+            let lex_errors: Vec<_> = lex_errors.into_iter().filter_map(Result::err).map(|e| e.to_compile_error()).collect();
+            let tokens: Vec<Spanned<Token>> = tokens.into_iter().map(Result::unwrap).collect();
+            let mut stream = TokenStream::new(tokens);
+            let (ast, parse_errors) = parse_program(&mut stream);
+            let parse_errors: Vec<_> = parse_errors.into_iter().map(|e| e.into()).collect();
+            let mut context = analyze_ast(&ast);
+            context.errors_mut().extend(lex_errors);
+            context.errors_mut().extend(parse_errors);
+            
 
                     let var_count = context.var_count();
 
@@ -105,12 +96,6 @@ fn main() {
 
                     vm.execute_processeded_bytecode(&processed_bytecode)
                         .unwrap();
-                }
-                Err(e) => {
-                    // TODO : Also use ariadne here
-                    eprintln!("Syntax Error: {}", e);
-                }
-            }
         }
         Err(errors) => {
             let preprocessed = PreprocessResult {

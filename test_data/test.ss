@@ -6,5 +6,5 @@ while x < 10:
     let z = 10
     x = 2 + x - 1
     s = s + "dd"
-    continue
-    break
+    # continue
+    # break

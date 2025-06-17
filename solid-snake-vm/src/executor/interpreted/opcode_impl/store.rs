@@ -143,18 +143,19 @@ fn store_constant_array_handler(
         .get_constant(const_id as usize)
         .ok_or(VmExecutionError::NullPointerException)?
         .to_vec();
+    let constant_bytes_len = constant_bytes.len();
     let alloc_size: usize = size_of::<u64>() + constant_bytes.len();
     let section_idx = executor.heap_mut().alloc(alloc_size)?;
 
     debug!(
-        "StoreConstantArray: Store Constant {} to R{} ({})",
-        const_id, reg_ptr, section_idx
+        "StoreConstantArray: Store Constant {} to R{} ({}), of size {} bytes, section index {}",
+        const_id, reg_ptr, section_idx, constant_bytes_len, section_idx
     );
 
     let section = executor.heap_mut().section_mut(section_idx)?;
     let target = section.bytes_n_mut(size_of::<u64>())?;
 
-    target.copy_from_slice(&alloc_size.to_be_bytes());
+    target.copy_from_slice(&constant_bytes_len.to_be_bytes());
 
     let target = section.bytes_n_with_offset_mut(constant_bytes.len(), size_of::<u64>())?;
 

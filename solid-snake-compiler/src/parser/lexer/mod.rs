@@ -5,9 +5,9 @@ pub mod token;
 use logos::Logos;
 
 use crate::ast::Span;
-use crate::new_parser::lexer::error::LexingError;
-use crate::new_parser::lexer::logos_token::LogosToken;
-use crate::new_parser::lexer::token::{Spanned, Token};
+use crate::parser::lexer::error::LexingError;
+use crate::parser::lexer::logos_token::LogosToken;
+use crate::parser::lexer::token::{Spanned, Token};
 
 /// Convert source into `Vec<Spanned<Token>>`, preserving span info.
 #[inline(always)]
@@ -101,9 +101,9 @@ mod tests {
     // Hex / binary numbers	❌ Not supported yet	Add later if needed
     // Identifiers with Unicode	❌ Not supported yet	Might want to reject explicitly
     use super::*;
-    use crate::new_parser::lexer::error::{LexingError, LexingErrorKind};
-    use crate::new_parser::lexer::lex;
-    use crate::new_parser::lexer::token::{Spanned, Token};
+    use crate::parser::lexer::error::{LexingError, LexingErrorKind};
+    use crate::parser::lexer::lex;
+    use crate::parser::lexer::token::{Spanned, Token};
 
     use test_case::test_case;
 

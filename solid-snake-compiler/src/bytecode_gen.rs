@@ -398,6 +398,7 @@ fn lower_expr_to_bytecode_stage_one(
         }
         // TODO StoreArrayImmediate?
         TypedIRExpr::String(val) => {
+            // TODO: Allocate string constants once and reuse them
             let mut new_constant: Vec<u8> = Vec::with_capacity(val.len() + size_of::<u64>());
             let length_bytes = (val.len() as u64).to_be_bytes();
             new_constant.extend(length_bytes);

@@ -1,8 +1,8 @@
 use crate::ast::{ASTNode, ASTNodeContainer, Expr, IfGroup, Span, VarName};
 use crate::error_reporting::CompileErrorList;
-use crate::new_parser::expression::parse_expr;
-use crate::new_parser::lexer::token::{Spanned, Token};
-use crate::new_parser::{ParseContext, ParseError, ParseResult, TokenStream};
+use crate::parser::expression::parse_expr;
+use crate::parser::lexer::token::{Spanned, Token};
+use crate::parser::{ParseContext, ParseError, ParseResult, TokenStream};
 
 use super::typing::parse_type;
 

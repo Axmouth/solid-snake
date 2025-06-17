@@ -1,6 +1,6 @@
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use solid_snake_compiler::{
-    new_parser::{TokenStream, lexer::lex, statement::parse_program},
+    parser::{TokenStream, lexer::lex, statement::parse_program},
     preprocessor::preprocess_indentation,
 };
 

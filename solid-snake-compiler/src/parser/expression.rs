@@ -1,6 +1,6 @@
 use crate::ast::{BinaryOp, Expr, Span, UnaryOp};
-use crate::new_parser::lexer::token::Token;
-use crate::new_parser::{ParseError, ParseResult, TokenStream};
+use crate::parser::lexer::token::Token;
+use crate::parser::{ParseError, ParseResult, TokenStream};
 
 use super::ParseContext;
 

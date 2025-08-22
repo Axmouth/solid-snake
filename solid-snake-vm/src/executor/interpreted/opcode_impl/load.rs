@@ -1,11 +1,12 @@
 use log::debug;
 use paste::paste;
 
+use crate::define_instruction;
 use crate::executor::ext::VmExecutionError;
 use crate::executor::interpreted::implimentation::{
     RegisterFileExt, VmHeapExt, VmInterpretedExecutor, VmMemorySectionExt,
 };
-use crate::executor::interpreted::opcode_decoder::{FromBytes, RegisterType};
+use crate::executor::interpreted::opcode_decoder::{FromBytes, PtrRegisterType, RegisterType};
 
 macro_rules! impl_load_immediate {
     ($opcode:ident, $ty:ty) => {
@@ -33,7 +34,7 @@ macro_rules! impl_load_immediate {
 
                 executor
                     .registers_mut()
-                    .set_register_value(reg, val)?;
+                    .set_value(reg, val)?;
                 Ok(())
             }
         }
@@ -74,10 +75,10 @@ macro_rules! impl_load_indirect {
                 let (reg_ptr, dest) = args;
 
                 // TODO
-                // let addr: usize = executor.register_file.get_register_value(reg_ptr as usize)?;
+                // let addr: usize = executor.register_file.get_value(reg_ptr as usize)?;
                 // let val = executor.memory.read_value::<$ty>(addr)?;
 
-                // executor.register_file.set_register_value(dest as usize, val)?;
+                // executor.register_file.set_value(dest as usize, val)?;
                 Ok(())
             }
         }
@@ -104,7 +105,7 @@ macro_rules! impl_load_from_imm_addr {
                 concat!("Loads a ", stringify!($ty), " value from the specified immediate memory address."),
                 [
                     (reg_dest: RegisterType, "Target register to store the loaded value"),
-                    (addr: u64, "Immediate memory address to read from")
+                    (addr: PtrRegisterType, "Immediate memory address to read from")
                 ],
                 [DataMovement, Memory],
                 [<$opcode handler>]
@@ -120,7 +121,7 @@ macro_rules! impl_load_from_imm_addr {
 
                 // TODO
                 // let val = executor.memory.read_value::<$ty>(addr as usize)?;
-                // executor.register_file.set_register_value(reg_dest as usize, val)?;
+                // executor.register_file.set_value(reg_dest as usize, val)?;
 
                 Ok(())
             }
@@ -147,7 +148,7 @@ macro_rules! impl_load_indirect_with_offset {
                 concat!("Loads a ", stringify!($ty), " value from a memory section with a runtime-computed offset."),
                 [
                     (reg_dest: RegisterType, "Target register to store the loaded value"),
-                    (reg_ptr: RegisterType, "Register holding section index"),
+                    (reg_ptr: PtrRegisterType, "Register holding section index"),
                     (reg_offset: RegisterType, "Register holding byte offset within section")
                 ],
                 [DataMovement, Memory],
@@ -163,8 +164,8 @@ macro_rules! impl_load_indirect_with_offset {
                 let (reg_dest, reg_ptr, reg_offset) = args;
 
 
-                let section_idx: u64 = executor.registers().get_register_value(reg_ptr)?;
-                let offset: u64 = executor.registers().get_register_value(reg_offset)?;
+                let section_idx: u64 = executor.registers().get_value(reg_ptr)?;
+                let offset: u64 = executor.registers().get_value(reg_offset)?;
 
                 debug!("Load: Indirectly {} R{} <= From address R{} ({}) with offset R{} ({})", stringify!($ty), reg_dest, reg_ptr, section_idx, reg_offset, offset);
 
@@ -172,7 +173,7 @@ macro_rules! impl_load_indirect_with_offset {
                 let bytes = mem_section.bytes_n_with_offset(std::mem::size_of::<$ty>(), offset as usize)?;
 
                 let value = <$ty as FromBytes>::from_be_bytes(bytes);
-                executor.registers_mut().set_register_value(reg_dest, value)?;
+                executor.registers_mut().set_value(reg_dest, value)?;
 
                 Ok(())
             }
@@ -190,5 +191,142 @@ impl_load_indirect_with_offset!(LoadIndirectWithOffsetI32, i32);
 impl_load_indirect_with_offset!(LoadIndirectWithOffsetI64, i64);
 impl_load_indirect_with_offset!(LoadIndirectWithOffsetF32, f32);
 impl_load_indirect_with_offset!(LoadIndirectWithOffsetF64, f64);
+
+#[inline(always)]
+pub fn load_from_immediate_with_offset_ref(
+    executor: &mut VmInterpretedExecutor,
+    args: LoadFromImmediateWithOffsetRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (section_idx_reg, reg_value, reg_offset) = args;
+
+    let section_idx: u64 = executor.registers().get_ptr(section_idx_reg)?;
+    let offset: u64 = executor.registers().get_value(reg_offset)?;
+    debug!(
+        "LoadFromImmediateWithOffsetRef: Load from section {section_idx} with offset R{reg_offset} ({offset})
+        to R{reg_value}"
+    );
+    let section = executor.heap().section(section_idx as usize)?;
+    let bytes = section.bytes_n_with_offset(size_of::<u64>(), offset as usize)?;
+    let value = u64::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::InvalidMemoryAccess)?,
+    );
+    executor.registers_mut().set_ptr(reg_value, value)?;
+    debug!("Loaded value: R{reg_value} = {value}");
+    Ok(())
+}
+
+#[inline(always)]
+pub fn load_from_immediate_ref(
+    executor: &mut VmInterpretedExecutor,
+    args: LoadFromImmediateRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (section_idx_reg, reg_value) = args;
+    
+    let section_idx: u64 = executor.registers().get_ptr(section_idx_reg)?;
+    let section = executor.heap_mut().section_mut(section_idx as usize)?;
+    let bytes = section.bytes_n_mut(size_of::<u64>())?;
+    let value = u64::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::InvalidMemoryAccess)?,
+    );
+    executor.registers_mut().set_ptr(reg_value, value)?;
+    debug!("Loaded value: R{reg_value} = {value}");
+    Ok(())
+}
+
+#[inline(always)]
+pub fn load_indirect_with_offset_ref(
+    executor: &mut VmInterpretedExecutor,
+    args: LoadIndirectWithOffsetRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (section_idx_reg, reg_value, reg_offset) = args;
+    
+    let section_idx: u64 = executor.registers().get_ptr(section_idx_reg)?;
+    let offset: u64 = executor.registers().get_value(reg_offset)?;
+    debug!(
+        "LoadIndirectWithOffsetRef: Load from section {section_idx} with offset R{reg_offset} ({offset})
+        to R{reg_value}"
+    );
+    let section = executor.heap().section(section_idx as usize)?;
+    let bytes = section.bytes_n_with_offset(size_of::<u64>(), offset as usize)?;
+    let value = u64::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::InvalidMemoryAccess)?,
+    );
+    executor.registers_mut().set_ptr(reg_value, value)?;
+    debug!("Loaded value: R{reg_value} = {value}");
+    Ok(())
+}
+
+#[inline(always)]
+pub fn load_indirect_ref(
+    executor: &mut VmInterpretedExecutor,
+    args: LoadIndirectRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (section_idx_reg, reg_value) = args;
+    
+    let section_idx: u64 = executor.registers().get_ptr(section_idx_reg)?;
+    debug!("LoadIndirectRef: Load from section {section_idx} to R{reg_value}");
+    let section = executor.heap_mut().section_mut(section_idx as usize)?;
+    let bytes = section.bytes_n_mut(size_of::<u64>())?;
+    let value = u64::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::InvalidMemoryAccess)?,
+    );
+    executor.registers_mut().set_ptr(reg_value, value)?;
+    debug!("Loaded value: R{reg_value} = {value}");
+    Ok(())
+}
+
+define_instruction!(
+    LoadFromImmediateWithOffsetRef,
+    "Loads a pointer from a heap section at an immediate index with an offset applied to the base address into a register",
+    [
+        (reg_section_idx: PtrRegisterType, "Immediate index of the heap section"),
+        (reg_value: RegisterType, "Register to store the loaded value"),
+        (reg_offset: RegisterType, "Register containing the byte offset within the section")
+    ],
+    [Memory],
+    load_from_immediate_with_offset_ref
+);
+
+define_instruction!(
+    LoadFromImmediateRef,
+    "Loads a pointer from a heap section at an immediate index into a register",
+    [
+        (reg_section_idx: PtrRegisterType, "Immediate index of the heap section"),
+        (reg_value: RegisterType, "Register to store the loaded value")
+    ],
+    [Memory],
+    load_from_immediate_ref
+);
+
+define_instruction!(
+    LoadIndirectWithOffsetRef,
+    "Loads a pointer from a heap section at an index with an offset applied to the base address into a register",
+    [
+        (reg_section_idx: PtrRegisterType, "Index of the heap section"),
+        (reg_value: RegisterType, "Register to store the loaded value"),
+        (reg_offset: RegisterType, "Register containing the byte offset within the section")
+    ],
+    [Memory],
+    load_indirect_with_offset_ref
+);
+
+define_instruction!(
+    LoadIndirectRef,
+    "Loads a pointer from a heap section at an index into a register",
+    [
+        (reg_section_idx: PtrRegisterType, "Index of the heap section"),
+        (reg_value: RegisterType, "Register to store the loaded value")
+    ],
+    [Memory],
+    load_indirect_ref
+);
 
 // todo more instrs, tests

@@ -55,7 +55,7 @@ pub fn jumpif(
 ) -> Result<(), VmExecutionError> {
     let (target, reg_val) = args;
 
-    let val: u8 = executor.registers().get_register_value(reg_val)?;
+    let val: u8 = executor.registers().get_value(reg_val)?;
 
     debug!("Jump: To {target} if u8 R{reg_val} ({val}) is true");
 
@@ -73,7 +73,7 @@ pub fn jumpiffalse(
 ) -> Result<(), VmExecutionError> {
     let (target, reg_val) = args;
 
-    let val: u8 = executor.registers().get_register_value(reg_val)?;
+    let val: u8 = executor.registers().get_value(reg_val)?;
 
     debug!("Jump: To {target} if u8 R{reg_val} ({val}) is false");
 

@@ -2,7 +2,7 @@
 
 use crate::ast::Span;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Token<'source> {
     // Grouped logically
     Int(&'source str),
@@ -73,7 +73,7 @@ pub enum Token<'source> {
     Comment(&'source str),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spanned<T> {
     pub node: T,
     pub span: Span,

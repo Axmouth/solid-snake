@@ -109,11 +109,11 @@ impl fmt::Display for StreamErrorKind {
 impl TokenStream<'_> {
     #[inline(always)]
     #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Option<&Spanned<Token>> {
+    pub fn next(&mut self) -> Option<Spanned<Token>> {
         self.skip_comment();
         let tok = self.tokens.get(self.pos);
         self.pos += 1;
-        tok
+        tok.copied()
     }
 
     #[inline(always)]
@@ -142,7 +142,7 @@ impl TokenStream<'_> {
     }
 
     #[inline(always)]
-    pub fn peek(&self) -> Option<&Spanned<Token>> {
+    pub fn peek(&self) -> Option<Spanned<Token>> {
         let mut offset = 0;
         if let Some(Spanned {
             node: Token::Comment(..),
@@ -151,7 +151,7 @@ impl TokenStream<'_> {
         {
             offset += 1;
         }
-        self.tokens.get(self.pos + offset)
+        self.tokens.get(self.pos + offset).copied()
     }
 
     #[inline(always)]

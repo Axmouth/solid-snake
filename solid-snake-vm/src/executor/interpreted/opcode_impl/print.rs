@@ -36,7 +36,7 @@ fn print_raw(
 
     let text: Cow<str> = String::from_utf8_lossy(bytes);
 
-    print!("{}", text);
+    print!("{text}");
 
     Ok(())
 }

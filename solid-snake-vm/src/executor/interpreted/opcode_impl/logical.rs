@@ -27,8 +27,8 @@ macro_rules! impl_logical_binop {
                    $crate::executor::interpreted::opcode_decoder::RegisterType),
         ) -> Result<(), VmExecutionError> {
             let (dest, reg1, reg2) = args;
-            let v1: u64 = executor.registers().get_register_value(reg1)?;
-            let v2: u64 = executor.registers().get_register_value(reg2)?;
+            let v1: u64 = executor.registers().get_value(reg1)?;
+            let v2: u64 = executor.registers().get_value(reg2)?;
             let r = ((v1 != 0) $op (v2 != 0)) as u8;
 
 
@@ -44,7 +44,7 @@ macro_rules! impl_logical_binop {
                 r
             );
 
-            executor.registers_mut().set_register_value(dest, r)?;
+            executor.registers_mut().set_value(dest, r)?;
             Ok(())
         }
     };
@@ -67,15 +67,14 @@ fn logical_not(
     args: (RegisterType, RegisterType),
 ) -> Result<(), VmExecutionError> {
     let (dest, source) = args;
-    let v: u64 = executor.registers().get_register_value(source)?;
+    let v: u64 = executor.registers().get_value(source)?;
     let result = (v == 0) as u8;
 
     debug!(
-        "LogicalNot: R{} <= ! R{} ({}) = {}",
-        dest, source, v, result
+        "LogicalNot: R{dest} <= ! R{source} ({v}) = {result}"
     );
 
-    executor.registers_mut().set_register_value(dest, result)?;
+    executor.registers_mut().set_value(dest, result)?;
     Ok(())
 }
 

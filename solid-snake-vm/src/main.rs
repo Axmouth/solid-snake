@@ -127,7 +127,7 @@ Halt 0                        ; R10 = F(80)
         total += duration.as_nanos();
     }
 
-    let res: i64 = vm.registers().get_register_value(11_u8).unwrap();
+    let res: i64 = vm.registers().get_value(11_u8).unwrap();
     println!(
         "VM avg over {n_iter} runs: {} ns ({})",
         total / (n_iter as u128),
@@ -205,7 +205,7 @@ fib_base_case:
         total += duration.as_nanos();
     }
 
-    let res: i64 = vm.registers().get_register_value(0_u8).unwrap();
+    let res: i64 = vm.registers().get_value(0_u8).unwrap();
     println!(
         "VM recursive avg over {n_iter} runs: {} ns ({})",
         total / (n_iter as u128),

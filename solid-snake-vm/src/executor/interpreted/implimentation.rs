@@ -180,22 +180,37 @@ impl VmHeapExt for VmHeap {
 }
 
 pub trait RegisterFileExt<T: RegisterValue, R: Into<usize>> {
-    fn get_register_value(&self, idx: R) -> Result<T, VmExecutionError>;
-    fn set_register_value(&mut self, idx: R, value: T) -> Result<(), VmExecutionError>;
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct RegisterFile {
-    pub raw: [u64; 128],
+    fn get_value(&self, idx: R) -> Result<T, VmExecutionError>;
+    fn set_value(&mut self, idx: R, value: T) -> Result<(), VmExecutionError>;
 }
 
 pub const MAX_REGISTERS: usize = 128;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RegisterFile {
+    pub raw: [u64; MAX_REGISTERS],
+    pub ptr: [u64; MAX_REGISTERS],
+}
 
 impl RegisterFile {
     pub fn new() -> Self {
         Self {
             raw: [0u64; MAX_REGISTERS],
+            ptr: [0u64; MAX_REGISTERS],
         }
+    }
+
+    pub fn get_ptr<R>(&self, idx: R) -> Result<u64, VmExecutionError> where R: Into<usize> {
+        let idx: usize = idx.into();
+        assert!(self.ptr.len() > idx);
+        Ok(self.ptr[idx])
+    }
+
+    pub fn set_ptr<R>(&mut self, idx: R, value: u64) -> Result<(), VmExecutionError> where R: Into<usize> {
+        let idx: usize = idx.into();
+        assert!(self.ptr.len() > idx);
+        self.ptr[idx] = value;
+        Ok(())
     }
 }
 
@@ -223,13 +238,13 @@ impl_register_value_ext!(i32);
 impl_register_value_ext!(i64);
 
 impl<T: RegisterValue, R: Into<usize>> RegisterFileExt<T, R> for RegisterFile {
-    fn get_register_value(&self, idx: R) -> Result<T, VmExecutionError> {
+    fn get_value(&self, idx: R) -> Result<T, VmExecutionError> {
         let idx: usize = idx.into();
         assert!(self.raw.len() > idx);
         Ok(RegisterValue::from_u64(self.raw[idx]))
     }
 
-    fn set_register_value(&mut self, idx: R, value: T) -> Result<(), VmExecutionError> {
+    fn set_value(&mut self, idx: R, value: T) -> Result<(), VmExecutionError> {
         let idx: usize = idx.into();
         assert!(self.raw.len() > idx);
         self.raw[idx] = value.to_u64();

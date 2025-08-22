@@ -13,7 +13,7 @@ fn main() -> std::io::Result<()> {
     let mut json_file = File::create("./docs/instructions/docs.json")?;
     json_file.write_all(docs.to_json().as_bytes())?;
 
-    println!("Documentation generated successfully in INSTRUCTIONS.md and docs.json");
+    println!("✅ Documentation generated successfully in INSTRUCTIONS.md and docs.json");
 
     let template = fs::read_to_string("./solid-snake-vm/instructions.docs.template.html").expect("Failed to read template.html");
     let docs = fs::read_to_string("./docs/instructions/docs.json").expect("Failed to read docs.json");

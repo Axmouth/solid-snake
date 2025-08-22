@@ -515,7 +515,7 @@ pub enum OpCode {
     DebugPrintU16 = 2001,
     DebugPrintU32 = 2002,
     DebugPrintU64 = 2003,
-    DebugPrintI8 = 20004,
+    DebugPrintI8 = 2004,
     DebugPrintI16 = 2005,
     DebugPrintI32 = 2006,
     DebugPrintI64 = 2007,
@@ -525,6 +525,15 @@ pub enum OpCode {
     // TODO : import for bytecode modules
     // TODO : import for ffi extensions
     // TODO : threading (fork, join?)
+
+    StoreFromImmediateWithOffsetRef = 3000,
+    StoreFromImmediateRef = 3001,
+    StoreIndirectWithOffsetRef = 3002,
+    StoreIndirectRef = 3003,
+    LoadFromImmediateWithOffsetRef = 3004,
+    LoadFromImmediateRef = 3005,
+    LoadIndirectWithOffsetRef = 3006,
+    LoadIndirectRef = 3007,
 }
 
 impl OpCode {

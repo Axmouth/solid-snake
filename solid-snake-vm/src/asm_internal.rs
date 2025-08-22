@@ -130,7 +130,7 @@ impl VmTest {
     pub fn setup<T: RegisterValue + 'static>(mut self, value: T, reg: RegisterType) -> Self {
         self.vm
             .registers_mut()
-            .set_register_value(reg, value.to_u64())
+            .set_value(reg, value.to_u64())
             .expect("setup failed");
         self
     }
@@ -141,7 +141,7 @@ impl VmTest {
         reg: RegisterType,
     ) -> Self {
         self.expectations.push(Box::new(move |vm| {
-            let got: T = vm.registers().get_register_value(reg).unwrap();
+            let got: T = vm.registers().get_value(reg).unwrap();
             assert_eq!(got, expected, "Expected {:?}, got {:?}", expected, got);
         }));
         self
@@ -194,7 +194,7 @@ impl VmProgramTest {
     pub fn setup_register<T: RegisterValue>(mut self, value: T, reg: RegisterType) -> Self {
         self.vm
             .registers_mut()
-            .set_register_value(reg, value.to_u64())
+            .set_value(reg, value.to_u64())
             .expect("setup_register failed");
         self
     }
@@ -210,7 +210,7 @@ impl VmProgramTest {
         expected: T,
     ) -> Self {
         self.expectations.push(Box::new(move |vm| {
-            let got: T = vm.registers().get_register_value(reg).unwrap();
+            let got: T = vm.registers().get_value(reg).unwrap();
             assert_eq!(
                 got, expected,
                 "Expected R{} to be {:?}, got {:?}",

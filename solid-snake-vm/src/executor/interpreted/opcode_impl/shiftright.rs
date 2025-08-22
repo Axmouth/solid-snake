@@ -30,8 +30,8 @@ macro_rules! impl_shift_right_instruction {
                 args: [<$opcode Args>],
             ) -> Result<(), VmExecutionError> {
                 let (dest, val_reg, shift_reg) = args;
-                let value: $ty = executor.registers().get_register_value(val_reg)?;
-                let shift: u32 = executor.registers().get_register_value(shift_reg)?;
+                let value: $ty = executor.registers().get_value(val_reg)?;
+                let shift: u32 = executor.registers().get_value(shift_reg)?;
 
                 let result = value.wrapping_shr(shift);
 
@@ -46,7 +46,7 @@ macro_rules! impl_shift_right_instruction {
                     result
                 );
 
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
                 Ok(())
             }
         }

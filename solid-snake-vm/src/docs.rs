@@ -2,7 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{executor::interpreted::opcode_decoder::RegisterType};
+use crate::executor::interpreted::opcode_decoder::{PtrRegisterType, RegisterType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArgType {
@@ -17,7 +17,8 @@ pub enum ArgType {
     F32,
     F64,
     Bool,
-    Register
+    Register,
+    PtrRegister,
 }
 
 impl fmt::Display for ArgType {
@@ -52,6 +53,7 @@ impl_arg_type!(f32, F32);
 impl_arg_type!(f64, F64);
 impl_arg_type!(bool, Bool);
 impl_arg_type!(RegisterType, Register);
+impl_arg_type!(PtrRegisterType, PtrRegister);
 
 // TODO Use static strs?
 
@@ -165,17 +167,15 @@ impl Docs {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use crate::opcodes::OpCode;
+    use std::fs;
 
     use super::*;
 
     #[test]
-    fn instructions_docs_are_up_to_date() {
-        use std::fs;
-
+    fn instructions_docs_md_up_to_date() {
         let expected = fs::read_to_string("INSTRUCTIONS.md").expect("Missing INSTRUCTIONS.md");
         let current = {
             let docs = Docs {
@@ -190,9 +190,7 @@ mod tests {
     }
 
     #[test]
-    fn instruction_docs_json() {
-        use std::fs;
-
+    fn instruction_docs_json_up_to_date() {
         let expected = fs::read_to_string("../docs/instructions/docs.json").expect("Missing docs.json");
         let current = {
             let docs = Docs {

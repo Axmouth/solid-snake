@@ -28,8 +28,8 @@ macro_rules! impl_notequal_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "LessThan: R{} <= {} R{} ({}) < R{} ({})",
@@ -45,7 +45,7 @@ macro_rules! impl_notequal_instruction {
 
                 executor
                     .registers_mut()
-                    .set_register_value(dest, result)?;
+                    .set_value(dest, result)?;
 
                 Ok(())
             }
@@ -84,8 +84,8 @@ macro_rules! impl_notequal_float_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "NotEqual: R{} <= {} R{} ({}) != R{} ({})",
@@ -107,7 +107,7 @@ macro_rules! impl_notequal_float_instruction {
 
                 executor
                     .registers_mut()
-                    .set_register_value(dest, result)?;
+                    .set_value(dest, result)?;
 
                 Ok(())
             }

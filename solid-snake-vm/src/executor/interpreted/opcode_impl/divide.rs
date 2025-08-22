@@ -28,8 +28,8 @@ macro_rules! impl_div_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "Div: R{} <= {} R{} ({}) / R{} ({})",
@@ -43,12 +43,12 @@ macro_rules! impl_div_instruction {
 
                 if val2 == 0 {
                     executor.set_error(VmErrorCode::DivisionByZero as i64);
-                    executor.registers_mut().set_register_value(dest, $ty::default())?;
+                    executor.registers_mut().set_value(dest, $ty::default())?;
                     return Ok(());
                 }
 
                 let result = val1 / val2;
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
 
                 Ok(())
             }
@@ -88,8 +88,8 @@ macro_rules! impl_div_float_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "Div: R{} <= {} R{} ({}) / R{} ({})",
@@ -107,7 +107,7 @@ macro_rules! impl_div_float_instruction {
                     executor.set_error(VmErrorCode::FloatInvalidResult as i64);
                 }
 
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
                 Ok(())
             }
         }

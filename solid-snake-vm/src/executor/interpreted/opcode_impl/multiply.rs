@@ -29,8 +29,8 @@ macro_rules! impl_mul_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "Mul: R{} <= {} R{} ({}) * R{} ({})",
@@ -44,7 +44,7 @@ macro_rules! impl_mul_instruction {
 
                 let (result, overflowed) = val1.overflowing_mul(val2);
                 set_error_if!(executor, overflowed, VmErrorCode::Overflow);
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
 
                 Ok(())
             }
@@ -84,8 +84,8 @@ macro_rules! impl_mul_float_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, reg1, reg2) = args;
 
-                let val1: $ty = executor.registers().get_register_value(reg1)?;
-                let val2: $ty = executor.registers().get_register_value(reg2)?;
+                let val1: $ty = executor.registers().get_value(reg1)?;
+                let val2: $ty = executor.registers().get_value(reg2)?;
 
                 debug!(
                     "Mul: R{} <= {} R{} ({}) * R{} ({})",
@@ -103,7 +103,7 @@ macro_rules! impl_mul_float_instruction {
                     executor.set_error(VmErrorCode::FloatInvalidResult as i64);
                 }
 
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
                 Ok(())
             }
         }

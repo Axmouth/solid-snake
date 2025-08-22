@@ -1,6 +1,6 @@
 use crate::ast::{IntermediateEnumVariant, IntermediateType};
 use crate::parser::lexer::token::{Spanned, Token};
-use crate::parser::{ParseContext, ParseError, ParseResult, TokenStream};
+use crate::parser::{ParseContext, ParseError, TokenStream};
 
 use std::collections::BTreeMap;
 
@@ -118,7 +118,7 @@ fn parse_type_inner(stream: &mut TokenStream, ctx: &mut ParseContext) -> Interme
                     match &tok.node {
                         Token::Identifier(s) => (s.to_string(), tok.span),
                         _ => {
-                            ctx.record(ParseError::unexpected(tok, "identifier"));
+                            ctx.record(ParseError::unexpected(&tok, "identifier"));
                             return IntermediateType::Indeterminate;
                         }
                     }
@@ -192,7 +192,7 @@ fn parse_type_inner(stream: &mut TokenStream, ctx: &mut ParseContext) -> Interme
             todo!()
         }
         _ => {
-            ctx.record(ParseError::unexpected(tok, "type name or container"));
+            ctx.record(ParseError::unexpected(&tok, "type name or container"));
             return IntermediateType::Indeterminate;
         }
     };
@@ -255,7 +255,7 @@ pub fn parse_enum_body(
                     // okay, continue to parsing variant below
                 }
                 Some(tok) => {
-                    ctx.record(ParseError::unexpected(tok, "identifier after '|'"));
+                    ctx.record(ParseError::unexpected(&tok, "identifier after '|'"));
                     break;
                 }
                 None => {
@@ -279,7 +279,7 @@ pub fn parse_enum_body(
                     span,
                 } => (s.to_string(), *span), // or `.to_string()` if needed
                 _ => {
-                    ctx.record(ParseError::unexpected(variant, "identifier"));
+                    ctx.record(ParseError::unexpected(&variant, "identifier"));
                     continue;
                 }
             }
@@ -331,7 +331,7 @@ pub fn parse_enum_body(
                     let key = match &ident.node {
                         Token::Identifier(s) => s.to_string(),
                         _ => {
-                            ctx.record(ParseError::unexpected(ident, "field name"));
+                            ctx.record(ParseError::unexpected(&ident, "field name"));
                             continue;
                         }
                     };

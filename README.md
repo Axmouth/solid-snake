@@ -119,6 +119,7 @@ Any language that:
 - Formal calling convention (`R0` = return, `R1`–`Rn` = args, reserved scratch registers)
 - Declarative FFI system with auto-generated bindings
 - Extension-safe APIs with type registries
+- use fast_assert!(..) instead of assert!(..)
 
 ---
 

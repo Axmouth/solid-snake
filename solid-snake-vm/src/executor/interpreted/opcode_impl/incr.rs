@@ -28,7 +28,7 @@ macro_rules! impl_incr_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, incr_val) = args;
 
-                let val: $ty = executor.registers().get_register_value(dest)?;
+                let val: $ty = executor.registers().get_value(dest)?;
 
                 debug!(
                     "Incr: R{} <= {} R{} ({}) + ({})",
@@ -43,7 +43,7 @@ macro_rules! impl_incr_instruction {
                 set_error_if!(executor, overflowed, VmErrorCode::Overflow);
                 executor
                     .registers_mut()
-                    .set_register_value(dest, result)?;
+                    .set_value(dest, result)?;
 
                 Ok(())
             }
@@ -82,7 +82,7 @@ macro_rules! impl_incr_float_instruction {
         ) -> Result<(), VmExecutionError> {
             let (dest, incr_val) = args;
 
-            let val: $ty = executor.registers().get_register_value(dest)?;
+            let val: $ty = executor.registers().get_value(dest)?;
 
             debug!(
                 "Incr: R{} <= {} R{} ({}) + ({})",
@@ -101,7 +101,7 @@ macro_rules! impl_incr_float_instruction {
 
             executor
                 .registers_mut()
-                .set_register_value(dest, result)?;
+                .set_value(dest, result)?;
 
             Ok(())
         }}

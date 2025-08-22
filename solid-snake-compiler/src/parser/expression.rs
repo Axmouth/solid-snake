@@ -140,6 +140,6 @@ fn parse_primary(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseR
             })?;
             Ok(expr)
         }
-        _ => Err(ParseError::unexpected(tok, "primary expression")),
+        _ => Err(ParseError::unexpected(&tok, "primary expression")),
     }
 }

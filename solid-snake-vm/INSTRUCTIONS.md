@@ -5512,7 +5512,7 @@ Prints the value of a u64 register to stdout for debugging.
 
 Prints the value of a i8 register to stdout for debugging.
 
-**Opcode**: `0x4E24`
+**Opcode**: `0x07D4`
 
 **Arg Bytes**: 1
 
@@ -5633,4 +5633,161 @@ Prints the raw 64-bit value of a register in hexadecimal for debugging.
 ### Tags
 
 - Side Effects
+
+## StoreFromImmediateWithOffsetRef
+
+Stores a pointer from a register into a heap section at an immediate index with an offset
+    applied to the base address
+
+**Opcode**: `0x0BB8`
+
+**Arg Bytes**: 3
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
+- **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## StoreFromImmediateRef
+
+Stores a pointer from a register into a heap section at an immediate index
+
+**Opcode**: `0x0BB9`
+
+**Arg Bytes**: 2
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## StoreIndirectWithOffsetRef
+
+Stores a pointer from a register into a heap section at an index with an offset applied to the base address
+
+**Opcode**: `0x0BBA`
+
+**Arg Bytes**: 3
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
+- **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## StoreIndirectRef
+
+Stores a pointer from a register into a heap section at an index
+
+**Opcode**: `0x0BBB`
+
+**Arg Bytes**: 2
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## LoadFromImmediateWithOffsetRef
+
+Loads a pointer from a heap section at an immediate index with an offset applied to the base address into a register
+
+**Opcode**: `0x0BBC`
+
+**Arg Bytes**: 3
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Immediate index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
+- **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## LoadFromImmediateRef
+
+Loads a pointer from a heap section at an immediate index into a register
+
+**Opcode**: `0x0BBD`
+
+**Arg Bytes**: 2
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Immediate index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## LoadIndirectWithOffsetRef
+
+Loads a pointer from a heap section at an index with an offset applied to the base address into a register
+
+**Opcode**: `0x0BBE`
+
+**Arg Bytes**: 3
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
+- **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
+
+## LoadIndirectRef
+
+Loads a pointer from a heap section at an index into a register
+
+**Opcode**: `0x0BBF`
+
+**Arg Bytes**: 2
+
+### Instruction Details
+
+### Arguments
+
+- **reg_section_idx**: Index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Memory
 

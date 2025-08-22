@@ -70,6 +70,7 @@ pub fn callfunction(
 
     // Copy return argument(s)
     new_frame.registers.raw[1..4].copy_from_slice(&old_frame.registers.raw[1..4]);
+    new_frame.registers.ptr[1..4].copy_from_slice(&old_frame.registers.ptr[1..4]);
 
     executor.set_program_counter(target as usize)?;
 
@@ -108,6 +109,7 @@ pub fn funcreturn(
 
     // Copy return value(s)
     new_frame.registers.raw[0] = old_frame.registers.raw[0];
+    new_frame.registers.ptr[0] = old_frame.registers.ptr[0];
 
     let return_target = executor.frame_stack[old_stack_top].return_address as usize;
 
@@ -130,6 +132,8 @@ pub fn halt(
 #[cfg(test)]
 mod tests {
     use crate::{R, define_vm_program_test, executor::ext::VmExecutionError};
+
+    // TODO: test for function call with arguments and return values
 
     #[test]
     fn function_call_and_return() {

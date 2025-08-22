@@ -103,7 +103,7 @@ fn parse_var_decl(
 
     let (name, ident_span) = match &ident.node {
         Token::Identifier(name) => (name.to_string(), ident.span),
-        _ => return Err(ParseError::unexpected(ident, "identifier")),
+        _ => return Err(ParseError::unexpected(&ident, "identifier")),
     };
 
     let name = VarName::new(name, ident_span);
@@ -145,7 +145,7 @@ fn parse_assignment(
 
     let (name, name_span) = match &ident.node {
         Token::Identifier(name) => (name.to_string(), ident.span),
-        _ => return Err(ParseError::unexpected(ident, "identifier")),
+        _ => return Err(ParseError::unexpected(&ident, "identifier")),
     };
 
     stream.expect(&Token::Assign)?;
@@ -335,7 +335,7 @@ fn parse_typedef_stmt(
         .ok_or_else(|| ParseError::eof("type name"))?;
     let name = match &ident.node {
         Token::Identifier(name) => name.to_string(),
-        _ => return Err(ParseError::unexpected(ident, "identifier")),
+        _ => return Err(ParseError::unexpected(&ident, "identifier")),
     };
 
     if let Some(next) = stream.peek() {

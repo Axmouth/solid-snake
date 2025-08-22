@@ -31,7 +31,7 @@ macro_rules! impl_dbg_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (source, ) = args;
 
-                let val: $ty = executor.registers().get_register_value(source)?;
+                let val: $ty = executor.registers().get_value(source)?;
 
                 debug!("Debug: R{source}");
 

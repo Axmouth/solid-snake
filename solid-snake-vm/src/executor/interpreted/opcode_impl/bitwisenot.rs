@@ -26,7 +26,7 @@ macro_rules! impl_bitwise_not_instruction {
                 args: [<$opcode Args>],
             ) -> Result<(), VmExecutionError> {
                 let (dest, src) = args;
-                let value: $ty = executor.registers().get_register_value(src)?;
+                let value: $ty = executor.registers().get_value(src)?;
                 let result = !value;
 
                 debug!(
@@ -38,7 +38,7 @@ macro_rules! impl_bitwise_not_instruction {
                     result
                 );
 
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
                 Ok(())
             }
         }

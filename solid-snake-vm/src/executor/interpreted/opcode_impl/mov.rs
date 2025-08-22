@@ -28,7 +28,7 @@ macro_rules! impl_mov_instruction {
             ) -> Result<(), VmExecutionError> {
                 let (dest, source) = args;
 
-                let val: $ty = executor.registers().get_register_value(source)?;
+                let val: $ty = executor.registers().get_value(source)?;
 
                 debug!(
                     "Move: R{} <= {} R{} ({})",
@@ -40,7 +40,7 @@ macro_rules! impl_mov_instruction {
 
                 executor
                     .registers_mut()
-                    .set_register_value(dest, val)?;
+                    .set_value(dest, val)?;
 
                 Ok(())
             }

@@ -10,6 +10,9 @@ pub const MAX_OPCODES: usize = 65536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RegisterType(u8);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PtrRegisterType(u8);
 pub const SIZE_OF_REGISTER: usize = size_of::<RegisterType>();
 
 #[derive(Debug)]
@@ -35,6 +38,27 @@ impl FromStr for RegisterType {
                 )));
             }
             Ok(RegisterType::from(idx))
+        } else {
+            Err(VmParseError::InvalidRegister(s.to_string()))
+        }
+    }
+}
+
+impl FromStr for PtrRegisterType {
+    type Err = VmParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if let Some(stripped) = s.strip_prefix('R') {
+            let idx = stripped
+                .parse::<u8>()
+                .map_err(|_| VmParseError::InvalidRegister(s.to_string()))?;
+            if (idx as usize) >= MAX_REGISTERS {
+                return Err(VmParseError::InvalidRegister(format!(
+                    "Pointer Register index {} out of range",
+                    idx
+                )));
+            }
+            Ok(PtrRegisterType::from(idx))
         } else {
             Err(VmParseError::InvalidRegister(s.to_string()))
         }
@@ -95,6 +119,60 @@ impl ToBytes for RegisterType {
     }
 }
 
+impl From<u8> for PtrRegisterType {
+    fn from(value: u8) -> Self {
+        PtrRegisterType(value)
+    }
+}
+
+impl From<PtrRegisterType> for u8 {
+    fn from(PtrRegisterType(value): PtrRegisterType) -> Self {
+        value
+    }
+}
+
+impl From<PtrRegisterType> for usize {
+    fn from(PtrRegisterType(value): PtrRegisterType) -> Self {
+        value as usize
+    }
+}
+
+impl std::fmt::Display for PtrRegisterType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl PtrRegisterType {
+    pub fn to_be_bytes(self) -> [u8; SIZE_OF_REGISTER] {
+        self.0.to_be_bytes()
+    }
+}
+
+impl FromBytes for PtrRegisterType {
+    fn from_be_bytes(bytes: &[u8]) -> Self {
+        PtrRegisterType(u8::from_be_bytes(
+            bytes.try_into().expect("Invalid bytes for Ptr RegisterType"),
+        ))
+    }
+
+    fn from_le_bytes(bytes: &[u8]) -> Self {
+        PtrRegisterType(u8::from_le_bytes(
+            bytes.try_into().expect("Invalid bytes for Ptr RegisterType"),
+        ))
+    }
+}
+
+impl ToBytes for PtrRegisterType {
+    fn to_be_bytes(&self) -> Vec<u8> {
+        self.0.to_be_bytes().to_vec()
+    }
+
+    fn to_le_bytes(&self) -> Vec<u8> {
+        self.0.to_le_bytes().to_vec()
+    }
+}
+
 pub trait RegisterValue {
     fn to_u64(&self) -> u64;
 
@@ -144,6 +222,12 @@ macro_rules! impl_vm_parse_for_floats {
 impl_vm_parse_for_floats!(f32, f64);
 
 impl VmParse for RegisterType {
+    fn parse_vm(s: &str) -> Result<Self, VmParseError> {
+        s.parse()
+    }
+}
+
+impl VmParse for PtrRegisterType {
     fn parse_vm(s: &str) -> Result<Self, VmParseError> {
         s.parse()
     }

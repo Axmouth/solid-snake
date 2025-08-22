@@ -28,8 +28,8 @@ macro_rules! impl_bitwise_and_instruction {
                 args: [<$opcode Args>],
             ) -> Result<(), VmExecutionError> {
                 let (dest, r1, r2) = args;
-                let v1: $ty = executor.registers().get_register_value(r1)?;
-                let v2: $ty = executor.registers().get_register_value(r2)?;
+                let v1: $ty = executor.registers().get_value(r1)?;
+                let v2: $ty = executor.registers().get_value(r2)?;
 
                 let result = v1 & v2;
 
@@ -44,7 +44,7 @@ macro_rules! impl_bitwise_and_instruction {
                     result
                 );
 
-                executor.registers_mut().set_register_value(dest, result)?;
+                executor.registers_mut().set_value(dest, result)?;
                 Ok(())
             }
         }

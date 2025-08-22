@@ -13,6 +13,7 @@ pub enum VmExecutionError {
     SegmentationFault,
     InvalidOpCode,
     UnexpectedEOF,
+    InvalidMemoryAccess,
 }
 
 impl Error for VmExecutionError {}
@@ -27,6 +28,7 @@ impl fmt::Display for VmExecutionError {
             VmExecutionError::SegmentationFault => write!(f, "Segmantation Fault"),
             VmExecutionError::InvalidOpCode => write!(f, "Invalid OpCode"),
             VmExecutionError::UnexpectedEOF => write!(f, "Unexpected End of File"),
+            VmExecutionError::InvalidMemoryAccess => write!(f, "Invalid memory access"),
         }
     }
 }

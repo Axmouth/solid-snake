@@ -61,17 +61,16 @@ pub fn allocate_handler(
 ) -> Result<(), VmExecutionError> {
     let (reg_target, reg_size) = args;
 
-    let size: u64 = executor.registers().get_register_value(reg_size)?;
+    let size: u64 = executor.registers().get_value(reg_size)?;
     let section_idx = executor.heap_mut().alloc(size as usize)?;
 
     debug!(
-        "Allocate: Section with R{} ({}) bytes, store pointer to R{} ({})",
-        reg_size, size, reg_target, section_idx
+        "Allocate: Section with R{reg_size} ({size}) bytes, store pointer to R{reg_target} ({section_idx})"
     );
 
     executor
         .registers_mut()
-        .set_register_value(reg_target, section_idx as u64)?;
+        .set_value(reg_target, section_idx as u64)?;
 
     Ok(())
 }
@@ -83,9 +82,9 @@ pub fn deallocate_handler(
 ) -> Result<(), VmExecutionError> {
     let (reg_target,) = args;
 
-    let section_idx: u64 = executor.registers().get_register_value(reg_target)?;
+    let section_idx: u64 = executor.registers().get_value(reg_target)?;
 
-    debug!("Deallocate: Section R{} ({})", reg_target, section_idx);
+    debug!("Deallocate: Section R{reg_target} ({section_idx})");
 
     executor.heap_mut().free(section_idx as usize)?;
 
@@ -99,23 +98,14 @@ pub fn memcpy_handler(
 ) -> Result<(), VmExecutionError> {
     let (reg_dest, reg_dest_offset, reg_src, reg_src_offset, reg_size) = args;
 
-    let dest_idx: u64 = executor.registers().get_register_value(reg_dest)?;
-    let src_idx: u64 = executor.registers().get_register_value(reg_src)?;
-    let dest_offset: u64 = executor.registers().get_register_value(reg_dest_offset)?;
-    let src_offset: u64 = executor.registers().get_register_value(reg_src_offset)?;
-    let size: u64 = executor.registers().get_register_value(reg_size)?;
+    let dest_idx: u64 = executor.registers().get_value(reg_dest)?;
+    let src_idx: u64 = executor.registers().get_value(reg_src)?;
+    let dest_offset: u64 = executor.registers().get_value(reg_dest_offset)?;
+    let src_offset: u64 = executor.registers().get_value(reg_src_offset)?;
+    let size: u64 = executor.registers().get_value(reg_size)?;
 
     debug!(
-        "Memcpy: Copy {} bytes from section R{} ({}) with offset R{} ({}) to section R{} ({}) with offset R{} ({})",
-        size,
-        reg_src,
-        src_idx,
-        reg_src_offset,
-        src_offset,
-        reg_dest,
-        dest_idx,
-        reg_dest_offset,
-        dest_offset
+        "Memcpy: Copy {size} bytes from section R{reg_src} ({src_idx}) with offset R{reg_src_offset} ({src_offset}) to section R{reg_dest} ({dest_idx}) with offset R{reg_dest_offset} ({dest_offset})"
     );
 
     let src = executor.heap().section(src_idx as usize)?;
@@ -139,9 +129,9 @@ pub fn memset_handler(
 ) -> Result<(), VmExecutionError> {
     let (reg_ptr, reg_value, reg_size) = args;
 
-    let section_idx: u64 = executor.registers().get_register_value(reg_ptr)?;
-    let value: u64 = executor.registers().get_register_value(reg_value)?;
-    let size: u64 = executor.registers().get_register_value(reg_size)?;
+    let section_idx: u64 = executor.registers().get_value(reg_ptr)?;
+    let value: u64 = executor.registers().get_value(reg_value)?;
+    let size: u64 = executor.registers().get_value(reg_size)?;
 
     debug!(
         "MemSet: Fill section R{} ({}) with value 0x{:02X} for {} bytes",

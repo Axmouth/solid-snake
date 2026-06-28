@@ -68,3 +68,14 @@ struct ExecutableInstruction {
 * Allows performance tuning without altering base instruction set
 
 ---
+
+---
+
+## Relationship to the pattern rewrite engine
+
+Fusion is one ruleset of a generic pattern-recognition-and-replacement engine, not a
+standalone pass. That engine matches a pattern and replaces it, and is meant to be reused
+across levels (IR, bytecode, and possibly AST). Fused instructions are the bytecode-level
+ruleset built on it. Detection here (match a sequence, check interference-free) is the same
+match-and-replace the engine provides, so fusion should be implemented on top of it rather
+than as bespoke scanning. A dedicated plan for the engine will sit alongside this doc.

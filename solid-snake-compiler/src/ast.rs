@@ -282,6 +282,17 @@ impl Expr {
         }
     }
 
+    pub fn call(callee: Expr, args: Vec<Expr>, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::Call {
+                callee: Box::new(callee),
+                args,
+            },
+            span,
+            statement_id,
+        }
+    }
+
     pub fn invalid(span: Span, statement_id: usize) -> Self {
         Self {
             kind: ExprKind::Invalid,
@@ -319,6 +330,10 @@ impl Expr {
             ExprKind::BinaryOp { left, op, right } => {
                 format!("({} {} {})", left.pretty(), op.pretty(), right.pretty())
             }
+            ExprKind::Call { callee, args } => {
+                let args = args.iter().map(|a| a.pretty()).collect::<Vec<_>>().join(", ");
+                format!("{}({})", callee.pretty(), args)
+            }
             ExprKind::Invalid => "<error>".to_string(),
             ExprKind::Number(n) => n.clone(),
             ExprKind::UInt(u) => u.to_string(),
@@ -346,6 +361,10 @@ pub enum ExprKind {
         op: BinaryOp,
         right: Box<Expr>,
     },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
     Invalid,
 }
 
@@ -366,6 +385,7 @@ impl ExprKind {
             ExprKind::BinaryOp { left, op: _, right } => {
                 left.kind.is_const() && right.kind.is_const()
             }
+            ExprKind::Call { .. } => false,
             Self::Invalid => false,
         }
     }
@@ -869,6 +889,7 @@ impl IntermediateType {
                 Self::type_from_expr(left)?
                     .try_apply_type_hint(&(Self::type_from_expr(right)?), left.span)
             }
+            ExprKind::Call { .. } => Ok(Self::Indeterminate),
             ExprKind::Invalid => Ok(Self::Indeterminate),
         }
     }

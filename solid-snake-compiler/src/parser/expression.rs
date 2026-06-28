@@ -1,4 +1,5 @@
 use crate::ast::{BinaryOp, Expr, Span, UnaryOp};
+use crate::parser::combinator::{consume_if, sep_by1};
 use crate::parser::lexer::token::Token;
 use crate::parser::{ParseError, ParseResult, TokenStream};
 
@@ -34,8 +35,10 @@ pub fn parse_expr(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> Parse
                     // still expecting an operand
                 }
                 OperandStart::Atom => {
-                    // `parse_atom` consumes the primary itself.
-                    operands.push(parse_atom(stream, ctx)?);
+                    // `parse_atom` consumes the primary itself. Postfix calls bind tighter
+                    // than the prefix unaries, so they attach before `apply_unaries`.
+                    let atom = parse_atom(stream, ctx)?;
+                    operands.push(parse_postfix(stream, ctx, atom)?);
                     apply_unaries(&mut operands, &mut ops, ctx);
                     expect_operand = false;
                 }
@@ -52,15 +55,17 @@ pub fn parse_expr(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> Parse
                 ops.push(OpEntry::Binary { op, prec, span });
                 expect_operand = true;
             } else {
-                // Not a binary operator. Either a `)` closing a group, or the expression ends.
+                // A `)` closes a group only if this expression opened one. Otherwise it
+                // belongs to an enclosing context, such as a call argument list, so stop and
+                // leave it for the caller.
+                let has_group = ops.iter().any(|e| matches!(e, OpEntry::LParen { .. }));
                 let rparen_span = match stream.peek() {
-                    Some(t) if t.node == Token::RParen => t.span,
+                    Some(t) if has_group && t.node == Token::RParen => t.span,
                     _ => break,
                 };
                 stream.next();
                 close_group(&mut operands, &mut ops, ctx, rparen_span)?;
                 apply_unaries(&mut operands, &mut ops, ctx);
-                // The closed group is now an operand; remain in operator position.
             }
         }
     }
@@ -173,6 +178,35 @@ fn peek_binary_op(stream: &TokenStream<'_>) -> Option<(BinaryOp, u8, Span)> {
     let op = BinaryOp::from_token(&tok.node)?;
     let prec = op.precedence()?;
     Some((op, prec, tok.span))
+}
+
+/// Attach trailing postfix operators to a primary. Currently only call syntax
+/// `expr(args)`. Index and member access will extend this loop.
+fn parse_postfix(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+    mut expr: Expr,
+) -> ParseResult<Expr> {
+    while matches!(stream.peek().map(|t| t.node), Some(Token::LParen)) {
+        stream.expect(&Token::LParen)?;
+
+        let (args, close_span) = if let Some(close) = consume_if(stream, &Token::RParen) {
+            (Vec::new(), close)
+        } else {
+            let args = sep_by1(&Token::Comma, parse_expr, stream, ctx)?;
+            let close = stream.expect(&Token::RParen)?;
+            (args, close)
+        };
+
+        let span = Span {
+            start: expr.span.start,
+            end: close_span.end,
+            ..expr.span
+        };
+        expr = Expr::call(expr, args, span, ctx.statement_id);
+    }
+
+    Ok(expr)
 }
 
 /// A primary atom: literal or identifier. Grouping is handled by the marker loop, so this

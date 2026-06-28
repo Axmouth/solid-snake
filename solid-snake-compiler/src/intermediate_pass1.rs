@@ -1701,6 +1701,10 @@ pub fn flatten_expr_to_var(
             }
             Ok((target, left_instrs))
         }
+        ExprKind::Call { .. } => Err(CompileError::unexpected_error(
+            "function calls are not yet supported in code generation",
+            expr.span,
+        )),
         ExprKind::Invalid => Ok((target, vec![])),
     }
 }
@@ -2152,6 +2156,12 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
         ExprKind::BinaryOp { left, op: _, right } => {
             create_scopes_map_expr(left, ctx, statement_id);
             create_scopes_map_expr(right, ctx, statement_id);
+        }
+        ExprKind::Call { callee, args } => {
+            create_scopes_map_expr(callee, ctx, statement_id);
+            for arg in args {
+                create_scopes_map_expr(arg, ctx, statement_id);
+            }
         }
         ExprKind::Invalid => {}
     }

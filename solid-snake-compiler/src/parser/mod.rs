@@ -283,6 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_call_expressions() {
+        let (out, errors) = parse_and_pretty("let y = f(1, 2)\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("f(1, 2)"), "got: {out}");
+
+        let (out, errors) = parse_and_pretty("let y = g()\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("g()"), "got: {out}");
+
+        let (out, errors) = parse_and_pretty("let y = h(f(1), 2)\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("h(f(1), 2)"), "got: {out}");
+    }
+
+    #[test]
     fn unclosed_group_reports_error() {
         let (_out, errors) = parse_and_pretty("let x = (1 + 2\n");
         assert!(!errors.is_empty(), "expected an unclosed-group diagnostic");

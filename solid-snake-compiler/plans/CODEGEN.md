@@ -19,9 +19,15 @@ source to AST to IR to typed IR to bytecode to VM-result path working before opt
   dead. Precedence is a precedence table plus shunting-yard, not a flat grammar rule.
 - The VM register file is `[u64; 128]` raw plus a `[u64; 128]` pointer bank, not `[u64; 64]`.
 - Function calls go through the function registry and `CallFn(func_id)`, not raw addresses.
-- Dispatch numbers: measured medians live in `docs/BENCHMARKS.md`. The old "closure is 10x
-  faster than enum" claim is superseded (boxed wins arithmetic loops by about 22 percent,
-  direct match wins call-heavy code by about 20 percent).
+- Dispatch: two different comparisons, do not conflate them. A past enum-based dispatch setup
+  was confirmed about 10x slower than the preprocessed-closure approach. Its exact
+  implementation is not on hand and can be re-found if needed. Separately, a current Criterion
+  bench compares the preprocessed direct-match path (`DecodedInstruction::exec`) against boxed
+  `dyn Fn` closures and finds about a 20 percent workload-dependent gap either way (boxed wins
+  tight arithmetic loops, direct match wins call-heavy code). See `docs/BENCHMARKS.md`. The 20
+  percent result does not contradict the 10x one, since the two measure different setups. The
+  takeaway is not "matches are slow" but that a poorly shaped dispatch (for example re-decoding
+  args each step, or a giant single match without the decoded-args split) can be far slower.
 
 ## IR shape
 

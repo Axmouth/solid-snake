@@ -40,6 +40,9 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
                     LogosToken::While => Token::While,
                     LogosToken::Break => Token::Break,
                     LogosToken::Continue => Token::Continue,
+                    LogosToken::Fn => Token::Fn,
+                    LogosToken::Return => Token::Return,
+                    LogosToken::Arrow => Token::Arrow,
                     LogosToken::TypeDef => Token::TypeDef,
                     LogosToken::IntType => Token::IntType,
                     LogosToken::UIntType => Token::UIntType,
@@ -560,6 +563,14 @@ x = x + 1
     #[test_case(",", Token::Comma)]
     #[test_case(".", Token::Dot)]
     fn test_delimiters(input: &str, expected: Token) {
+        let tokens = extract_kinds(lex(input));
+        assert_eq!(tokens, vec![expected]);
+    }
+
+    #[test_case("fn", Token::Fn)]
+    #[test_case("return", Token::Return)]
+    #[test_case("->", Token::Arrow)]
+    fn test_function_tokens(input: &str, expected: Token) {
         let tokens = extract_kinds(lex(input));
         assert_eq!(tokens, vec![expected]);
     }

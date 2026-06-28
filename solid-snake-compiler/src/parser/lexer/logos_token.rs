@@ -107,6 +107,10 @@ pub enum LogosToken<'source> {
     Break,
     #[token("continue", word_callback)]
     Continue,
+    #[token("fn", word_callback)]
+    Fn,
+    #[token("return", word_callback)]
+    Return,
     #[token("type", word_callback)]
     TypeDef,
     #[token("Int", word_callback)]
@@ -167,6 +171,8 @@ pub enum LogosToken<'source> {
     Ampersand,
     #[token("|", word_callback)]
     Pipe,
+    #[token("->", word_callback)]
+    Arrow,
 
     // Symbols
     #[token("(", word_callback)]

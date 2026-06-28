@@ -19,6 +19,8 @@ pub enum Token<'source> {
     While,
     Break,
     Continue,
+    Fn,
+    Return,
     TypeDef,
 
     // Types
@@ -52,6 +54,7 @@ pub enum Token<'source> {
     RShift,
     Ampersand,
     Pipe,
+    Arrow,
 
     // Delimiters
     LParen,
@@ -94,6 +97,8 @@ impl Token<'_> {
             Token::While => "keyword 'while'".into(),
             Token::Break => "keyword 'break'".into(),
             Token::Continue => "keyword 'continue'".into(),
+            Token::Fn => "keyword 'fn'".into(),
+            Token::Return => "keyword 'return'".into(),
             Token::IntType => "type 'Int'".into(),
             Token::UIntType => "type 'UInt'".into(),
             Token::BoolType => "type 'Bool'".into(),
@@ -122,6 +127,7 @@ impl Token<'_> {
             Token::RShift => "'>>'".into(),
             Token::Ampersand => "'&'".into(),
             Token::Pipe => "'|'".into(),
+            Token::Arrow => "'->'".into(),
             Token::LParen => "'('".into(),
             Token::RParen => "')'".into(),
             Token::LBrace => "'{'".into(),

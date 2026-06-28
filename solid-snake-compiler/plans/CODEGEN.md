@@ -27,7 +27,10 @@ source to AST to IR to typed IR to bytecode to VM-result path working before opt
     on iteration. The 10x cause was not investigated with generated assembly or profiling, so
     treat it as a measured result, not an explained one. Candidate factors are dispatch code
     generation, branch prediction, instruction cache, and inhibited inlining from a very large
-    match. Do not assert a fixed LLVM jump-table threshold without checking the assembly.
+    match. Do not assert a fixed LLVM jump-table threshold without checking the assembly. The
+    10x was also measured on Windows with an older Rust and LLVM, before the move to Linux and
+    several toolchain bumps, so it may not reproduce as-is. Any investigation should first
+    re-run it on the current setup.
   - Apparent tension to keep in mind: the current `DecodedInstruction::exec` also matches per
     instruction over the decoded enum, but its arms call small per-instruction handler
     functions, and it benches only about 20 percent off boxed closures, workload dependent (see

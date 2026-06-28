@@ -78,6 +78,28 @@ every node. Two options:
 
 Either removes roughly half the IR surface and most of `resolve_types`.
 
+Decision: prefer generic `Ir<Ty>`, because the priority is keeping the by-construction
+guarantee that codegen never sees a vague or mistyped node, not just reducing duplication.
+
+### Type checking versus the hard-typed IR
+
+The by-construction guarantee and descriptive errors do not conflict, as long as errors are
+reported at the lenient level, not the strict one. Use the two representations for two jobs:
+
+- The check and inference pass works over the lenient form (`Ir<IntermediateType>`, which can
+  hold vague and conflicting types and carries spans). This is where all type diagnostics are
+  produced, for example "this `+` has Int on the left and Float on the right, they must match,
+  convert with `as`". Rich messages are possible here precisely because the bad state is
+  representable.
+- The hard-typed IR (`Ir<ProcessedType>`) is built only for programs that pass checking.
+  `ProcessedType` has no vague variant, so a vague or mistyped node cannot be represented, and
+  codegen cannot encounter a type error.
+
+So do not try to make the strict IR produce good errors. Produce them in the check pass before
+the strict IR exists, and let the strict IR be the reward for passing checks. This keeps what
+the typed IR already bought (whole classes of bug avoided by construction) without the runtime
+assertions the single-IR-plus-map option would need.
+
 ### Split the mega-pass into named passes
 
 Each with explicit inputs and outputs rather than shared mutation:
@@ -96,6 +118,18 @@ use, not lexical scope.
 
 Per-pass inputs and outputs. Each `IrFunction` carries its own scope tree and type map, so
 passes take a function and return a transformed function rather than mutating one god-context.
+
+### Pipelining and extra layers
+
+Do not expect a streaming pipeline from tokens to bytecode. Variables prevent it: name
+resolution needs forward references (calling a function defined later, a type refined by a later
+assignment), so passes are whole-unit phases. The workable granularity is the function: one
+global pass collects declarations so forward references resolve, then each function is lowered,
+typed, and emitted on its own, which is also parallelizable later.
+
+The canonical IR stays the one flat level. A non-flat representation (CFG or SSA) is an extra
+derived layer built from the flat IR when an analysis needs it and lowered back to flat, not a
+replacement.
 
 ## Where function codegen plugs in
 
@@ -125,8 +159,8 @@ and add lowering tests as the shape stabilizes (template-based IR tests, see COD
 
 ## Open questions
 
-- Generic `Ir<Ty>` versus single IR plus type map. Generic keeps the no-vague-types invariant
-  at the cost of type-parameter noise.
+- Decided: generic `Ir<Ty>`, to keep the no-vague-types invariant by construction. The cost is
+  type-parameter noise, accepted. Errors are reported at the `Ir<IntermediateType>` level.
 - How much of the existing scope, variable, and use machinery to carry over versus rebuild.
 - Whether main is literally an `IrFunction` with an implicit signature, or a distinct top-level
   with the same block and terminator shape.

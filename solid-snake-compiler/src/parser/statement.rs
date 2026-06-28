@@ -1,4 +1,4 @@
-use crate::ast::{ASTNode, ASTNodeContainer, Expr, IfGroup, Span, VarName};
+use crate::ast::{ASTNode, ASTNodeContainer, Expr, IfGroup, Param, Span, VarName};
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
 use crate::parser::expression::parse_expr;
@@ -65,6 +65,7 @@ fn parse_statement(
                 }))
             }
             Token::TypeDef => parse_typedef_stmt(stream, ctx).map(Some),
+            Token::Fn => parse_fn_def(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
                 "Unexpected 'elif' header without matching 'if'",
@@ -333,6 +334,76 @@ fn parse_typedef_stmt(
         span,
         statement_id,
     })
+}
+
+fn parse_fn_def(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let id = ctx.next_id();
+    let fn_span = stream.expect(&Token::Fn)?;
+    let (name, _) = expect_identifier(stream, "function name")?;
+
+    stream.expect(&Token::LParen)?;
+    let params = parse_params(stream, ctx)?;
+    stream.expect(&Token::RParen)?;
+
+    let ret = if consume_if(stream, &Token::Arrow).is_some() {
+        Some(parse_type(stream, ctx))
+    } else {
+        None
+    };
+
+    let body = parse_colon_block(stream, ctx)?;
+
+    let end = body.last().map(|n| n.span.end).unwrap_or(fn_span.end);
+    let span = Span {
+        start: fn_span.start,
+        end,
+        line: fn_span.line,
+        column: fn_span.column,
+    };
+
+    Ok(ASTNodeContainer {
+        node: ASTNode::FunctionDef {
+            name,
+            params,
+            ret,
+            body,
+        },
+        span,
+        statement_id: id,
+    })
+}
+
+/// Comma-separated `name: Type` parameters. Stops at the closing paren without consuming
+/// it, and tolerates a trailing comma.
+fn parse_params(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<Vec<Param>> {
+    let mut params = Vec::new();
+
+    if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+        return Ok(params);
+    }
+
+    loop {
+        let (name, name_span) = expect_identifier(stream, "parameter name")?;
+        stream.expect(&Token::Colon)?;
+        let ty = parse_type(stream, ctx);
+        params.push(Param {
+            name,
+            ty,
+            span: name_span,
+        });
+
+        if consume_if(stream, &Token::Comma).is_none() {
+            break;
+        }
+        if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+            break;
+        }
+    }
+
+    Ok(params)
 }
 
 #[inline(always)]

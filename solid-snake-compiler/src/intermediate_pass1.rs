@@ -1754,6 +1754,9 @@ pub fn create_scopes_map_ast(
 ) {
     for node_c in ast {
         match &node_c.node {
+            // Function scope handling is deferred to function lowering, which is not
+            // implemented yet.
+            ASTNode::FunctionDef { .. } => {}
             ASTNode::VarDecl(varname, expr) => {
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);

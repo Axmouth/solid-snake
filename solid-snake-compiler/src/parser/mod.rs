@@ -298,6 +298,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_fn_definition() {
+        let input = "fn add(a: Int, b: Int) -> Int:\n    let c = a\n";
+        let (out, errors) = parse_and_pretty(input);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(
+            out.contains("fn add(a: Int, b: Int) -> Int:"),
+            "got: {out}"
+        );
+
+        let (out, errors) = parse_and_pretty("fn greet():\n    let x = 1\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("fn greet():"), "got: {out}");
+    }
+
+    #[test]
     fn unclosed_group_reports_error() {
         let (_out, errors) = parse_and_pretty("let x = (1 + 2\n");
         assert!(!errors.is_empty(), "expected an unclosed-group diagnostic");

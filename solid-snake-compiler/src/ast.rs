@@ -478,9 +478,22 @@ pub enum ASTNode {
         body: Vec<ASTNodeContainer>,
     },
     TypeDefinition { name: String, ty: IntermediateType },
+    FunctionDef {
+        name: String,
+        params: Vec<Param>,
+        ret: Option<IntermediateType>,
+        body: Vec<ASTNodeContainer>,
+    },
     Continue,
     Break,
     Comment(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: IntermediateType,
+    pub span: Span,
 }
 
 fn pretty_print_block(body: &[ASTNodeContainer], indent: usize) -> String {
@@ -545,6 +558,30 @@ impl ASTNode {
                         condition.pretty(),
                         pretty_print_block(body, indent)
                     ),
+            ASTNode::FunctionDef {
+                name,
+                params,
+                ret,
+                body,
+            } => {
+                let params = params
+                    .iter()
+                    .map(|p| format!("{}: {}", p.name, p.ty))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret = match ret {
+                    Some(t) => format!(" -> {}", t),
+                    None => String::new(),
+                };
+                format!(
+                    "{}fn {}({}){}:\n{}",
+                    indentation,
+                    name,
+                    params,
+                    ret,
+                    pretty_print_block(body, indent)
+                )
+            }
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),

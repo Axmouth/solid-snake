@@ -272,27 +272,20 @@ mod tests {
     }
 
     #[test]
-    fn deep_nesting_errors_instead_of_overflowing() {
-        // Balanced deep grouping would parse cleanly without a limit; the
-        // MAX_NESTING_DEPTH guard must turn it into a diagnostic rather than overflow.
-        // Recursive descent still *reaches* the limit before erroring, so this runs on a
-        // large stack to mirror a real compile (main thread, ~8 MB) — the default test
-        // thread (~2 MB) is too small to hold MAX_NESTING_DEPTH frames. (A fully iterative
-        // expression parser would remove the recursion entirely — see PARSER.md.)
-        std::thread::Builder::new()
-            .stack_size(64 * 1024 * 1024)
-            .spawn(|| {
-                let depth = MAX_NESTING_DEPTH + 500;
-                let input = format!("let x = {}1{}\n", "(".repeat(depth), ")".repeat(depth));
-                let (_out, errors) = parse_and_pretty(&input);
-                assert!(
-                    !errors.is_empty(),
-                    "expected a nesting-depth diagnostic for {depth}-deep grouping",
-                );
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+    fn deep_grouping_is_iterative_no_overflow() {
+        // Marker-based grouping is recursion-free: arbitrarily deep balanced parens parse
+        // cleanly without overflowing the stack, even on the small default test thread.
+        let depth = 50_000;
+        let input = format!("let x = {}1{}\n", "(".repeat(depth), ")".repeat(depth));
+        let (out, errors) = parse_and_pretty(&input);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("let x = 1"), "got: {out}");
+    }
+
+    #[test]
+    fn unclosed_group_reports_error() {
+        let (_out, errors) = parse_and_pretty("let x = (1 + 2\n");
+        assert!(!errors.is_empty(), "expected an unclosed-group diagnostic");
     }
 
     #[test]

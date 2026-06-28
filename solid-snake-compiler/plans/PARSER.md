@@ -191,21 +191,24 @@ Notes:
    depth even on early `?`), applied at `parse_block` and grouped expressions. Dead `Parse`
    trait deleted; `ParseContext::new()` added. Guard verified by a test (run on a large-stack
    thread, since recursion still *reaches* the limit before erroring — see note below).
-5. **DEFERRED, split:**
-   - *Postfix (call/index/member)* — not a parser-only change: needs new AST variants +
-     type-checking + IR lowering + bytecode-gen (whole-pipeline `TODO.md` feature). Do it with
-     the pipeline, not here.
-   - *Marker-based iterative parens* — grouping still recurses; the depth guard makes it
-     overflow-*safe* (capped at `MAX_NESTING_DEPTH`) but not unlimited. A marker-stack rewrite
-     (with prefix-unary-as-operator) would make expressions truly recursion-free and
-     constant-stack, but it's fiddly to get right with unary + recovery; deferred as polish.
+5. **Split:**
+   - **DONE — marker-based iterative parens.** `parse_expr` is now fully recursion-free:
+     grouping uses an `LParen` marker on the operator stack (prefix unaries are operators that
+     bind tighter than binaries and fold right-to-left). Expressions parse in O(1) native
+     stack regardless of depth — verified by a 50,000-deep balanced-paren test that runs on
+     the *default* (small) test thread. No expression depth guard needed anymore.
+   - **DEFERRED — postfix (call/index/member).** Not a parser-only change: needs new AST
+     variants + type-checking + IR lowering + bytecode-gen (whole-pipeline `TODO.md` feature).
+     Do it with the pipeline, not here.
 
-> **Guard reality:** recursive descent still descends to `MAX_NESTING_DEPTH` before the guard
-> fires (each level costs several frames), so on a given stack the safe limit is bounded by
-> `stack_size / per_level_frame_cost`. 1024 is safe on a typical ~8 MB main thread (~5 MB
-> worst case) and caps *arbitrarily* deep input there. Truly stack-size-independent safety for
-> expressions requires the iterative marker parser above; for blocks/types it requires the
-> "mega hard" explicit-stack rewrite (intentionally not done).
+> **Guard reality (blocks/types only now):** expressions are iterative, so the only remaining
+> recursion is structural — `parse_block` (and the still-recursive `parse_type_inner`). The
+> `MAX_NESTING_DEPTH` guard on `parse_block` still *descends* to the limit before erroring
+> (each level costs several frames), so on a given stack the safe limit is bounded by
+> `stack_size / per_level_frame_cost`. 1024 is safe on a typical ~8 MB main thread and caps
+> arbitrarily deep block nesting there. Stack-size-independent safety for *blocks/types* would
+> need the "mega hard" explicit-stack rewrite (intentionally not done — the guard is the
+> chosen trade-off).
 
 ## Open questions
 

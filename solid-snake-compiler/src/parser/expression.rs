@@ -4,59 +4,145 @@ use crate::parser::{ParseError, ParseResult, TokenStream};
 
 use super::ParseContext;
 
-/// Iterative expression parser (two-stack / shunting-yard) driven by
-/// `BinaryOp::precedence()`. Replaces the per-precedence function chain: adding an
-/// operator is now a precedence-table entry, not a new function. Left-associative.
+/// Fully iterative expression parser (two explicit stacks, shunting-yard with markers).
 ///
-/// Operands and operators accumulate on explicit stacks; before pushing a new operator
-/// we fold any operators of equal-or-higher precedence (left-assoc), then fold the
-/// remainder at the end. Grouping (`(...)`) is still handled recursively in
-/// `parse_primary` (a later step makes it marker-based for full recursion-freedom).
+/// No recursion at all — grouping `(...)` is handled with a `LParen` marker on the operator
+/// stack rather than a recursive call, so arbitrarily deep expressions parse in O(1) native
+/// stack. Precedence comes from `BinaryOp::precedence()` (left-associative). Prefix unaries
+/// (`-`, `not`) are operators that bind tighter than any binary op and fold right-to-left.
 pub fn parse_expr(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<Expr> {
     let mut operands: Vec<Expr> = Vec::new();
-    let mut ops: Vec<(BinaryOp, u8, Span)> = Vec::new();
+    let mut ops: Vec<OpEntry> = Vec::new();
+    let mut expect_operand = true;
 
-    operands.push(parse_operand(stream, ctx)?);
-
-    while let Some((op, prec, op_span)) = peek_binary_op(stream) {
-        stream.next(); // consume operator
-
-        // Left-associative: collapse operators already on the stack that bind at least
-        // as tightly as the incoming one.
-        while ops.last().is_some_and(|&(_, top_prec, _)| top_prec >= prec) {
-            fold(&mut operands, &mut ops, ctx);
-        }
-        ops.push((op, prec, op_span));
-
-        // Right-hand operand, with the same error recovery as before: record the error
-        // and substitute an invalid node so parsing can continue.
-        let rhs = match parse_operand(stream, ctx) {
-            Ok(expr) => expr,
-            Err(err) => {
-                ctx.record(err);
-                Expr::invalid(op_span, ctx.statement_id)
+    loop {
+        if expect_operand {
+            // Capture the next token's classification + span without holding the peek borrow.
+            let (start, span) = match stream.peek() {
+                Some(t) => (operand_start(&t.node), t.span),
+                None => return Err(ParseError::eof("expression")),
+            };
+            match start {
+                OperandStart::Unary(op) => {
+                    stream.next();
+                    ops.push(OpEntry::Unary { op, span });
+                    // still expecting an operand
+                }
+                OperandStart::LParen => {
+                    stream.next();
+                    ops.push(OpEntry::LParen { span });
+                    // still expecting an operand
+                }
+                OperandStart::Atom => {
+                    // `parse_atom` consumes the primary itself.
+                    operands.push(parse_atom(stream, ctx)?);
+                    apply_unaries(&mut operands, &mut ops, ctx);
+                    expect_operand = false;
+                }
             }
-        };
-        operands.push(rhs);
+        } else {
+            // Operator position: a binary operator, a closing `)`, or the end.
+            if let Some((op, prec, span)) = peek_binary_op(stream) {
+                stream.next();
+                // Left-associative: collapse operators of >= precedence, but never past a
+                // `(` marker.
+                while matches!(ops.last(), Some(OpEntry::Binary { prec: top, .. }) if *top >= prec) {
+                    fold_binary(&mut operands, &mut ops, ctx);
+                }
+                ops.push(OpEntry::Binary { op, prec, span });
+                expect_operand = true;
+            } else {
+                // Not a binary operator. Either a `)` closing a group, or the expression ends.
+                let rparen_span = match stream.peek() {
+                    Some(t) if t.node == Token::RParen => t.span,
+                    _ => break,
+                };
+                stream.next();
+                close_group(&mut operands, &mut ops, ctx, rparen_span)?;
+                apply_unaries(&mut operands, &mut ops, ctx);
+                // The closed group is now an operand; remain in operator position.
+            }
+        }
     }
 
-    while !ops.is_empty() {
-        fold(&mut operands, &mut ops, ctx);
+    // Drain remaining operators. A leftover `(` marker means an unclosed group.
+    while let Some(top) = ops.last() {
+        match top {
+            OpEntry::Binary { .. } => fold_binary(&mut operands, &mut ops, ctx),
+            OpEntry::Unary { .. } => fold_unary(&mut operands, &mut ops, ctx),
+            OpEntry::LParen { span } => {
+                return Err(ParseError::new(
+                    *span,
+                    "Expected ')' after parenthesized expression",
+                ));
+            }
+        }
     }
 
-    // Invariant: exactly one operand remains (one initial operand + one per operator,
-    // each fold consuming one operator and one operand).
     Ok(operands
         .pop()
         .expect("expression parser left no operand on the stack"))
 }
 
-/// Pop one operator and its two operands, push the combined binary node.
+/// Operator-stack entry: a binary op, a prefix unary op, or a `(` grouping marker.
+enum OpEntry {
+    Binary { op: BinaryOp, prec: u8, span: Span },
+    Unary { op: UnaryOp, span: Span },
+    LParen { span: Span },
+}
+
+/// What a token in operand position starts.
+enum OperandStart {
+    Unary(UnaryOp),
+    LParen,
+    Atom,
+}
+
 #[inline]
-fn fold(operands: &mut Vec<Expr>, ops: &mut Vec<(BinaryOp, u8, Span)>, ctx: &mut ParseContext) {
-    let (op, _, _) = ops.pop().expect("fold called with empty operator stack");
-    let right = operands.pop().expect("fold: missing right operand");
-    let left = operands.pop().expect("fold: missing left operand");
+fn operand_start(node: &Token) -> OperandStart {
+    match node {
+        Token::Minus => OperandStart::Unary(UnaryOp::Neg),
+        Token::Not => OperandStart::Unary(UnaryOp::Not),
+        Token::LParen => OperandStart::LParen,
+        _ => OperandStart::Atom,
+    }
+}
+
+/// Fold operators down to (and consuming) the nearest `(` marker. Errors if there is none
+/// (an unmatched `)`).
+fn close_group(
+    operands: &mut Vec<Expr>,
+    ops: &mut Vec<OpEntry>,
+    ctx: &ParseContext,
+    rparen_span: Span,
+) -> ParseResult<()> {
+    loop {
+        match ops.last() {
+            Some(OpEntry::Binary { .. }) => fold_binary(operands, ops, ctx),
+            Some(OpEntry::Unary { .. }) => fold_unary(operands, ops, ctx),
+            Some(OpEntry::LParen { .. }) => {
+                ops.pop();
+                return Ok(());
+            }
+            None => return Err(ParseError::new(rparen_span, "Unexpected ')'")),
+        }
+    }
+}
+
+/// Fold any prefix unary operators sitting on top of the stack into the latest operand
+/// (right-to-left, so `not -x` => `not (-x)`).
+fn apply_unaries(operands: &mut Vec<Expr>, ops: &mut Vec<OpEntry>, ctx: &ParseContext) {
+    while matches!(ops.last(), Some(OpEntry::Unary { .. })) {
+        fold_unary(operands, ops, ctx);
+    }
+}
+
+fn fold_binary(operands: &mut Vec<Expr>, ops: &mut Vec<OpEntry>, ctx: &ParseContext) {
+    let OpEntry::Binary { op, .. } = ops.pop().expect("fold_binary: empty op stack") else {
+        unreachable!("fold_binary called with non-binary on top");
+    };
+    let right = operands.pop().expect("fold_binary: missing right operand");
+    let left = operands.pop().expect("fold_binary: missing left operand");
     let span = Span {
         start: left.span.start,
         end: right.span.end,
@@ -65,8 +151,22 @@ fn fold(operands: &mut Vec<Expr>, ops: &mut Vec<(BinaryOp, u8, Span)>, ctx: &mut
     operands.push(Expr::bin_op(left, right, op, span, ctx.statement_id));
 }
 
-/// Peek the next binary operator without consuming it. Returns `None` for non-operators
-/// and for operators without an expression precedence (shift/bitwise — not yet wired in).
+fn fold_unary(operands: &mut Vec<Expr>, ops: &mut Vec<OpEntry>, ctx: &ParseContext) {
+    let OpEntry::Unary { op, span: op_span } = ops.pop().expect("fold_unary: empty op stack")
+    else {
+        unreachable!("fold_unary called with non-unary on top");
+    };
+    let expr = operands.pop().expect("fold_unary: missing operand");
+    let span = Span {
+        start: op_span.start,
+        end: expr.span.end,
+        ..op_span
+    };
+    operands.push(Expr::un_op(expr, op, span, ctx.statement_id));
+}
+
+/// Peek the next binary operator without consuming. `None` for non-operators and for
+/// operators without an expression precedence (shift/bitwise — not yet wired in).
 #[inline]
 fn peek_binary_op(stream: &TokenStream<'_>) -> Option<(BinaryOp, u8, Span)> {
     let tok = stream.peek()?;
@@ -75,39 +175,11 @@ fn peek_binary_op(stream: &TokenStream<'_>) -> Option<(BinaryOp, u8, Span)> {
     Some((op, prec, tok.span))
 }
 
-/// A single operand: zero or more prefix unary operators applied to a primary.
-/// Unaries bind tighter than any binary operator and stack right-to-left
-/// (`not -x` => `not (-x)`).
-fn parse_operand(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<Expr> {
-    let mut prefix: Vec<(UnaryOp, Span)> = Vec::new();
-    while let Some(tok) = stream.peek() {
-        let op = match tok.node {
-            Token::Minus => UnaryOp::Neg,
-            Token::Not => UnaryOp::Not,
-            _ => break,
-        };
-        prefix.push((op, tok.span));
-        stream.next(); // consume unary op
-    }
-
-    let mut expr = parse_primary(stream, ctx)?;
-
-    for (op, op_span) in prefix.into_iter().rev() {
-        let span = Span {
-            start: op_span.start,
-            end: expr.span.end,
-            ..op_span
-        };
-        expr = Expr::un_op(expr, op, span, ctx.statement_id);
-    }
-
-    Ok(expr)
-}
-
+/// A primary atom: literal or identifier. Grouping is handled by the marker loop, so this
+/// never recurses.
 #[inline]
-fn parse_primary(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<Expr> {
+fn parse_atom(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<Expr> {
     let tok = stream.next().ok_or_else(|| ParseError::eof("expression"))?;
-
     let span = tok.span;
     let id = ctx.statement_id;
 
@@ -117,14 +189,6 @@ fn parse_primary(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseR
         Token::Bool(val) => Ok(Expr::bool(*val, span, id)),
         Token::String(s) => Ok(Expr::string(s.to_string(), span, id)),
         Token::Identifier(name) => Ok(Expr::variable(name.to_string(), span, id)),
-        // Guard grouping-recursion depth (parse_primary -> parse_expr on `(`).
-        Token::LParen => ctx.nested(span, |ctx| {
-            let expr = parse_expr(stream, ctx)?;
-            stream.expect(&Token::RParen).map_err(|_| {
-                ParseError::new(span, "Expected ')' after parenthesized expression")
-            })?;
-            Ok(expr)
-        }),
         _ => Err(ParseError::unexpected(&tok, "primary expression")),
     }
 }

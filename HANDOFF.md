@@ -24,12 +24,28 @@ Implement function codegen, but rework the lowering first, per
    codegen has an ICE arm for it. The `Call`/`Return` converter arms are now implemented (no
    longer `todo!()`); `Call` carries `function_name: String` until step 4 resolves a `FuncId`.
    161 compiler tests still green. `resolve_types` was retargeted, not yet shrunk.
-2. Introduce `IrFunction` units with a flat body (main included). Flat IR stays canonical, a
-   CFG is derived only where a pass needs it.
-3. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower).
-4. Then function codegen: lower `fn`, call, and `return` into IR, then bytecode that emits each
-   `IrFunction` and uses `CallFn(func_id)` plus the VM function registry. Add an integration
-   test, source with a function and a call, compiled and run, asserting the result.
+2. DONE (`5a30129`). `IrFunction<Ty>`/`IrParam<Ty>`/`TypedIrFunction` added, with `FuncId`
+   (now constructible, `Copy`, `Display`) and `MAIN_FUNC_ID`. `AnalysisContext::main_function()`
+   wraps the resolved top-level IR (body + `var_count`) as the `main` unit, and codegen now
+   enters through `lower_function_to_bytecode_stage_one(&TypedIrFunction)` (main.rs routes
+   through it). Behavior identical, 161 tests green. Also removed two stray `dbg!`s (the
+   `can_fold_var` const-fold path and `main.rs` constants dump).
+3. NEXT. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower).
+   Its main payoff is enabling clean step 4 (per-function lowering buffers), so it can be folded
+   into step 4 rather than done standalone.
+4. Then function codegen. The pieces:
+   - Lowering: handle `ASTNode::FunctionDef` (currently a no-op at `intermediate_pass1.rs`
+     ~1731) by lowering each function body into its own IR buffer (swap `ctx.ir_output`, or give
+     each `IrFunction` its own), binding params as locals. Handle `ASTNode::Return` (~1734,
+     currently scope-map only) into `IrStmt::Return`. Handle `ExprKind::Call` in
+     `flatten_expr_to_var` (currently errors) into `IrStmt::Call { function_name, args, dest }`.
+   - Resolution: a forward-declaration pass collects function decls so calls resolve
+     `function_name` to a `FuncId` (the `Call` field is still a name; convert here).
+   - Codegen: emit each `IrFunction`, calling convention R0 return / R1.. args, using
+     `CallFn(func_id)` and populating the VM function registry (`FunctionMeta`,
+     `set_functions`); these VM pieces already exist. Mind the register window: allocator uses
+     r11+, args live in R1.., return in R0.
+   - Test: source with a function and a call, compiled and run, asserting the result.
 
 ## What is done in this work stream
 

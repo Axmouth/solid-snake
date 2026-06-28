@@ -150,10 +150,54 @@ impl IrInstruction<IntermediateType> {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId {
     id: usize,
 }
+
+impl FuncId {
+    pub fn new(id: usize) -> Self {
+        Self { id }
+    }
+
+    pub fn raw(&self) -> usize {
+        self.id
+    }
+}
+
+impl std::fmt::Display for FuncId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "fn#{}", self.id)
+    }
+}
+
+/// A function as a lowering unit, including top-level `main`. The body is the one flat
+/// canonical IR level (straight-line statements plus labels and jumps); a CFG is derived on
+/// demand, not stored. Each unit lowers and emits on its own, so codegen needs no special
+/// placement for functions.
+#[derive(Debug, Clone)]
+pub struct IrFunction<Ty> {
+    pub id: FuncId,
+    pub name: String,
+    pub params: Vec<IrParam<Ty>>,
+    pub ret: Option<Ty>,
+    pub body: Vec<IrInstruction<Ty>>,
+    /// Distinct variable ids in this unit, sizing the register/spill space.
+    pub var_count: usize,
+}
+
+pub type TypedIrFunction = IrFunction<ProcessedType>;
+
+#[derive(Debug, Clone)]
+pub struct IrParam<Ty> {
+    pub name: String,
+    pub id: usize,
+    pub typ: Ty,
+    pub span: Span,
+}
+
+/// `main` is modelled as an `IrFunction` with this reserved id and no parameters.
+pub const MAIN_FUNC_ID: FuncId = FuncId { id: 0 };
 
 #[derive(Debug, Clone)]
 pub enum IrStmt<Ty> {
@@ -1044,6 +1088,19 @@ impl AnalysisContext {
         &self.typed_ir_output
     }
 
+    /// Wrap the resolved top-level IR as the `main` function unit. Once user functions are
+    /// lowered (step 4) this returns the full set rather than just main.
+    pub fn main_function(&self) -> TypedIrFunction {
+        IrFunction {
+            id: MAIN_FUNC_ID,
+            name: "main".to_string(),
+            params: Vec::new(),
+            ret: None,
+            body: self.typed_ir_output.clone(),
+            var_count: self.var_counter,
+        }
+    }
+
     pub fn var_type_map(&self) -> &VarTypeMap {
         &self.var_type_map
     }
@@ -1058,8 +1115,6 @@ impl AnalysisContext {
 
     pub fn can_fold_var(&self, id: usize, statement_id: usize) -> bool {
         let repeat_entered_at = self.get_repeat_entered_at(id);
-
-        dbg!(repeat_entered_at, statement_id);
 
         if let Some(repeat_entered_at) = repeat_entered_at {
             statement_id < repeat_entered_at

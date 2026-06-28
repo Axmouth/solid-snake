@@ -7,7 +7,7 @@ use paste::paste;
 
 use crate::ast::{BinaryOp, IntermediateType, ProcessedType};
 use crate::error_reporting::CompileError;
-use crate::intermediate_pass1::{TypedIRExpr, TypedIRInstruction, TypedIRStmt};
+use crate::intermediate_pass1::{TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -459,6 +459,14 @@ fn lower_expr_to_bytecode_stage_one(
     }
 
     Ok(instructions)
+}
+
+/// Lower one function unit to stage-one bytecode. For `main` the body terminates with `Halt`;
+/// user functions (step 4) terminate with a return-based sequence instead.
+pub fn lower_function_to_bytecode_stage_one(
+    func: &TypedIrFunction,
+) -> Result<(Vec<UnprocessedInstruction>, Vec<Vec<u8>>), CompileError> {
+    lower_ir_to_bytecode_stage_one(&func.body, func.var_count)
 }
 
 pub fn lower_ir_to_bytecode_stage_one(

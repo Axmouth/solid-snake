@@ -9,7 +9,7 @@ pub mod test_util;
 
 use std::{io::Read, process::exit};
 
-use bytecode_gen::lower_ir_to_bytecode_stage_one;
+use bytecode_gen::lower_function_to_bytecode_stage_one;
 use colored::Colorize;
 use error_reporting::report_error;
 use intermediate_pass1::analyze_ast;
@@ -47,14 +47,14 @@ fn main() {
             context.errors_mut().extend(parse_errors);
             
 
-                    let var_count = context.var_count();
+                    let main_func = context.main_function();
 
-                    for ir in context.typed_ir() {
+                    for ir in &main_func.body {
                         println!("{ir}");
                     }
 
                     let (bc1, constants) =
-                        match lower_ir_to_bytecode_stage_one(context.typed_ir(), var_count) {
+                        match lower_function_to_bytecode_stage_one(&main_func) {
                             Ok(v) => v,
                             Err(error) => {
                                 context.errors_mut().push_error(error);
@@ -84,7 +84,6 @@ fn main() {
                         .collect::<Vec<u8>>();
 
                     let mut vm = VmInterpretedExecutor::new(None);
-                    dbg!(&constants);
                     vm.set_constants(constants);
 
                     let processed_bytecode = vm.preprocess_bytecode(&final_bc).unwrap();

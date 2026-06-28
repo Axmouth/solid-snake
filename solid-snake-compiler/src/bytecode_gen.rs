@@ -364,7 +364,7 @@ fn lower_expr_to_bytecode_stage_one(
 
     match expr {
         TypedIRExpr::Var(var) => {
-            let (reg_from, instrs) = get_var_register(var.id, reg_alloc)?;
+            let (reg_from, instrs) = get_var_register(var.id(), reg_alloc)?;
             instructions.extend_from_slice(&instrs);
             instructions.push(UnprocessedInstruction::MoveU64((
                 target_reg.into(),
@@ -411,18 +411,18 @@ fn lower_expr_to_bytecode_stage_one(
             )));
         }
         TypedIRExpr::Binary { op, left, right } => {
-            let (reg_left, instrs) = get_var_register(left.id, reg_alloc)?;
+            let (reg_left, instrs) = get_var_register(left.id(), reg_alloc)?;
             instructions.extend(instrs);
-            let (reg_right, instrs) = get_var_register(right.id, reg_alloc)?;
+            let (reg_right, instrs) = get_var_register(right.id(), reg_alloc)?;
             instructions.extend(instrs);
 
-            if left.typ == ProcessedType::String && right.typ == ProcessedType::String {
+            if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
                 let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc);
                 instructions.extend(instrs);
             } else {
                 let maybe_instr = impl_op_match!(
                     *op,       // BCType
-                    BCType::from_ir_type(left.typ.clone()),
+                    BCType::from_ir_type(left.typ().clone()),
                     target_reg,
                     reg_left,
                     reg_right => {
@@ -439,16 +439,22 @@ fn lower_expr_to_bytecode_stage_one(
                     return Err(CompileError::internal_compiler_error(format!(
                         "derp {} {:?}",
                         op,
-                        BCType::from_ir_type(left.typ.clone())
+                        BCType::from_ir_type(left.typ().clone())
                     )));
                 }
             }
         }
         TypedIRExpr::Unary { op, expr } => {
-            let (reg, instrs) = get_var_register(expr.id, reg_alloc)?;
+            let (reg, instrs) = get_var_register(expr.id(), reg_alloc)?;
             instructions.extend(instrs);
             // TODO
             todo!()
+        }
+        // The converter rejects VagueValue, so strict IR reaching codegen never holds one.
+        TypedIRExpr::VagueValue(name) => {
+            return Err(CompileError::internal_compiler_error(format!(
+                "unresolved value '{name}' reached codegen"
+            )));
         }
     }
 
@@ -470,7 +476,7 @@ pub fn lower_ir_to_bytecode_stage_one(
     for ir_instr in ir {
         match &ir_instr.kind {
             TypedIRStmt::Assign { target, value } => {
-                let (reg, instrs) = get_var_register(target.id, &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(target.id(), &mut reg_alloc).unwrap();
                 instructions.extend_from_slice(&instrs);
                 let instrs =
                     lower_expr_to_bytecode_stage_one(value, reg, &mut reg_alloc, &mut constants)?;
@@ -478,20 +484,20 @@ pub fn lower_ir_to_bytecode_stage_one(
             }
             TypedIRStmt::Drop { target } => {
                 // TODO logic to Deallocate heap types
-                reg_alloc.free(target.id);
+                reg_alloc.free(target.id());
             }
             TypedIRStmt::Jump { target } => {
                 let jump = UnprocessedInstruction::Jump((target.to_string(),));
                 instructions.push(jump);
             }
             TypedIRStmt::JumpIf { condition, target } => {
-                let (reg, instrs) = get_var_register(condition.id, &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(condition.id(), &mut reg_alloc).unwrap();
                 instructions.extend_from_slice(&instrs);
                 let jump = UnprocessedInstruction::JumpIf((target.to_string(), reg.into()));
                 instructions.push(jump);
             }
             TypedIRStmt::JumpIfNot { condition, target } => {
-                let (reg, instrs) = get_var_register(condition.id, &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(condition.id(), &mut reg_alloc).unwrap();
                 instructions.extend_from_slice(&instrs);
                 let jump = UnprocessedInstruction::JumpIfFalse((target.to_string(), reg.into()));
                 instructions.push(jump);
@@ -500,12 +506,8 @@ pub fn lower_ir_to_bytecode_stage_one(
                 let label_instr = UnprocessedInstruction::Label((label.to_string(),));
                 instructions.push(label_instr);
             }
-            TypedIRStmt::Call {
-                function_id,
-                args,
-                dest,
-            } => todo!(),
-            TypedIRStmt::Return { value } => todo!(),
+            TypedIRStmt::Call { .. } => todo!(),
+            TypedIRStmt::Return { .. } => todo!(),
         }
     }
 

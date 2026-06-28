@@ -56,21 +56,28 @@ enum LabelKind {
     End,
 }
 
+/// One IR level, generic over the type representation. The lenient instantiation
+/// (`Ty = IntermediateType`) is where checking and inference happen and vague types are
+/// representable. The strict instantiation (`Ty = ProcessedType`) is built only for programs
+/// that pass checking, so codegen statically cannot meet a vague or mistyped node.
 #[derive(Debug, Clone)]
-pub struct IRInstruction {
-    pub kind: IRStmt,
+pub struct IrInstruction<Ty> {
+    pub kind: IrStmt<Ty>,
     pub span: Span,
     pub statement_id: usize,
     pub scope_id: usize,
 }
 
-impl std::fmt::Display for IRInstruction {
+pub type IRInstruction = IrInstruction<IntermediateType>;
+pub type TypedIRInstruction = IrInstruction<ProcessedType>;
+
+impl<Ty: std::fmt::Display> std::fmt::Display for IrInstruction<Ty> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.kind)
     }
 }
 
-impl IRInstruction {
+impl IrInstruction<IntermediateType> {
     pub fn drop(var: IRVar, span: Span, statement_id: usize, scope_id: usize) -> Self {
         Self {
             kind: IRStmt::Drop { target: var },
@@ -137,19 +144,9 @@ impl IRInstruction {
                 .kind
                 .try_to_typed_ir_stmt(ctx, self.statement_id, self.scope_id)?,
             span: self.span,
+            statement_id: self.statement_id,
+            scope_id: self.scope_id,
         })
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct TypedIRInstruction {
-    pub kind: TypedIRStmt,
-    pub span: Span,
-}
-
-impl std::fmt::Display for TypedIRInstruction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.kind)
     }
 }
 
@@ -158,114 +155,75 @@ pub struct FuncId {
     id: usize,
 }
 
-// Convert labels to ids too? Nah?
 #[derive(Debug, Clone)]
-pub enum TypedIRStmt {
+pub enum IrStmt<Ty> {
     Assign {
-        target: TypedIRVar,
-        value: TypedIRExpr,
+        target: IrVar<Ty>,
+        value: IrExpr<Ty>,
     },
     Drop {
-        target: TypedIRVar,
+        target: IrVar<Ty>,
     },
     Jump {
         target: Label,
     },
     JumpIf {
-        condition: TypedIRVar,
+        condition: IrVar<Ty>,
         target: Label,
     },
     JumpIfNot {
-        condition: TypedIRVar,
+        condition: IrVar<Ty>,
         target: Label,
     },
     Label(Label),
     Call {
-        function_id: FuncId, // or later a FuncId
-        args: Vec<TypedIRVar>,
-        dest: TypedIRVar, // where to store return, optional
+        // Resolved to a FuncId during call lowering, kept as a name until then.
+        function_name: String,
+        args: Vec<IrVar<Ty>>,
+        dest: IrVar<Ty>,
     },
     Return {
-        value: Option<TypedIRVar>,
+        value: Option<IrVar<Ty>>,
     },
 }
 
-impl std::fmt::Display for TypedIRStmt {
+pub type IRStmt = IrStmt<IntermediateType>;
+pub type TypedIRStmt = IrStmt<ProcessedType>;
+
+impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TypedIRStmt::Assign { target, value } => write!(f, "{} = {}", target, value),
-            TypedIRStmt::Drop { target } => write!(f, "(x) {}", target),
-            TypedIRStmt::Jump { target } => write!(f, "jump {}", target),
-            TypedIRStmt::JumpIf { condition, target } => {
-                write!(f, "jump {} if {}", target, condition)
-            }
-            TypedIRStmt::JumpIfNot { condition, target } => {
+            IrStmt::Assign { target, value } => write!(f, "{} = {}", target, value),
+            IrStmt::Drop { target } => write!(f, "(x) {}", target),
+            IrStmt::Jump { target } => write!(f, "jump {}", target),
+            IrStmt::JumpIf { condition, target } => write!(f, "jump {} if {}", target, condition),
+            IrStmt::JumpIfNot { condition, target } => {
                 write!(f, "jump {} if not {}", target, condition)
             }
-            TypedIRStmt::Label(label) => write!(f, "{}", label),
-            TypedIRStmt::Call {
-                function_id,
-                args,
-                dest,
-            } => todo!(),
-            TypedIRStmt::Return { value } => todo!(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum IRStmt {
-    Assign {
-        target: IRVar,
-        value: IRExpr,
-    },
-    Drop {
-        target: IRVar,
-    },
-    Jump {
-        target: Label,
-    },
-    JumpIf {
-        condition: IRVar,
-        target: Label,
-    },
-    JumpIfNot {
-        condition: IRVar,
-        target: Label,
-    },
-    Label(Label),
-    Call {
-        function_name: String, // or later a FuncId
-        args: Vec<IRVar>,
-        dest: IRVar, // where to store return, optional
-    },
-    Return {
-        value: Option<IRVar>,
-    },
-}
-
-impl std::fmt::Display for IRStmt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            IRStmt::Assign { target, value } => write!(f, "{} = {}", target, value),
-            IRStmt::Drop { target } => write!(f, "(x) {}", target),
-            IRStmt::Jump { target } => write!(f, "jump {}", target),
-            IRStmt::JumpIf { condition, target } => write!(f, "jump {} if {}", target, condition),
-            IRStmt::JumpIfNot { condition, target } => {
-                write!(f, "jump {} if not {}", target, condition)
-            }
-            IRStmt::Label(label) => write!(f, "{}", label),
-            IRStmt::Call {
+            IrStmt::Label(label) => write!(f, "{}", label),
+            IrStmt::Call {
                 function_name,
                 args,
                 dest,
-            } => todo!(),
-            IRStmt::Return { value } => todo!(),
+            } => {
+                write!(f, "{} = call {}(", dest, function_name)?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, ")")
+            }
+            IrStmt::Return { value } => match value {
+                Some(v) => write!(f, "return {}", v),
+                None => write!(f, "return"),
+            },
         }
     }
 }
 
-impl IRStmt {
+impl IrStmt<IntermediateType> {
     pub fn try_to_typed_ir_stmt(
         &self,
         ctx: &mut AnalysisContext,
@@ -302,15 +260,31 @@ impl IRStmt {
                 function_name,
                 args,
                 dest,
-            } => todo!(),
-            IRStmt::Return { value } => todo!(),
+            } => Ok(TypedIRStmt::Call {
+                function_name: function_name.clone(),
+                args: args
+                    .iter()
+                    .map(|a| a.try_to_typed_ir_var(ctx))
+                    .collect::<Result<Vec<_>, _>>()?,
+                dest: dest.try_to_typed_ir_var(ctx)?,
+            }),
+            IRStmt::Return { value } => Ok(TypedIRStmt::Return {
+                value: value
+                    .as_ref()
+                    .map(|v| v.try_to_typed_ir_var(ctx))
+                    .transpose()?,
+            }),
         }
     }
 }
 
+/// `VagueValue` is a lenient-only state (an unresolved value reference). The strict
+/// instantiation is built by the converter, which rejects it, so a resolved program's
+/// `IrExpr<ProcessedType>` never carries one.
 #[derive(Debug, Clone)]
-pub enum TypedIRExpr {
-    Var(TypedIRVar),
+pub enum IrExpr<Ty> {
+    VagueValue(String),
+    Var(IrVar<Ty>),
     Bool(bool),
     Int(i64),
     UInt(u64),
@@ -318,78 +292,53 @@ pub enum TypedIRExpr {
     String(Box<str>),
     Binary {
         op: BinaryOp,
-        left: TypedIRVar,
-        right: TypedIRVar,
+        left: IrVar<Ty>,
+        right: IrVar<Ty>,
     },
     Unary {
         op: UnaryOp,
-        expr: TypedIRVar,
+        expr: IrVar<Ty>,
     },
 }
 
-impl TypedIRExpr {
+pub type IRExpr = IrExpr<IntermediateType>;
+pub type TypedIRExpr = IrExpr<ProcessedType>;
+
+impl<Ty> IrExpr<Ty> {
     pub fn read_vars(&self) -> Vec<usize> {
         match self {
-            TypedIRExpr::Var(irvar) => vec![irvar.id()],
-            TypedIRExpr::Binary { op: _, left, right } => vec![left.id(), right.id()],
-            TypedIRExpr::Unary { op: _, expr } => vec![expr.id()],
+            IrExpr::Var(irvar) => vec![irvar.id()],
+            IrExpr::Binary { op: _, left, right } => vec![left.id(), right.id()],
+            IrExpr::Unary { op: _, expr } => vec![expr.id()],
             _ => Vec::new(),
         }
     }
-}
 
-impl std::fmt::Display for TypedIRExpr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    pub fn is_comparison(&self) -> bool {
         match self {
-            TypedIRExpr::Var(irvar) => write!(f, "{}", irvar),
-            TypedIRExpr::Bool(v) => write!(f, "{}", v),
-            TypedIRExpr::Int(v) => write!(f, "{}", v),
-            TypedIRExpr::UInt(v) => write!(f, "{}", v),
-            TypedIRExpr::Float(v) => write!(f, "{}", v),
-            TypedIRExpr::String(v) => write!(f, "{}", v),
-            TypedIRExpr::Binary { op, left, right } => write!(f, "{} {} {}", left, op, right),
-            TypedIRExpr::Unary { op, expr } => write!(f, "{:?} {}", op, expr),
+            IrExpr::Binary { op, .. } => op.is_comparison(),
+            _ => false,
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum IRExpr {
-    VagueValue(String),
-    Var(IRVar),
-    Bool(bool),
-    Int(i64),
-    UInt(u64),
-    Float(f64),
-    String(Box<str>),
-    Binary {
-        op: BinaryOp,
-        left: IRVar,
-        right: IRVar,
-    },
-    Unary {
-        op: UnaryOp,
-        expr: IRVar,
-    },
-}
-
-impl std::fmt::Display for IRExpr {
+impl<Ty: std::fmt::Display> std::fmt::Display for IrExpr<Ty> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IRExpr::VagueValue(v) => write!(f, "{}", v),
-            IRExpr::Var(irvar) => write!(f, "{}", irvar),
-            IRExpr::Bool(v) => write!(f, "{}", v),
-            IRExpr::UInt(v) => write!(f, "{}", v),
-            IRExpr::Int(v) => write!(f, "{}", v),
-            IRExpr::Float(v) => write!(f, "{}", v),
-            IRExpr::String(v) => write!(f, "{}", v),
-            IRExpr::Binary { op, left, right } => write!(f, "{} {} {}", left, op, right),
-            IRExpr::Unary { op, expr } => write!(f, "{:?} {}", op, expr),
+            IrExpr::VagueValue(v) => write!(f, "{}", v),
+            IrExpr::Var(irvar) => write!(f, "{}", irvar),
+            IrExpr::Bool(v) => write!(f, "{}", v),
+            IrExpr::UInt(v) => write!(f, "{}", v),
+            IrExpr::Int(v) => write!(f, "{}", v),
+            IrExpr::Float(v) => write!(f, "{}", v),
+            IrExpr::String(v) => write!(f, "{}", v),
+            IrExpr::Binary { op, left, right } => write!(f, "{} {} {}", left, op, right),
+            IrExpr::Unary { op, expr } => write!(f, "{:?} {}", op, expr),
         }
     }
 }
 
-impl IRExpr {
+impl IrExpr<IntermediateType> {
     pub fn try_to_typed_ir_expr(
         &self,
         ir_var: &IRVar,
@@ -435,17 +384,6 @@ impl IRExpr {
         }
     }
 
-    pub fn is_comparison(&self) -> bool {
-        match self {
-            IRExpr::Binary {
-                op,
-                left: _,
-                right: _,
-            } => op.is_comparison(),
-            _ => false,
-        }
-    }
-
     pub fn typ(&self, span: Span) -> Result<IntermediateType, CompileError> {
         match self {
             IRExpr::VagueValue(_) => Ok(IntermediateType::Indeterminate),
@@ -459,15 +397,6 @@ impl IRExpr {
                 left.typ().try_apply_type_hint(right.typ(), span)
             }
             IRExpr::Unary { op: _, expr } => Ok(expr.typ().clone()),
-        }
-    }
-
-    pub fn read_vars(&self) -> Vec<usize> {
-        match self {
-            IRExpr::Var(irvar) => vec![irvar.id()],
-            IRExpr::Binary { op: _, left, right } => vec![left.id(), right.id()],
-            IRExpr::Unary { op: _, expr } => vec![expr.id()],
-            _ => Vec::new(),
         }
     }
 }
@@ -641,107 +570,91 @@ impl TypedConstVal {
 }
 
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
-pub struct TypedIRVar {
-    pub scope_id: usize,
-    pub name: Option<String>, // None if temp
-    pub id: usize,
-    pub span: Span,
-    pub typ: ProcessedType,
+pub enum IrVar<Ty> {
+    Var { metadata: VarMeta<Ty> },
+    Temp { metadata: TempMeta<Ty> },
 }
 
-impl std::fmt::Display for TypedIRVar {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            ":{}{}:{}",
-            self.id,
-            self.name
-                .as_ref()
-                .map(|v| format!("({})", v))
-                .unwrap_or_default(),
-            self.typ
-        )
-    }
-}
+pub type IRVar = IrVar<IntermediateType>;
+pub type TypedIRVar = IrVar<ProcessedType>;
 
-impl TypedIRVar {
-    pub fn is_temp(&self) -> bool {
-        self.name.is_none()
-    }
-
-    pub fn id(&self) -> usize {
-        self.id
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
-pub enum IRVar {
-    Var { metadata: VariableMetadata },
-    Temp { metadata: TempVariableMetadata },
-}
-
-impl IRVar {
-    pub fn try_to_typed_ir_var(&self, ctx: &AnalysisContext) -> Result<TypedIRVar, CompileError> {
-        Ok(match self {
-            IRVar::Var { metadata } => TypedIRVar {
-                scope_id: metadata.scope_id,
-                name: Some(metadata.name.clone()),
-                id: metadata.id,
-                span: metadata.span,
-                typ: ctx.get_type(metadata.id).try_to_processed(metadata.span)?,
-            },
-            IRVar::Temp { metadata } => TypedIRVar {
-                scope_id: metadata.scope_id,
-                name: None,
-                id: metadata.id,
-                span: metadata.span,
-                typ: ctx.get_type(metadata.id).try_to_processed(metadata.span)?,
-            },
-        })
-    }
-
+impl<Ty> IrVar<Ty> {
     pub fn span(&self) -> Span {
         match self {
-            IRVar::Var { metadata } => metadata.span,
-            IRVar::Temp { metadata } => metadata.span,
+            IrVar::Var { metadata } => metadata.span,
+            IrVar::Temp { metadata } => metadata.span,
         }
     }
 
-    pub fn typ(&self) -> &IntermediateType {
+    pub fn typ(&self) -> &Ty {
         match self {
-            IRVar::Var { metadata } => &metadata.typ,
-            IRVar::Temp { metadata } => &metadata.typ,
+            IrVar::Var { metadata } => &metadata.typ,
+            IrVar::Temp { metadata } => &metadata.typ,
         }
     }
 
     pub fn id(&self) -> usize {
         match self {
-            IRVar::Var { metadata } => metadata.id,
-            IRVar::Temp { metadata } => metadata.id,
+            IrVar::Var { metadata } => metadata.id,
+            IrVar::Temp { metadata } => metadata.id,
         }
     }
 
-    pub fn set_type(&mut self, new_type: IntermediateType) {
+    pub fn name(&self) -> Option<&str> {
         match self {
-            IRVar::Var { metadata } => metadata.typ = new_type,
-            IRVar::Temp { metadata } => metadata.typ = new_type,
+            IrVar::Var { metadata } => Some(&metadata.name),
+            IrVar::Temp { .. } => None,
         }
+    }
+
+    pub fn set_type(&mut self, new_type: Ty) {
+        match self {
+            IrVar::Var { metadata } => metadata.typ = new_type,
+            IrVar::Temp { metadata } => metadata.typ = new_type,
+        }
+    }
+
+    pub fn is_temp(&self) -> bool {
+        matches!(self, IrVar::Temp { .. })
+    }
+}
+
+impl IrVar<IntermediateType> {
+    pub fn try_to_typed_ir_var(&self, ctx: &AnalysisContext) -> Result<TypedIRVar, CompileError> {
+        let typ = ctx.get_type(self.id()).try_to_processed(self.span())?;
+        Ok(match self {
+            IRVar::Var { metadata } => TypedIRVar::Var {
+                metadata: VarMeta {
+                    name: metadata.name.clone(),
+                    scope_id: metadata.scope_id,
+                    span: metadata.span,
+                    id: metadata.id,
+                    declared_at: metadata.declared_at,
+                    typ,
+                },
+            },
+            IRVar::Temp { metadata } => TypedIRVar::Temp {
+                metadata: TempMeta {
+                    scope_id: metadata.scope_id,
+                    span: metadata.span,
+                    id: metadata.id,
+                    declared_at: metadata.declared_at,
+                    typ,
+                },
+            },
+        })
     }
 
     pub fn resolved_typ(&self, ctx: &AnalysisContext) -> IntermediateType {
         ctx.get_type(self.id())
     }
-
-    pub fn is_temp(&self) -> bool {
-        matches!(self, IRVar::Temp { .. })
-    }
 }
 
-impl std::fmt::Display for IRVar {
+impl<Ty: std::fmt::Display> std::fmt::Display for IrVar<Ty> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IRVar::Var { metadata } => write!(f, ":{}:{}", metadata.name, metadata.typ),
-            IRVar::Temp { metadata } => write!(f, "::temp{}:{}", metadata.id, metadata.typ),
+            IrVar::Var { metadata } => write!(f, ":{}:{}", metadata.name, metadata.typ),
+            IrVar::Temp { metadata } => write!(f, "::temp{}:{}", metadata.id, metadata.typ),
         }
     }
 }
@@ -785,23 +698,27 @@ impl VariableInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
-pub struct VariableMetadata {
+pub struct VarMeta<Ty> {
     pub name: String,
     pub scope_id: usize,
     pub span: Span,
     pub id: usize,
     pub declared_at: usize,
-    pub typ: IntermediateType,
+    pub typ: Ty,
 }
 
+pub type VariableMetadata = VarMeta<IntermediateType>;
+
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
-pub struct TempVariableMetadata {
+pub struct TempMeta<Ty> {
     pub scope_id: usize,
     pub span: Span,
     pub id: usize,
     pub declared_at: usize,
-    pub typ: IntermediateType,
+    pub typ: Ty,
 }
+
+pub type TempVariableMetadata = TempMeta<IntermediateType>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarConstValMap {

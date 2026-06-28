@@ -1,5 +1,6 @@
 use crate::ast::{ASTNode, ASTNodeContainer, Expr, IfGroup, Span, VarName};
 use crate::error_reporting::CompileErrorList;
+use crate::parser::combinator::{consume_if, expect_identifier};
 use crate::parser::expression::parse_expr;
 use crate::parser::lexer::token::{Spanned, Token};
 use crate::parser::{ParseContext, ParseError, ParseResult, TokenStream};
@@ -97,24 +98,11 @@ fn parse_var_decl(
     let id = ctx.next_id();
 
     let let_tok_span = stream.expect(&Token::Let)?;
-    let ident = stream
-        .next()
-        .ok_or_else(|| ParseError::eof("variable name"))?;
-
-    let (name, ident_span) = match &ident.node {
-        Token::Identifier(name) => (name.to_string(), ident.span),
-        _ => return Err(ParseError::unexpected(&ident, "identifier")),
-    };
-
+    let (name, ident_span) = expect_identifier(stream, "variable name")?;
     let name = VarName::new(name, ident_span);
 
-    let expr = if let Some(eq_tok) = stream.peek() {
-        if eq_tok.node == Token::Assign {
-            stream.next(); // consume '='
-            Some(parse_expr(stream, ctx)?)
-        } else {
-            None
-        }
+    let expr = if consume_if(stream, &Token::Assign).is_some() {
+        Some(parse_expr(stream, ctx)?)
     } else {
         None
     };
@@ -139,14 +127,7 @@ fn parse_assignment(
     ctx: &mut ParseContext,
 ) -> ParseResult<ASTNodeContainer> {
     let id = ctx.next_id();
-    let ident = stream
-        .next()
-        .ok_or_else(|| ParseError::eof("variable name"))?;
-
-    let (name, name_span) = match &ident.node {
-        Token::Identifier(name) => (name.to_string(), ident.span),
-        _ => return Err(ParseError::unexpected(&ident, "identifier")),
-    };
+    let (name, name_span) = expect_identifier(stream, "variable name")?;
 
     stream.expect(&Token::Assign)?;
     let expr = parse_expr(stream, ctx)?;
@@ -232,9 +213,7 @@ fn parse_if_group(
     let statement_id = ctx.next_id();
     stream.expect(&keyword)?;
     let condition = parse_expr(stream, ctx)?;
-    stream.expect(&Token::Colon)?;
-    stream.expect(&Token::Newline)?;
-    let body = parse_block(stream, ctx)?;
+    let body = parse_colon_block(stream, ctx)?;
 
     Ok(IfGroup {
         condition,
@@ -247,10 +226,8 @@ fn parse_if_group(
 fn parse_else_group(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResult<IfGroup> {
     let statement_id = ctx.next_id();
     let else_span = stream.expect(&Token::Else)?;
-    stream.expect(&Token::Colon)?;
-    stream.expect(&Token::Newline)?;
     let dummy_condition = Expr::bool(true, else_span, statement_id);
-    let body = parse_block(stream, ctx)?;
+    let body = parse_colon_block(stream, ctx)?;
     Ok(IfGroup {
         condition: dummy_condition,
         body,
@@ -292,6 +269,17 @@ fn parse_block(
     Ok(items)
 }
 
+/// Parse a block header tail: `':' NEWLINE` followed by an indented block.
+#[inline(always)]
+fn parse_colon_block(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<Vec<ASTNodeContainer>> {
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    parse_block(stream, ctx)
+}
+
 #[inline(always)]
 fn parse_while_stmt(
     stream: &mut TokenStream<'_>,
@@ -300,9 +288,7 @@ fn parse_while_stmt(
     let id = ctx.next_id();
     let while_tok = stream.expect(&Token::While)?;
     let condition = parse_expr(stream, ctx)?;
-    stream.expect(&Token::Colon)?;
-    stream.expect(&Token::Newline)?;
-    let body = parse_block(stream, ctx)?;
+    let body = parse_colon_block(stream, ctx)?;
 
     let end = body
         .last()
@@ -330,19 +316,8 @@ fn parse_typedef_stmt(
     let statement_id = ctx.next_id();
     let start_span = stream.expect(&Token::TypeDef)?;
 
-    let ident = stream
-        .next()
-        .ok_or_else(|| ParseError::eof("type name"))?;
-    let name = match &ident.node {
-        Token::Identifier(name) => name.to_string(),
-        _ => return Err(ParseError::unexpected(&ident, "identifier")),
-    };
-
-    if let Some(next) = stream.peek() {
-        if next.node == Token::Assign {
-            stream.next(); // consume '='
-        }
-    }
+    let (name, _) = expect_identifier(stream, "type name")?;
+    consume_if(stream, &Token::Assign);
 
     let ty = parse_type(stream, ctx);
 

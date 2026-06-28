@@ -1,3 +1,4 @@
+pub mod combinator;
 pub mod error;
 pub mod expression;
 pub mod lexer;

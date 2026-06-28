@@ -58,3 +58,28 @@ Optional:
 * Supports cold and hot loading
 
 ---
+
+---
+
+## Mined additions: sections, header, ordering
+
+Concrete section set to grow into (not all needed for v1):
+
+```text
+HEADER CODE RODATA DATA IMPORTS EXPORTS TYPES FUNCTIONS DEBUG SYMBOLS RELOCATIONS
+```
+
+Header fields: magic, bytecode version, target VM version, flags. Exports may target a
+function id, an instruction index, or a byte offset. Imports carry a local numeric id plus an
+optional module name and a symbol name, so the compiler turns symbolic imports into small ids
+the loader resolves.
+
+Loading and optimization ordering, so metadata survives rewrites: resolve and validate module
+structure first, run local optimization and fusion second, finalize instruction indices and
+exports last. A possible pipeline: parse, validate, decode, offsets to temporary indices,
+resolve local labels, resolve imports and exports, optional fusion, compact and remove noops,
+build one old-to-new remap, patch jumps and calls, generate executable closures, register
+module.
+
+Open question: are bytecode files portable and stable artifacts, or internal compiler outputs.
+Stability costs design effort, so decide before investing.

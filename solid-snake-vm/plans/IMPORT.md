@@ -77,3 +77,30 @@ struct ExportEntry {
 * Simple and language-agnostic.
 
 ---
+---
+
+## Mined additions: cross-module calls, relocation, hot reload
+
+Cross-module call instruction should be named to avoid collision with this VM's existing
+meaning of "indirect" (a jump or call whose target comes from a register). So use `CallImport`
+or `CallExtern`, not `CallIndirect`. Do not add a cross-module `JumpImport`. Cross-module goto
+breaks module boundaries, stack frames, validation, and unloading, and calls already express the
+useful abstraction. Cross-module calls yes, cross-module jumps no.
+
+Three linking approaches:
+- One-time relocation. At load time, append the module's code, adjust local jumps by the base,
+  resolve imports, and patch `CallImport` into direct calls. Fastest at runtime, hardest to hot
+  reload, needs reverse metadata to unload or replace.
+- Import call table. `CallImport import_id` dispatches through a resolved per-module table.
+  Slightly slower, but replacing an export updates a table entry instead of every call site, so
+  hot reload is easy.
+- Hybrid. Start with the table, optionally patch stable imports to direct calls later.
+
+Hot-reload metadata to keep even if reload is not implemented yet: per module, the owned code
+range, resolved imports, exported symbols, dependencies and dependents, and applied relocation
+records. With a call table, reload updates target entries without rewriting code. With direct
+patching, dependents may need repatching.
+
+Near-term order: add module metadata sections, add `CallImport` only, build a loader registry
+that resolves imports and exports and reports unresolved symbols, then keep enough metadata for
+later unloading and reloading.

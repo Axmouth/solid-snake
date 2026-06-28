@@ -255,3 +255,46 @@ match network.get(url):
 | Parallelism | Implicit analysis, opt-in for unordered |
 | Memory model | RC by default, WeakRef for cycles |
 
+
+---
+
+## Mined additions: type rules and operation lowering
+
+Type rules to enforce, consistent with "no hidden coercion":
+- No implicit numeric coercion. `Int * Float` is an error unless explicitly converted.
+- Comparisons return Bool, not the operand type.
+- Logical operations (and, or, not) apply to Bool only.
+- Bitwise operations apply to integer types only.
+- Arithmetic returns the operand type.
+- Integer overflow: wrapping result plus an error flag set, so behavior is deterministic and
+  visible. Decide on separate wrapping, checked, and saturating variants later.
+- Division semantics need explicit rules: integer vs float division, and whether to separate
+  Divide from FloorDivide.
+
+Conversions, explicit and visible:
+- `as` for primitive or compiler-known casts.
+- `@` as a short, visually distinct explicit conversion via interface or protocol, e.g.
+  `x @ Float`.
+- `Float(x)` as familiar sugar for known conversions.
+Never let conversion become implicit through overloads.
+
+Bytecode-level numeric type and mapping from language types:
+
+```text
+BCType: U8 U16 U32 U64 I8 I16 I32 I64 F32 F64
+Bool  -> U8
+Int   -> I64
+Float -> F64
+String, arrays, lists, objects, tuples -> heap-backed, TODO
+```
+
+Binary and unary op lowering avoids a huge manual match. Name BinaryOp variants to match
+instruction prefixes (Add, Subtract, Multiply, ..., BitwiseOr) and use `paste` to concatenate
+operation and type suffix, so `Add` plus `I64` builds `AddI64`. An outer macro matches on the
+bytecode type, an inner macro matches the operations allowed for that type, and the allowed
+op-by-type combinations are listed explicitly, since that list is part of the language
+semantics (logical only on Bool, bitwise only on integers, comparisons yield Bool).
+
+Objects are structural records with deterministic ordered fields (a BTreeMap gives sorted keys),
+which helps encoding, hashing, comparison, and FFI metadata. `{}` is a valid empty object type.
+Open question: structural vs nominal identity, and whether extra fields satisfy an interface.

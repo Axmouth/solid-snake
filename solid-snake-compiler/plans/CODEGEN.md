@@ -19,15 +19,25 @@ source to AST to IR to typed IR to bytecode to VM-result path working before opt
   dead. Precedence is a precedence table plus shunting-yard, not a flat grammar rule.
 - The VM register file is `[u64; 128]` raw plus a `[u64; 128]` pointer bank, not `[u64; 64]`.
 - Function calls go through the function registry and `CallFn(func_id)`, not raw addresses.
-- Dispatch: two different comparisons, do not conflate them. A past enum-based dispatch setup
-  was confirmed about 10x slower than the preprocessed-closure approach. Its exact
-  implementation is not on hand and can be re-found if needed. Separately, a current Criterion
-  bench compares the preprocessed direct-match path (`DecodedInstruction::exec`) against boxed
-  `dyn Fn` closures and finds about a 20 percent workload-dependent gap either way (boxed wins
-  tight arithmetic loops, direct match wins call-heavy code). See `docs/BENCHMARKS.md`. The 20
-  percent result does not contradict the 10x one, since the two measure different setups. The
-  takeaway is not "matches are slow" but that a poorly shaped dispatch (for example re-decoding
-  args each step, or a giant single match without the decoded-args split) can be far slower.
+- Dispatch history, stated carefully:
+  - An earlier setup that executed a preprocessed instruction enum by matching every
+    instruction (about 500 variants) measured roughly 10x slower than the preprocessed-closure
+    approach. It was preprocessed, not raw per-step byte decoding. A function-pointer dispatch
+    table sat between the two, faster than the enum on recursion, slightly slower than closures
+    on iteration. The 10x cause was not investigated with generated assembly or profiling, so
+    treat it as a measured result, not an explained one. Candidate factors are dispatch code
+    generation, branch prediction, instruction cache, and inhibited inlining from a very large
+    match. Do not assert a fixed LLVM jump-table threshold without checking the assembly.
+  - Apparent tension to keep in mind: the current `DecodedInstruction::exec` also matches per
+    instruction over the decoded enum, but its arms call small per-instruction handler
+    functions, and it benches only about 20 percent off boxed closures, workload dependent (see
+    `docs/BENCHMARKS.md`). So a per-instruction match is not inherently 10x. The old 10x setup
+    must have differed in shape. A plausible but unconfirmed candidate is handler bodies inlined
+    into one giant match. Confirming needs `cargo-show-asm` and `perf`.
+  - The grounded point regardless of cause: preprocessing moves decoding and dispatch shape out
+    of the hot path. Each closure is a fully decoded, specialized instruction, so the loop is
+    essentially `pc += 1; closure(vm)`, with dispatch paid once during preprocessing instead of
+    on every executed instruction.
 
 ## IR shape
 

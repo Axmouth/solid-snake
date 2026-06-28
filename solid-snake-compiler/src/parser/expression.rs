@@ -129,7 +129,12 @@ fn close_group(
                 ops.pop();
                 return Ok(());
             }
-            None => return Err(ParseError::new(rparen_span, "Unexpected ')'")),
+            None => {
+                return Err(ParseError::new(
+                    rparen_span,
+                    "Unexpected ')' with no matching '('",
+                ));
+            }
         }
     }
 }

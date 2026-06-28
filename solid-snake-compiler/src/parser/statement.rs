@@ -80,10 +80,7 @@ fn parse_statement(
                 span: tok.span,
                 statement_id: ctx.next_id(),
             })),
-            _ => {
-                let span = tok.span;
-                Err(ParseError::new(span, "Unexpected token in statement"))
-            }
+            _ => Err(ParseError::unexpected(&tok, "the start of a statement")),
         },
         None => Err(ParseError::eof("statement")),
     }

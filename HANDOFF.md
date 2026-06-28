@@ -16,12 +16,14 @@ or remove sections as they stop being true.
 Implement function codegen, but rework the lowering first, per
 `solid-snake-compiler/plans/LOWERING.md`. Order:
 
-1. Collapse the dual IR to generic `Ir<Ty>`. `Ir<IntermediateType>` is the lenient checking
-   form where type diagnostics are produced, `Ir<ProcessedType>` is the strict form codegen
-   consumes (no vague variant, so type errors are unrepresentable by construction). This
-   removes `TypedIRStmt`/`TypedIRExpr`/`TypedIRVar` mirrors and most of `resolve_types`. Large
-   mechanical refactor across `intermediate_pass1.rs` and `bytecode_gen.rs`. Checkpoint green
-   often.
+1. DONE (`169ae1d`). Dual IR collapsed to generic `Ir<Ty>` with concrete aliases:
+   `IrInstruction<Ty>`/`IrStmt<Ty>`/`IrExpr<Ty>`/`IrVar<Ty>` plus `VarMeta<Ty>`/`TempMeta<Ty>`,
+   aliased as `IRStmt = Ir*<IntermediateType>` and `TypedIRStmt = Ir*<ProcessedType>` etc. The
+   strict var is now the same two-variant enum (not a flat struct), so `bytecode_gen` accesses
+   it via `.id()`/`.typ()`. `VagueValue` stays a lenient-only state the converter rejects;
+   codegen has an ICE arm for it. The `Call`/`Return` converter arms are now implemented (no
+   longer `todo!()`); `Call` carries `function_name: String` until step 4 resolves a `FuncId`.
+   161 compiler tests still green. `resolve_types` was retargeted, not yet shrunk.
 2. Introduce `IrFunction` units with a flat body (main included). Flat IR stays canonical, a
    CFG is derived only where a pass needs it.
 3. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower).
@@ -50,7 +52,9 @@ Implement function codegen, but rework the lowering first, per
 
 ## Intentional stubs and deferrals (do not mistake for bugs)
 
-- `bytecode_gen.rs`: `TypedIRStmt::Call` and `TypedIRStmt::Return` arms are `todo!()`.
+- `bytecode_gen.rs`: `TypedIRStmt::Call`, `TypedIRStmt::Return`, and `TypedIRExpr::Unary` arms
+  are `todo!()` (codegen slices for step 4). The lenient-to-strict converter in
+  `intermediate_pass1.rs` does handle Call/Return now.
 - `intermediate_pass1.rs`: `create_scopes_map_ast` has `ASTNode::FunctionDef` as a no-op and
   `ASTNode::Return` as scope-map only (no IR). `flatten_expr_to_var` returns an error for
   `ExprKind::Call`. These are the codegen slices not yet done.

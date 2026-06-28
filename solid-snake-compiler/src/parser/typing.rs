@@ -403,10 +403,7 @@ mod tests {
         eprintln!("{:#?}", tokens);
         let mut stream = TokenStream::new(tokens);
 
-        let mut ctx = ParseContext {
-            errors: vec![],
-            statement_id: 0,
-        };
+        let mut ctx = ParseContext::new();
         (parse_type(&mut stream, &mut ctx), ctx.errors)
     }
 
@@ -762,10 +759,7 @@ mod tests {
             .map(Result::unwrap)
             .collect();
         let mut stream = TokenStream::new(tokens);
-        let mut ctx = ParseContext {
-            errors: vec![],
-            statement_id: 0,
-        };
+        let mut ctx = ParseContext::new();
         eprintln!("{:#?}", stream.tokens);
         let result = parse_enum_body(&mut stream, &mut ctx);
         eprintln!("{:#?}", ctx.errors);

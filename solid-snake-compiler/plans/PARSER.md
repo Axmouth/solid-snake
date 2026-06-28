@@ -27,20 +27,14 @@ shared mutable stream+ctx, nothing more.
 A parser is any function with this shape (the canonical signature):
 
 ```rust
-pub type PResult<T> = Result<T, ParseError>;
-
-// A parser is just a function. Keep `Parser` as a thin trait alias + blanket impl so
-// functions are first-class AND a struct may opt in later if it ever wants named config.
-pub trait Parser<'a, T> {
-    fn run(&self, s: &mut TokenStream<'a>, ctx: &mut ParseContext) -> PResult<T>;
-}
-impl<'a, T, F> Parser<'a, T> for F
-where
-    F: Fn(&mut TokenStream<'a>, &mut ParseContext) -> PResult<T>,
-{
-    fn run(&self, s: &mut TokenStream<'a>, ctx: &mut ParseContext) -> PResult<T> { self(s, ctx) }
-}
+pub type ParseResult<T> = Result<T, ParseError>;
+// fn(&mut TokenStream, &mut ParseContext) -> ParseResult<T>
 ```
+
+**Implemented:** combinators take sub-parsers as plain `impl Fn`/`FnMut` bounds — *no
+`Parser` trait at all*. A blanket-impl trait was considered and rejected (YAGNI): nothing
+consumes a `dyn Parser`, and `impl Fn` bounds already make functions first-class without
+the lifetime/type machinery. The old, unused, ctx-less `Parse` trait was deleted.
 
 **Why free functions over structs** (decided):
 
@@ -180,14 +174,38 @@ Notes:
   bad statement doesn't abort the file. Keep recovery out of individual sub-rules.
 - Delete the old ctx-less `Parser` trait once the blanket-impl alias is in.
 
-## Migration plan (keep tests green throughout)
+## Migration plan / status (tests green at every step)
 
-1. Add `BinaryOp::precedence()` + the iterative `parse_expr`; swap it in behind the existing
-   entry point. Run the 153 parser tests — must stay green.
-2. Add the combinator toolkit; refactor `statement.rs` rules onto it (no behavior change).
-3. Migrate `typing.rs` to `PResult` + combinators; delete the `passret!`/`passcont!` macros.
-4. Add the depth guard + the `Parser` blanket-impl alias; delete the dead trait.
-5. Fill the postfix gap (call/index/member) — unblocks `TODO.md` items (function calls, indexing).
+1. **DONE** — `BinaryOp::precedence()` + iterative two-stack `parse_expr` behind the existing
+   entry point. All parser tests green.
+2. **DONE** — combinator toolkit (`parser/combinator.rs`); `statement.rs` refactored onto
+   `consume_if`/`expect_identifier` + a local `parse_colon_block`.
+3. **DEFERRED** — migrating `typing.rs` to `ParseResult` + `?`. Its error model is
+   **record-and-recover** (returns `IntermediateType`, often `Indeterminate`, while recording
+   into `ctx`), and the tests pin that contract (`parse_type_from_str` reads both the type and
+   `ctx.errors`). `?`-propagation would change recovery to abort-on-error and break tests, and
+   would arguably worsen diagnostics. Also `parse_enum_body` is `todo!()`-wired (not used by
+   real parsing yet). Revisit deliberately when enum bodies get wired in and a recovery model
+   is chosen — not a safe mechanical refactor.
+4. **DONE** — nesting guard: `MAX_NESTING_DEPTH` + `ParseContext::nested(span, body)` (restores
+   depth even on early `?`), applied at `parse_block` and grouped expressions. Dead `Parse`
+   trait deleted; `ParseContext::new()` added. Guard verified by a test (run on a large-stack
+   thread, since recursion still *reaches* the limit before erroring — see note below).
+5. **DEFERRED, split:**
+   - *Postfix (call/index/member)* — not a parser-only change: needs new AST variants +
+     type-checking + IR lowering + bytecode-gen (whole-pipeline `TODO.md` feature). Do it with
+     the pipeline, not here.
+   - *Marker-based iterative parens* — grouping still recurses; the depth guard makes it
+     overflow-*safe* (capped at `MAX_NESTING_DEPTH`) but not unlimited. A marker-stack rewrite
+     (with prefix-unary-as-operator) would make expressions truly recursion-free and
+     constant-stack, but it's fiddly to get right with unary + recovery; deferred as polish.
+
+> **Guard reality:** recursive descent still descends to `MAX_NESTING_DEPTH` before the guard
+> fires (each level costs several frames), so on a given stack the safe limit is bounded by
+> `stack_size / per_level_frame_cost`. 1024 is safe on a typical ~8 MB main thread (~5 MB
+> worst case) and caps *arbitrarily* deep input there. Truly stack-size-independent safety for
+> expressions requires the iterative marker parser above; for blocks/types it requires the
+> "mega hard" explicit-stack rewrite (intentionally not done).
 
 ## Open questions
 

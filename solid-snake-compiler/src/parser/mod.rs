@@ -14,16 +14,46 @@ use crate::parser::lexer::token::{Spanned, Token};
 
 pub type ParseResult<T> = Result<T, ParseError>;
 
-pub trait Parse<'a>: Sized {
-    fn parse(stream: &mut TokenStream<'a>) -> ParseResult<Self>;
-}
+/// Maximum syntactic nesting depth (blocks, grouped expressions). Generous, but set far
+/// below the platform stack limit so deeply nested input fails as a clean diagnostic
+/// instead of overflowing the stack. Documented as a stable, cross-platform language
+/// limit — treat changes as a spec change.
+pub const MAX_NESTING_DEPTH: usize = 1024;
 
 pub struct ParseContext {
     pub errors: Vec<ParseError>,
     pub statement_id: usize,
+    pub depth: usize,
 }
 
 impl ParseContext {
+    pub fn new() -> Self {
+        Self {
+            errors: Vec::new(),
+            statement_id: 0,
+            depth: 0,
+        }
+    }
+
+    /// Run `body` one nesting level deeper, enforcing `MAX_NESTING_DEPTH`. The depth is
+    /// always restored afterward, including on an early `?` return inside `body`.
+    pub fn nested<T>(
+        &mut self,
+        span: Span,
+        body: impl FnOnce(&mut ParseContext) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        if self.depth + 1 > MAX_NESTING_DEPTH {
+            return Err(ParseError::new(
+                span,
+                "nesting too deep (exceeds MAX_NESTING_DEPTH)",
+            ));
+        }
+        self.depth += 1;
+        let result = body(self);
+        self.depth -= 1;
+        result
+    }
+
     pub fn next_id(&mut self) -> usize {
         let id = self.statement_id;
         self.statement_id += 1;
@@ -239,6 +269,30 @@ mod tests {
         let expected = "[0:0] let x = 42";
 
         assert_text_eq!(actual.trim(), expected.trim());
+    }
+
+    #[test]
+    fn deep_nesting_errors_instead_of_overflowing() {
+        // Balanced deep grouping would parse cleanly without a limit; the
+        // MAX_NESTING_DEPTH guard must turn it into a diagnostic rather than overflow.
+        // Recursive descent still *reaches* the limit before erroring, so this runs on a
+        // large stack to mirror a real compile (main thread, ~8 MB) — the default test
+        // thread (~2 MB) is too small to hold MAX_NESTING_DEPTH frames. (A fully iterative
+        // expression parser would remove the recursion entirely — see PARSER.md.)
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let depth = MAX_NESTING_DEPTH + 500;
+                let input = format!("let x = {}1{}\n", "(".repeat(depth), ")".repeat(depth));
+                let (_out, errors) = parse_and_pretty(&input);
+                assert!(
+                    !errors.is_empty(),
+                    "expected a nesting-depth diagnostic for {depth}-deep grouping",
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

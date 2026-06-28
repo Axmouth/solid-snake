@@ -8,10 +8,7 @@ use crate::parser::{ParseContext, ParseError, ParseResult, TokenStream};
 use super::typing::parse_type;
 
 pub fn parse_program(stream: &mut TokenStream<'_>) -> (Vec<ASTNodeContainer>, CompileErrorList) {
-    let mut ctx = ParseContext {
-        errors: vec![],
-        statement_id: 0,
-    };
+    let mut ctx = ParseContext::new();
 
     let mut nodes = Vec::new();
 
@@ -240,33 +237,36 @@ fn parse_block(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
 ) -> ParseResult<Vec<ASTNodeContainer>> {
-    stream.expect(&Token::Indent)?;
+    let indent_span = stream.expect(&Token::Indent)?;
 
-    let mut items = Vec::new();
+    // Guard block nesting depth (recursion via parse_statement -> if/while -> parse_block).
+    ctx.nested(indent_span, |ctx| {
+        let mut items = Vec::new();
 
-    while !stream.at_end() {
-        if let Some(tok) = stream.peek() {
-            if tok.node == Token::Newline {
-                stream.next(); // skip empty line
-                continue;
+        while !stream.at_end() {
+            if let Some(tok) = stream.peek() {
+                if tok.node == Token::Newline {
+                    stream.next(); // skip empty line
+                    continue;
+                }
+
+                if tok.node == Token::Dedent {
+                    stream.next(); // consume dedent
+                    break;
+                }
+
+                if let Some(stmt) = parse_statement(stream, ctx)? {
+                    items.push(stmt);
+                }
+            } else {
+                return Err(ParseError::eof("block"));
             }
-
-            if tok.node == Token::Dedent {
-                stream.next(); // consume dedent
-                break;
-            }
-
-            if let Some(stmt) = parse_statement(stream, ctx)? {
-                items.push(stmt);
-            }
-        } else {
-            return Err(ParseError::eof("block"));
         }
-    }
 
-    skip_newlines(stream);
+        skip_newlines(stream);
 
-    Ok(items)
+        Ok(items)
+    })
 }
 
 /// Parse a block header tail: `':' NEWLINE` followed by an indented block.

@@ -117,13 +117,14 @@ fn parse_primary(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseR
         Token::Bool(val) => Ok(Expr::bool(*val, span, id)),
         Token::String(s) => Ok(Expr::string(s.to_string(), span, id)),
         Token::Identifier(name) => Ok(Expr::variable(name.to_string(), span, id)),
-        Token::LParen => {
+        // Guard grouping-recursion depth (parse_primary -> parse_expr on `(`).
+        Token::LParen => ctx.nested(span, |ctx| {
             let expr = parse_expr(stream, ctx)?;
             stream.expect(&Token::RParen).map_err(|_| {
                 ParseError::new(span, "Expected ')' after parenthesized expression")
             })?;
             Ok(expr)
-        }
+        }),
         _ => Err(ParseError::unexpected(&tok, "primary expression")),
     }
 }

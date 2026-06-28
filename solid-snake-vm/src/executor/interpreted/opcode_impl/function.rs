@@ -19,6 +19,14 @@ define_instruction!(
 );
 
 define_instruction!(
+    CallFn,
+    "Calls a registered function by id (function table): copies the function's nparams argument registers (R1..) into the new frame, saves the return address, and jumps to the function's entry.",
+    [(func_id: u64, "Function id (index into the function table)")],
+    [ControlFlow, SideEffects],
+    callfn
+);
+
+define_instruction!(
     Return,
     "Returns from the current function by restoring the previous frame and program counter.",
     [],
@@ -73,6 +81,57 @@ pub fn callfunction(
     new_frame.registers.ptr[1..4].copy_from_slice(&old_frame.registers.ptr[1..4]);
 
     executor.set_program_counter(target as usize)?;
+
+    Ok(())
+}
+
+#[inline(always)]
+pub fn callfn(
+    executor: &mut VmInterpretedExecutor,
+    args: CallFnArgs,
+) -> Result<(), VmExecutionError> {
+    let (func_id,) = args;
+    let func_id = func_id as usize;
+
+    let meta = executor
+        .function_meta(func_id)
+        .ok_or(VmExecutionError::InvalidFunctionId)?;
+    let entry = executor
+        .function_entry(func_id)
+        .ok_or(VmExecutionError::InvalidFunctionId)?;
+
+    debug!(
+        "CallFn: id {func_id} -> entry {entry} (nparams {})",
+        meta.nparams
+    );
+
+    if executor.frame_stack.len() >= executor.get_max_stack_depth() {
+        return Err(VmExecutionError::StackOverflow);
+    }
+
+    let old_stack_top = executor.stack_top;
+    executor.stack_top += 1;
+
+    if executor.stack_top >= executor.frame_stack.len() - 1 {
+        executor.frame_stack.resize(
+            executor.frame_stack.len() + FRAME_ALLOCATION_CHUNK,
+            CallFrame::new(),
+        );
+    }
+
+    executor.frame_stack[executor.stack_top].return_address =
+        executor.get_program_counter()? as u64;
+
+    let (lower, upper) = executor.frame_stack.split_at_mut(executor.stack_top);
+    let old_frame = &lower[old_stack_top];
+    let new_frame = &mut upper[0];
+
+    // Copy exactly nparams argument registers (R1..=Rnparams) into the callee frame.
+    let n = meta.nparams as usize;
+    new_frame.registers.raw[1..1 + n].copy_from_slice(&old_frame.registers.raw[1..1 + n]);
+    new_frame.registers.ptr[1..1 + n].copy_from_slice(&old_frame.registers.ptr[1..1 + n]);
+
+    executor.set_program_counter(entry)?;
 
     Ok(())
 }
@@ -152,6 +211,47 @@ mod tests {
             .expect_register(R!(0), 6i64)
             .run()
             .unwrap();
+    }
+
+    #[test]
+    fn call_fn_by_id_with_registry() {
+        use crate::executor::interpreted::implimentation::FunctionMeta;
+        use crate::executor::interpreted::opcode_impl::all::*;
+
+        // main: LoadImmediateI64 (11 bytes) + CallFn (10) + Halt (10) => function 0 at offset 31.
+        let mut test = crate::asm_internal::VmProgramTest::new();
+        test.vm_mut().set_functions(vec![FunctionMeta {
+            entry: 31,
+            nparams: 1,
+            nlocals: 0,
+        }]);
+
+        test.with_program(vec![
+            LoadImmediateI64Instruction::encode((R!(1), 5i64)), // R1 = 5
+            CallFnInstruction::encode((0u64,)),                 // call function 0
+            HaltInstruction::encode((0,)),
+            // function 0: reads its arg in R1, returns arg + 1 in R0
+            IncrementU8Instruction::encode((R!(1), 1u8)), // R1 += 1 -> 6
+            MoveI64Instruction::encode((R!(0), R!(1))),   // R0 = R1
+            ReturnInstruction::encode(()),
+        ])
+        .expect_register(R!(0), 6i64)
+        .run()
+        .unwrap();
+    }
+
+    #[test]
+    fn call_fn_invalid_id_errors() {
+        use crate::executor::interpreted::opcode_impl::all::*;
+
+        let err = crate::asm_internal::VmProgramTest::new()
+            .with_program(vec![
+                CallFnInstruction::encode((0u64,)), // no functions registered
+                HaltInstruction::encode((0,)),
+            ])
+            .run()
+            .unwrap_err();
+        assert!(matches!(err, VmExecutionError::InvalidFunctionId));
     }
 
     #[test]

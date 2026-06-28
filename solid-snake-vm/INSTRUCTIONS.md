@@ -3678,6 +3678,25 @@ Returns from the current function by restoring the previous frame and program co
 - Control Flow
 - Side Effects
 
+## CallFn
+
+Calls a registered function by id (function table): copies the function's nparams argument registers (R1..) into the new frame, saves the return address, and jumps to the function's entry.
+
+**Opcode**: `0x025F`
+
+**Arg Bytes**: 8
+
+### Instruction Details
+
+### Arguments
+
+- **func_id**: Function id (index into the function table) (Type: `U64`, Bytes: `8`)
+
+### Tags
+
+- Control Flow
+- Side Effects
+
 ## Allocate
 
 Allocates a heap section of size from `reg_size` and stores the section index in `reg_target`.

@@ -294,6 +294,18 @@ impl CallFrame {
     }
 }
 
+/// Function-table entry: per-function metadata indexed by function id.
+#[derive(Debug, Clone, Copy)]
+pub struct FunctionMeta {
+    /// Bytecode offset of the function's first instruction. Resolved to an instruction index
+    /// during preprocessing.
+    pub entry: u64,
+    /// Argument register count. The caller's R1.. up to this count are copied into the frame.
+    pub nparams: u16,
+    /// Local slot count. Not yet applied to frame sizing (frames are currently fixed-width).
+    pub nlocals: u16,
+}
+
 pub struct VmInterpretedExecutor {
     pub frame_stack: Vec<CallFrame>,
     pub stack_top: usize,
@@ -304,6 +316,10 @@ pub struct VmInterpretedExecutor {
     heap: VmHeap,
     bytecode_pc_to_instr_index: Vec<usize>,
     constants: Vec<Vec<u8>>,
+    functions: Vec<FunctionMeta>,
+    /// Function entry points resolved from bytecode offsets to instruction indices. Held
+    /// separately from `functions` so the offsets in `functions` survive repeated preprocessing.
+    function_entries: Vec<usize>,
 }
 
 impl VmInterpretedExecutor {
@@ -318,6 +334,8 @@ impl VmInterpretedExecutor {
             max_stack_depth: (u32::MAX / 2048) as usize,
             bytecode_pc_to_instr_index: Vec::new(),
             constants: constants.unwrap_or_default(),
+            functions: Vec::new(),
+            function_entries: Vec::new(),
         }
     }
 
@@ -327,6 +345,22 @@ impl VmInterpretedExecutor {
 
     pub fn set_constants(&mut self, constants: Vec<Vec<u8>>) {
         self.constants = constants;
+    }
+
+    /// Install the function registry (FuncId -> metadata). Entry points are resolved on the
+    /// next `preprocess_bytecode`.
+    pub fn set_functions(&mut self, functions: Vec<FunctionMeta>) {
+        self.functions = functions;
+    }
+
+    /// Metadata for a function id, if registered.
+    pub fn function_meta(&self, id: usize) -> Option<FunctionMeta> {
+        self.functions.get(id).copied()
+    }
+
+    /// Resolved entry instruction index for a function id (valid after preprocessing).
+    pub fn function_entry(&self, id: usize) -> Option<usize> {
+        self.function_entries.get(id).copied()
     }
 
     pub fn get_max_stack_depth(&self) -> usize {
@@ -429,6 +463,14 @@ impl VmExecutorExt for VmInterpretedExecutor {
             processed_bytecode.push(decoded_instruction);
             bc_counter += look_ahead_bytes;
         }
+
+        // Resolve function-table entry offsets to instruction indices (rebuilt each pass).
+        let function_entries: Vec<usize> = self
+            .functions
+            .iter()
+            .map(|f| self.bytecode_pc_to_instr_index[f.entry as usize])
+            .collect();
+        self.function_entries = function_entries;
 
         // Preprocess jump address to the processed bytecode
         let processed_bytecode_second_pass = processed_bytecode

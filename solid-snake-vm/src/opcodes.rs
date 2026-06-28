@@ -295,6 +295,9 @@ pub enum OpCode {
     // Returns to caller address or stack pointer
     Return = 601,
 
+    // Calls a registered function by id (function table); copies nparams args, slides frame
+    CallFn = 607,
+
     // Allocates a piece of memory of u64 size as given by a source register to a target register
     Allocate = 602,
 

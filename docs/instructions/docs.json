@@ -5090,6 +5090,24 @@
       ]
     },
     {
+      "name": "CallFn",
+      "description": "Calls a registered function by id (function table): copies the function's nparams argument registers (R1..) into the new frame, saves the return address, and jumps to the function's entry.",
+      "opcode": 607,
+      "arg_bytes": 8,
+      "args": [
+        {
+          "name": "func_id",
+          "description": "Function id (index into the function table)",
+          "typ": "U64",
+          "bytes": 8
+        }
+      ],
+      "tags": [
+        "ControlFlow",
+        "SideEffects"
+      ]
+    },
+    {
       "name": "Allocate",
       "description": "Allocates a heap section of size from `reg_size` and stores the section index in `reg_target`.",
       "opcode": 602,

@@ -14,6 +14,7 @@ pub enum VmExecutionError {
     InvalidOpCode,
     UnexpectedEOF,
     InvalidMemoryAccess,
+    InvalidFunctionId,
 }
 
 impl Error for VmExecutionError {}
@@ -29,6 +30,7 @@ impl fmt::Display for VmExecutionError {
             VmExecutionError::InvalidOpCode => write!(f, "Invalid OpCode"),
             VmExecutionError::UnexpectedEOF => write!(f, "Unexpected End of File"),
             VmExecutionError::InvalidMemoryAccess => write!(f, "Invalid memory access"),
+            VmExecutionError::InvalidFunctionId => write!(f, "Invalid function id"),
         }
     }
 }

@@ -103,6 +103,27 @@ impl BinaryOp {
         })
     }
 
+    /// Binding precedence for the iterative expression parser (higher binds tighter).
+    /// Returns `None` for operators not yet wired into expression parsing
+    /// (shift/bitwise) — the parser then leaves them unconsumed, preserving prior behavior.
+    pub fn precedence(self) -> Option<u8> {
+        Some(match self {
+            BinaryOp::LogicalOr => 1,
+            BinaryOp::LogicalAnd => 2,
+            BinaryOp::Equal | BinaryOp::NotEqual => 3,
+            BinaryOp::LessThan
+            | BinaryOp::GreaterThan
+            | BinaryOp::LessThanOrEqual
+            | BinaryOp::GreaterThanOrEqual => 4,
+            BinaryOp::Add | BinaryOp::Subtract => 5,
+            BinaryOp::Multiply | BinaryOp::Divide | BinaryOp::Modulo => 6,
+            BinaryOp::ShiftLeft
+            | BinaryOp::ShiftRight
+            | BinaryOp::BitwiseAnd
+            | BinaryOp::BitwiseOr => return None,
+        })
+    }
+
     pub fn pretty(&self) -> &'static str {
         match self {
             BinaryOp::Add => "+",

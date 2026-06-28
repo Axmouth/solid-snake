@@ -1757,6 +1757,13 @@ pub fn create_scopes_map_ast(
             // Function scope handling is deferred to function lowering, which is not
             // implemented yet.
             ASTNode::FunctionDef { .. } => {}
+            // Return IR lowering is deferred to function lowering. Scope-map the value so
+            // its variables are still recorded.
+            ASTNode::Return(value) => {
+                if let Some(expr) = value {
+                    create_scopes_map_expr(expr, ctx, node_c.statement_id);
+                }
+            }
             ASTNode::VarDecl(varname, expr) => {
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);

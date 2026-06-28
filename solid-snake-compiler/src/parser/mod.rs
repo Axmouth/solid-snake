@@ -313,6 +313,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_return_statement() {
+        let (out, errors) = parse_and_pretty("fn f() -> Int:\n    return 1\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("return 1"), "got: {out}");
+
+        let (out, errors) = parse_and_pretty("fn f():\n    return\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("return"), "got: {out}");
+    }
+
+    #[test]
     fn unclosed_group_reports_error() {
         let (_out, errors) = parse_and_pretty("let x = (1 + 2\n");
         assert!(!errors.is_empty(), "expected an unclosed-group diagnostic");

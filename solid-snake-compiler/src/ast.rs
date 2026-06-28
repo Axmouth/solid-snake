@@ -484,6 +484,7 @@ pub enum ASTNode {
         ret: Option<IntermediateType>,
         body: Vec<ASTNodeContainer>,
     },
+    Return(Option<Expr>),
     Continue,
     Break,
     Comment(String),
@@ -582,6 +583,8 @@ impl ASTNode {
                     pretty_print_block(body, indent)
                 )
             }
+            ASTNode::Return(Some(expr)) => format!("{}return {}", indentation, expr.pretty()),
+            ASTNode::Return(None) => format!("{}return", indentation),
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),

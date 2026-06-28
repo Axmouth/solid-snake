@@ -66,6 +66,7 @@ fn parse_statement(
             }
             Token::TypeDef => parse_typedef_stmt(stream, ctx).map(Some),
             Token::Fn => parse_fn_def(stream, ctx).map(Some),
+            Token::Return => parse_return_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
                 "Unexpected 'elif' header without matching 'if'",
@@ -333,6 +334,34 @@ fn parse_typedef_stmt(
         node: ASTNode::TypeDefinition { name, ty },
         span,
         statement_id,
+    })
+}
+
+fn parse_return_stmt(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let id = ctx.next_id();
+    let ret_span = stream.expect(&Token::Return)?;
+
+    // A bare `return` ends at a statement boundary; anything else starts a value expression.
+    let value = match stream.peek().map(|t| t.node) {
+        Some(Token::Newline) | Some(Token::Dedent) | None => None,
+        _ => Some(parse_expr(stream, ctx)?),
+    };
+
+    let end = value.as_ref().map(|e| e.span.end).unwrap_or(ret_span.end);
+    let span = Span {
+        start: ret_span.start,
+        end,
+        line: ret_span.line,
+        column: ret_span.column,
+    };
+
+    Ok(ASTNodeContainer {
+        node: ASTNode::Return(value),
+        span,
+        statement_id: id,
     })
 }
 

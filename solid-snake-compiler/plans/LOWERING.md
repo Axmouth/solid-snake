@@ -41,20 +41,26 @@ In `intermediate_pass1.rs` (about 2250 lines) plus `bytecode_gen.rs`:
 
 ## Desired abstractions
 
-### Functions as IR units, with basic blocks
+### Functions as IR units, with a flat body
 
-Model each function, including top-level main, as a unit:
+Keep one canonical IR level that is flat, a linear instruction list close to bytecode, which is
+the shape the current IR already has (straight-line statements plus label and jump
+instructions). Model each function, including top-level main, as a unit whose body is that flat
+list:
 
 ```text
-IrFunction { id, name, params, ret, blocks, scope_tree, type_map }
-Block       { label, stmts, terminator }
-Terminator  { Jump(label) | Branch{ cond, then, else } | Return(Option<value>) }
+IrFunction { id, name, params, ret, body: Vec<IrInstruction>, scope_tree, type_map }
 ```
 
-Statements inside a block are straight-line (assign, call, drop, kill). All control flow is in
-the terminator. This makes function codegen natural, since each `IrFunction` is lowered and
-emitted on its own, main included, with no special placement. It also gives liveness,
-allocation, dead code elimination, and the rewrite engine a clean unit to work over.
+Each `IrFunction` lowers and emits on its own, main included, so function codegen needs no
+special placement and no emit-after-Halt hack.
+
+Basic blocks are a derived view, not storage. When a pass wants a control-flow graph (liveness,
+register allocation, some optimizations), compute it from the flat body by splitting at labels
+and jumps and recording successor edges, then discard it. The flat list stays the source of
+truth. This keeps the level the user wants, matches the existing shape, and avoids committing to
+block storage before an analysis needs it. The rewrite engine works over the flat list directly,
+treating labels, jumps, and calls as barriers (see REWRITE_ENGINE.md).
 
 ### Collapse the dual IR
 
@@ -94,7 +100,8 @@ passes take a function and return a transformed function rather than mutating on
 ## Where function codegen plugs in
 
 With `IrFunction` units, a function definition lowers to its own `IrFunction`, a call lowers to
-a call statement referencing a `FuncId`, and a return lowers to the block terminator. Codegen
+a call statement referencing a `FuncId`, and a return lowers to a return instruction in the flat
+body. Codegen
 emits each `IrFunction` independently and records a `FunctionMeta` entry (the VM registry and
 `CallFn` are already in place). No emit-after-Halt hack, and no second IR enum to thread the
 call and return through.
@@ -105,8 +112,8 @@ The current pipeline runs arithmetic, if, and while end to end today, so do not 
 blindly. Two routes:
 
 - Incremental rework in place. Risk-ordered: collapse the dual IR first (mechanical, high
-  payoff), then introduce `IrFunction` and basic blocks, then split the mega-pass, then make
-  register allocation a pass over blocks. Functions are added once `IrFunction` and blocks
+  payoff), then introduce `IrFunction` with flat bodies, then split the mega-pass, then make
+  register allocation a pass that derives a CFG from the flat body where it needs one. Functions are added once `IrFunction` and blocks
   exist.
 - Parallel new lowering module. Build the new shape beside the old one, keep the old path
   working, and switch over when the new one reaches parity on the existing tests. Cleaner end
@@ -123,5 +130,5 @@ and add lowering tests as the shape stabilizes (template-based IR tests, see COD
 - How much of the existing scope, variable, and use machinery to carry over versus rebuild.
 - Whether main is literally an `IrFunction` with an implicit signature, or a distinct top-level
   with the same block and terminator shape.
-- Whether to introduce basic blocks now or keep labelled straight-line IR until optimization
-  actually needs blocks. Blocks help, but they are not free to introduce.
+- Decided: the canonical IR stays one flat level, and a CFG is derived on demand, not stored.
+  Open sub-question is whether to cache a derived CFG per function or recompute per pass.

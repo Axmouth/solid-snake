@@ -274,7 +274,7 @@ Loads a u8 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -295,7 +295,7 @@ Loads a u16 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -316,7 +316,7 @@ Loads a u32 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -337,7 +337,7 @@ Loads a u64 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -358,7 +358,7 @@ Loads a i8 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -379,7 +379,7 @@ Loads a i16 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -400,7 +400,7 @@ Loads a i32 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -421,7 +421,7 @@ Loads a i64 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -442,7 +442,7 @@ Loads a f32 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -463,7 +463,7 @@ Loads a f64 value from a memory section with a runtime-computed offset.
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **reg_ptr**: Register holding section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register holding section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_offset**: Register holding byte offset within section (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -677,14 +677,14 @@ Loads a u8 value from the specified immediate memory address.
 
 **Opcode**: `0x003C`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -697,14 +697,14 @@ Loads a u16 value from the specified immediate memory address.
 
 **Opcode**: `0x003D`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -717,14 +717,14 @@ Loads a u32 value from the specified immediate memory address.
 
 **Opcode**: `0x003E`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -737,14 +737,14 @@ Loads a u64 value from the specified immediate memory address.
 
 **Opcode**: `0x003F`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -757,14 +757,14 @@ Loads a i8 value from the specified immediate memory address.
 
 **Opcode**: `0x0040`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -777,14 +777,14 @@ Loads a i16 value from the specified immediate memory address.
 
 **Opcode**: `0x0041`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -797,14 +797,14 @@ Loads a i32 value from the specified immediate memory address.
 
 **Opcode**: `0x0042`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -817,14 +817,14 @@ Loads a i64 value from the specified immediate memory address.
 
 **Opcode**: `0x0043`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -837,14 +837,14 @@ Loads a f32 value from the specified immediate memory address.
 
 **Opcode**: `0x0044`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -857,14 +857,14 @@ Loads a f64 value from the specified immediate memory address.
 
 **Opcode**: `0x0045`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 2
 
 ### Instruction Details
 
 ### Arguments
 
 - **reg_dest**: Target register to store the loaded value (Type: `Register`, Bytes: `1`)
-- **addr**: Immediate memory address to read from (Type: `U64`, Bytes: `8`)
+- **addr**: Immediate memory address to read from (Type: `PtrRegister`, Bytes: `1`)
 
 ### Tags
 
@@ -883,7 +883,7 @@ Stores a u8 value from `reg_value` into the heap section at the index in `reg_pt
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -903,7 +903,7 @@ Stores a u16 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -923,7 +923,7 @@ Stores a u32 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -943,7 +943,7 @@ Stores a u64 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -963,7 +963,7 @@ Stores a i8 value from `reg_value` into the heap section at the index in `reg_pt
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -983,7 +983,7 @@ Stores a i16 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -1003,7 +1003,7 @@ Stores a i32 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -1023,7 +1023,7 @@ Stores a i64 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -1043,7 +1043,7 @@ Stores a f32 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -1063,7 +1063,7 @@ Stores a f64 value from `reg_value` into the heap section at the index in `reg_p
 
 ### Arguments
 
-- **reg_ptr**: Register containing the target section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register containing the target section index (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -5428,7 +5428,7 @@ Copies a constant array (identified by `const_id`) into a newly allocated heap s
 
 ### Arguments
 
-- **reg_ptr**: Register to store the resulting section index (Type: `Register`, Bytes: `1`)
+- **reg_ptr**: Register to store the resulting section index (Type: `PtrRegister`, Bytes: `1`)
 - **const_id**: Identifier of the constant array to store (Type: `U64`, Bytes: `8`)
 
 ### Tags
@@ -5647,7 +5647,7 @@ Stores a pointer from a register into a heap section at an immediate index with 
 
 ### Arguments
 
-- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Register containing the index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -5667,7 +5667,7 @@ Stores a pointer from a register into a heap section at an immediate index
 
 ### Arguments
 
-- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Register containing the index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -5686,7 +5686,7 @@ Stores a pointer from a register into a heap section at an index with an offset 
 
 ### Arguments
 
-- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Register containing the index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -5706,7 +5706,7 @@ Stores a pointer from a register into a heap section at an index
 
 ### Arguments
 
-- **reg_section_idx**: Register containing the index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Register containing the index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register containing the value to store (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -5725,7 +5725,7 @@ Loads a pointer from a heap section at an immediate index with an offset applied
 
 ### Arguments
 
-- **reg_section_idx**: Immediate index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Immediate index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -5745,7 +5745,7 @@ Loads a pointer from a heap section at an immediate index into a register
 
 ### Arguments
 
-- **reg_section_idx**: Immediate index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Immediate index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
 
 ### Tags
@@ -5764,7 +5764,7 @@ Loads a pointer from a heap section at an index with an offset applied to the ba
 
 ### Arguments
 
-- **reg_section_idx**: Index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
 - **reg_offset**: Register containing the byte offset within the section (Type: `Register`, Bytes: `1`)
 
@@ -5784,7 +5784,7 @@ Loads a pointer from a heap section at an index into a register
 
 ### Arguments
 
-- **reg_section_idx**: Index of the heap section (Type: `Register`, Bytes: `1`)
+- **reg_section_idx**: Index of the heap section (Type: `PtrRegister`, Bytes: `1`)
 - **reg_value**: Register to store the loaded value (Type: `Register`, Bytes: `1`)
 
 ### Tags

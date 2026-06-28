@@ -304,6 +304,7 @@ pub fn derive_decoded_instruction_enum(input: TokenStream) -> TokenStream {
                 }
             }
 
+            #[inline]
             pub fn exec(self, executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
                 match self {
                     #(#exec_match_arms)*

@@ -58,7 +58,9 @@ pub struct Extras {
 #[logos(skip r"[ \t]+")] // skip insignificant whitespace
 pub enum LogosToken<'source> {
     // Comments
-    #[regex(r"#.*", word_callback_str)]
+    // `#.*` stops at newline (logos `.` excludes `\n`); consuming to end-of-line is the
+    // intended comment behavior, so opt out of the 0.16 greedy-dot lint.
+    #[regex(r"#.*", word_callback_str, allow_greedy = true)]
     Comment(&'source str),
 
     // Literals

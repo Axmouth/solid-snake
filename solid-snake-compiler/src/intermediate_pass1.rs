@@ -1050,6 +1050,24 @@ pub struct AnalysisContext {
     loop_continue_labels: Vec<Label>,
     var_reads: HashSet<usize>,
     var_assigns: HashMap<usize, usize>,
+    /// Signatures of all functions, keyed by name, populated before lowering so calls can
+    /// resolve forward references.
+    function_table: HashMap<String, FuncSig>,
+    /// Lenient function bodies, one per `fn`, filled during lowering and resolved into
+    /// `functions` by `resolve_types`.
+    functions_lenient: Vec<IrFunction<IntermediateType>>,
+    /// Strict function units, the codegen-ready output.
+    functions: Vec<TypedIrFunction>,
+    /// Return type of the function currently being lowered, used as a hint for `return`.
+    current_fn_ret: Option<IntermediateType>,
+}
+
+/// A function's resolved-enough signature for call sites and codegen registry order.
+#[derive(Debug, Clone)]
+pub struct FuncSig {
+    pub id: FuncId,
+    pub params: Vec<IntermediateType>,
+    pub ret: Option<IntermediateType>,
 }
 
 impl AnalysisContext {
@@ -1069,7 +1087,16 @@ impl AnalysisContext {
             loop_continue_labels: Vec::new(),
             var_reads: HashSet::new(),
             var_assigns: HashMap::new(),
+            function_table: HashMap::new(),
+            functions_lenient: Vec::new(),
+            functions: Vec::new(),
+            current_fn_ret: None,
         }
+    }
+
+    /// The strict function units (user `fn`s), in `FuncId` order after `MAIN_FUNC_ID`.
+    pub fn functions(&self) -> &[TypedIrFunction] {
+        &self.functions
     }
 
     pub fn ir(&self) -> &[IRInstruction] {
@@ -1261,10 +1288,12 @@ macro_rules! unwrap_or_push {
     };
 }
 
-fn resolve_types(ctx: &mut AnalysisContext) {
-    let mut new_ir_output = Vec::with_capacity(ctx.ir_output.len());
+/// Type-check, resolve, convert, and dead-code-eliminate one flat IR buffer (the body of a
+/// function or of main). Diagnostics land on `ctx`; the result is the strict, codegen-ready IR.
+fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<TypedIRInstruction> {
+    let mut new_ir_output = Vec::with_capacity(ir.len());
 
-    for instr in ctx.ir_output.clone().iter() {
+    for instr in ir.iter() {
         let mut updated_instr = instr.clone();
 
         match &mut updated_instr.kind {
@@ -1341,11 +1370,7 @@ fn resolve_types(ctx: &mut AnalysisContext) {
         new_ir_output.push(updated_instr);
     }
 
-    ctx.ir_output = new_ir_output;
-
-    let typed_ir = match ctx
-        .ir_output
-        .clone()
+    let typed_ir = match new_ir_output
         .iter()
         .map(|v: &IRInstruction| v.to_typed_ir_instruction(ctx))
         .collect::<Result<Vec<_>, CompileError>>()
@@ -1357,9 +1382,55 @@ fn resolve_types(ctx: &mut AnalysisContext) {
         }
     };
 
-    let dce_ir = perform_dead_code_elimination(&typed_ir);
+    perform_dead_code_elimination(&typed_ir)
+}
 
-    ctx.typed_ir_output = dce_ir;
+fn resolve_types(ctx: &mut AnalysisContext) {
+    let main_ir = ctx.ir_output.clone();
+    ctx.typed_ir_output = resolve_ir_buffer(ctx, &main_ir);
+
+    // Each user function resolves over the same global type and const maps (var ids are unique
+    // across the program), so a function body resolves exactly like main.
+    let lenient = std::mem::take(&mut ctx.functions_lenient);
+    let var_count = ctx.var_counter;
+    let mut typed_funcs = Vec::with_capacity(lenient.len());
+    for lf in &lenient {
+        let body = resolve_ir_buffer(ctx, &lf.body);
+
+        let mut params = Vec::with_capacity(lf.params.len());
+        for p in &lf.params {
+            match p.typ.try_to_processed(p.span) {
+                Ok(typ) => params.push(IrParam {
+                    name: p.name.clone(),
+                    id: p.id,
+                    typ,
+                    span: p.span,
+                }),
+                Err(e) => ctx.errors.push_error(e),
+            }
+        }
+
+        let ret = match &lf.ret {
+            Some(r) => match r.try_to_processed(Span::default()) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    ctx.errors.push_error(e);
+                    None
+                }
+            },
+            None => None,
+        };
+
+        typed_funcs.push(TypedIrFunction {
+            id: lf.id,
+            name: lf.name.clone(),
+            params,
+            ret,
+            body,
+            var_count,
+        });
+    }
+    ctx.functions = typed_funcs;
 }
 
 fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIRInstruction> {
@@ -1422,11 +1493,41 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
 
+    collect_function_decls(ast, &mut ctx);
+
     create_scopes_map_ast(ast, &mut ctx, None);
 
     resolve_types(&mut ctx);
 
     ctx
+}
+
+/// Record every function signature before lowering so calls can resolve forward references.
+/// `FuncId` 0 is reserved for main, so user functions are numbered from 1 in source order.
+fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    for node_c in ast {
+        if let ASTNode::FunctionDef {
+            name, params, ret, ..
+        } = &node_c.node
+        {
+            if ctx.function_table.contains_key(name) {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("function '{name}' is already defined"),
+                    node_c.span,
+                ));
+                continue;
+            }
+            let id = FuncId::new(ctx.function_table.len() + 1);
+            ctx.function_table.insert(
+                name.clone(),
+                FuncSig {
+                    id,
+                    params: params.iter().map(|p| p.ty.clone()).collect(),
+                    ret: ret.clone(),
+                },
+            );
+        }
+    }
 }
 
 fn fresh_temp_var(
@@ -1673,10 +1774,75 @@ pub fn flatten_expr_to_var(
             }
             Ok((target, left_instrs))
         }
-        ExprKind::Call { .. } => Err(CompileError::unexpected_error(
-            "function calls are not yet supported in code generation",
-            expr.span,
-        )),
+        ExprKind::Call { callee, args } => {
+            let fn_name = match &callee.kind {
+                ExprKind::Variable(v) => v.name().to_string(),
+                _ => {
+                    return Err(CompileError::unexpected_error(
+                        "only direct calls to named functions are supported",
+                        callee.span,
+                    ));
+                }
+            };
+
+            let sig = match ctx.function_table.get(&fn_name) {
+                Some(s) => s.clone(),
+                None => {
+                    return Err(CompileError::unexpected_error(
+                        format!("call to undefined function '{fn_name}'"),
+                        callee.span,
+                    ));
+                }
+            };
+
+            if args.len() != sig.params.len() {
+                return Err(CompileError::unexpected_error(
+                    format!(
+                        "function '{fn_name}' expects {} argument(s), got {}",
+                        sig.params.len(),
+                        args.len()
+                    ),
+                    expr.span,
+                ));
+            }
+
+            let mut all_instrs = Vec::new();
+            let mut arg_vars = Vec::with_capacity(args.len());
+            let mut temp_args = Vec::new();
+            for (arg, p_ty) in args.iter().zip(sig.params.iter()) {
+                let (temp, _) = fresh_temp_var(arg, ctx, Some(p_ty));
+                ctx.set_scope_id(temp.id(), ctx.current_scope);
+                let (arg_var, instrs) =
+                    flatten_expr_to_var(arg, ctx, temp.clone(), Some(p_ty), statement_id)?;
+                all_instrs.extend(instrs);
+                if arg_var.is_temp() {
+                    temp_args.push(arg_var.clone());
+                }
+                arg_vars.push(arg_var);
+            }
+
+            // The call writes its result into `target`; type it from the function's return.
+            if let Some(ret) = &sig.ret {
+                ctx.set_type(target.id(), ret.clone(), expr.span);
+            }
+
+            all_instrs.push(IRInstruction {
+                kind: IRStmt::Call {
+                    function_name: fn_name,
+                    args: arg_vars,
+                    dest: target.clone(),
+                },
+                span: expr.span,
+                statement_id,
+                scope_id: ctx.current_scope,
+            });
+
+            for t in temp_args {
+                all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+            }
+
+            Ok((target, all_instrs))
+        }
         ExprKind::Invalid => Ok((target, vec![])),
     }
 }
@@ -1726,16 +1892,112 @@ pub fn create_scopes_map_ast(
 ) {
     for node_c in ast {
         match &node_c.node {
-            // Function scope handling is deferred to function lowering, which is not
-            // implemented yet.
-            ASTNode::FunctionDef { .. } => {}
-            // Return IR lowering is deferred to function lowering. Scope-map the value so
-            // its variables are still recorded.
-            ASTNode::Return(value) => {
-                if let Some(expr) = value {
-                    create_scopes_map_expr(expr, ctx, node_c.statement_id);
+            ASTNode::FunctionDef {
+                name,
+                params,
+                ret,
+                body,
+            } => {
+                let sig_id = match ctx.function_table.get(name) {
+                    Some(sig) => sig.id,
+                    // collect_function_decls runs first, so a missing entry is an ICE.
+                    None => {
+                        ctx.errors.push_error(CompileError::internal_compiler_error(
+                            "function not registered before lowering",
+                        ));
+                        continue;
+                    }
+                };
+
+                let fn_scope = create_new_scope(ctx, false);
+                let parent_scope = ctx.current_scope;
+                let saved_ret = ctx.current_fn_ret.take();
+                ctx.current_scope = fn_scope;
+                ctx.current_fn_ret = ret.clone();
+
+                // Parameters are locals of the function scope, arriving in R1.. at runtime.
+                let mut ir_params = Vec::with_capacity(params.len());
+                for p in params {
+                    let id = ctx.var_counter;
+                    ctx.var_counter += 1;
+                    let vinfo = VariableInfo {
+                        name: p.name.clone(),
+                        id,
+                        declared_span: p.span,
+                        declared_at: node_c.statement_id,
+                        last_used: None,
+                        last_mutated: Some(node_c.statement_id),
+                        moved: false,
+                        scope_id: fn_scope,
+                        is_init_scope: true,
+                        shadowed: false,
+                    };
+                    ctx.set_type(id, p.ty.clone(), p.span);
+                    ctx.set_scope_id(id, fn_scope);
+                    ctx.scopes.scopes[fn_scope]
+                        .vars
+                        .insert(p.name.clone(), vinfo);
+                    ir_params.push(IrParam {
+                        name: p.name.clone(),
+                        id,
+                        typ: p.ty.clone(),
+                        span: p.span,
+                    });
                 }
+
+                let body_start = ctx.ir_output.len();
+                create_scopes_map_ast(body, ctx, None);
+                let body_ir = ctx.ir_output.split_off(body_start);
+
+                ctx.current_scope = parent_scope;
+                ctx.current_fn_ret = saved_ret;
+
+                ctx.functions_lenient.push(IrFunction {
+                    id: sig_id,
+                    name: name.clone(),
+                    params: ir_params,
+                    ret: ret.clone(),
+                    body: body_ir,
+                    // Filled in by resolve_types once the global var count is known.
+                    var_count: 0,
+                });
             }
+            ASTNode::Return(value) => match value {
+                Some(expr) => {
+                    create_scopes_map_expr(expr, ctx, node_c.statement_id);
+                    let hint = ctx.current_fn_ret.clone();
+                    let (temp, _) = fresh_temp_var(expr, ctx, hint.as_ref());
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    match flatten_expr_to_var(
+                        expr,
+                        ctx,
+                        temp.clone(),
+                        hint.as_ref(),
+                        node_c.statement_id,
+                    ) {
+                        Ok((ret_var, mut instrs)) => {
+                            ctx.ir_output.append(&mut instrs);
+                            ctx.ir_output.push(IRInstruction {
+                                kind: IRStmt::Return {
+                                    value: Some(ret_var),
+                                },
+                                span: node_c.span,
+                                statement_id: node_c.statement_id,
+                                scope_id: ctx.current_scope,
+                            });
+                        }
+                        Err(e) => ctx.errors.push_error(e),
+                    }
+                }
+                None => {
+                    ctx.ir_output.push(IRInstruction {
+                        kind: IRStmt::Return { value: None },
+                        span: node_c.span,
+                        statement_id: node_c.statement_id,
+                        scope_id: ctx.current_scope,
+                    });
+                }
+            },
             ASTNode::VarDecl(varname, expr) => {
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);
@@ -2139,8 +2401,9 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
             create_scopes_map_expr(left, ctx, statement_id);
             create_scopes_map_expr(right, ctx, statement_id);
         }
-        ExprKind::Call { callee, args } => {
-            create_scopes_map_expr(callee, ctx, statement_id);
+        ExprKind::Call { callee: _, args } => {
+            // The callee is a function name resolved via the function table, not a variable, so
+            // only the arguments are scope-mapped here.
             for arg in args {
                 create_scopes_map_expr(arg, ctx, statement_id);
             }
@@ -2234,4 +2497,84 @@ fn create_new_scope(ctx: &mut AnalysisContext, repeated: bool) -> usize {
     ctx.scopes.scopes[ctx.current_scope].children.push(new_idx);
 
     new_idx
+}
+
+#[cfg(test)]
+mod function_lowering_tests {
+    use super::*;
+    use crate::parser::TokenStream;
+    use crate::parser::lexer::lex;
+    use crate::parser::statement::parse_program;
+    use crate::preprocessor::preprocess_indentation;
+
+    fn analyze_src(src: &str) -> AnalysisContext {
+        let pre = preprocess_indentation(src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+        analyze_ast(&ast)
+    }
+
+    #[test]
+    fn lowers_function_def_and_call() {
+        let ctx = analyze_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
+        );
+
+        // One user function, named add, two params, returns Int.
+        let funcs = ctx.functions();
+        assert_eq!(funcs.len(), 1);
+        let add = &funcs[0];
+        assert_eq!(add.name, "add");
+        assert_eq!(add.id, FuncId::new(1));
+        assert_eq!(add.params.len(), 2);
+        assert_eq!(add.ret, Some(ProcessedType::Int));
+
+        // Its body ends in a Return carrying a value.
+        assert!(
+            add.body
+                .iter()
+                .any(|i| matches!(i.kind, TypedIRStmt::Return { value: Some(_) })),
+            "function body has no value-returning Return: {:?}",
+            add.body
+        );
+
+        // main calls add, storing into a destination.
+        let main = ctx.main_function();
+        let call = main
+            .body
+            .iter()
+            .find_map(|i| match &i.kind {
+                TypedIRStmt::Call {
+                    function_name,
+                    args,
+                    dest,
+                } => Some((function_name.clone(), args.len(), dest.clone())),
+                _ => None,
+            })
+            .expect("main has no Call");
+        assert_eq!(call.0, "add");
+        assert_eq!(call.1, 2);
+        assert_eq!(call.2.typ(), &ProcessedType::Int);
+    }
+
+    #[test]
+    fn call_to_unknown_function_errors() {
+        let ctx = analyze_src("let x = nope(1)\n");
+        assert!(ctx.errors().is_fatal(), "expected an error for unknown call");
+    }
+
+    #[test]
+    fn call_arity_mismatch_errors() {
+        let ctx = analyze_src("fn one(a: Int) -> Int:\n    return a\n\nlet x = one(1, 2)\n");
+        assert!(ctx.errors().is_fatal(), "expected an arity error");
+    }
 }

@@ -1130,6 +1130,20 @@ mod codegen_tests {
     }
 
     #[test]
+    fn rc_releases_reassigned_variable() {
+        // Reassigning a reference variable each iteration must release its previous value, so the
+        // 50 replaced boxes are freed rather than leaked.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\nlet p = Box(0)\nlet i = 0\nwhile i < 50:\n    p = Box(i)\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected reassigned values freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn rc_releases_overwritten_field() {
         // Reassigning a reference field each iteration must release the previous value, so the
         // 50 replaced Inners are freed rather than leaked.

@@ -2652,15 +2652,69 @@ pub fn create_scopes_map_ast(
                                             }
                                         }
 
-                                        let ir = emit_assign_var(
-                                            vinfo.metadata(typ, varname.span()),
-                                            &assign_expr.normalized(),
-                                            ctx,
-                                            assign_expr.span,
-                                            node_c.statement_id,
-                                        );
+                                        let target_type = ctx.get_type(vinfo.id);
+                                        if matches!(target_type, IntermediateType::Custom { .. }) {
+                                            // Reassigning a reference variable must release its old
+                                            // value. Evaluate the new value into a temp first (so
+                                            // the right side can still read the old value), then
+                                            // release the old, then move the temp in.
+                                            let (temp, _) =
+                                                fresh_temp_var(assign_expr, ctx, Some(&target_type));
+                                            ctx.set_scope_id(temp.id(), ctx.current_scope);
+                                            match flatten_expr_to_var(
+                                                &assign_expr.normalized(),
+                                                ctx,
+                                                temp.clone(),
+                                                Some(&target_type),
+                                                node_c.statement_id,
+                                            ) {
+                                                Ok((value_var, mut instrs)) => {
+                                                    let p_var = IRVar::Var {
+                                                        metadata: vinfo.metadata(
+                                                            target_type.clone(),
+                                                            varname.span(),
+                                                        ),
+                                                    };
+                                                    // Release the variable's previous value.
+                                                    instrs.push(IRInstruction::drop(
+                                                        p_var.clone(),
+                                                        node_c.span,
+                                                        node_c.statement_id,
+                                                        ctx.current_scope,
+                                                    ));
+                                                    // Variable now holds the new value.
+                                                    instrs.push(IRInstruction {
+                                                        kind: IRStmt::Assign {
+                                                            target: p_var,
+                                                            value: IRExpr::Var(value_var.clone()),
+                                                        },
+                                                        span: node_c.span,
+                                                        statement_id: node_c.statement_id,
+                                                        scope_id: ctx.current_scope,
+                                                    });
+                                                    if value_var.is_temp() {
+                                                        instrs.push(IRInstruction::drop(
+                                                            value_var,
+                                                            node_c.span,
+                                                            node_c.statement_id,
+                                                            ctx.current_scope,
+                                                        ));
+                                                    }
+                                                    ctx.ir_output.extend(instrs);
+                                                }
+                                                Err(e) => ctx.errors.push_error(e),
+                                            }
+                                        } else {
+                                            let ir = emit_assign_var(
+                                                vinfo.metadata(typ, varname.span()),
+                                                &assign_expr.normalized(),
+                                                ctx,
+                                                assign_expr.span,
+                                                node_c.statement_id,
+                                            );
 
-                                        ctx.ir_output.extend_from_slice(&ir);
+                                            ctx.ir_output.extend_from_slice(&ir);
+                                        }
                                     } else {
                                         ctx.errors
                                             .push_error(CompileError::assign_undefined_variable(

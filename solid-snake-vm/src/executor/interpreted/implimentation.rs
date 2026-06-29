@@ -4,7 +4,12 @@ use crate::opcodes::{DecodedInstruction, OpCode};
 
 // TODO : thread related logic. Shared memory with atomic access. Ability to fork and run more instances on threads.
 
-pub const INITIAL_FRAMES_CAPACITY: usize = usize::pow(2, 16);
+/// Frames pre-allocated up front. Each `CallFrame` is two register banks of `MAX_REGISTERS`
+/// `u64`s (about 2 KiB), so this is the baseline frame-stack footprint. The stack grows on
+/// demand in `FRAME_ALLOCATION_CHUNK` steps (see `function.rs`), so this stays small. Kept
+/// modest deliberately: at 2^16 it reserved ~128 MiB up front, which is wasteful natively and
+/// prohibitive in a browser tab.
+pub const INITIAL_FRAMES_CAPACITY: usize = 1024;
 
 pub trait VmMemorySectionExt {
     fn is_empty(&self) -> bool;

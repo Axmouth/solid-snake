@@ -43,7 +43,10 @@ define_instruction!(
 );
 
 
-pub const FRAME_ALLOCATION_CHUNK: usize = usize::pow(2, 16);
+/// How many frames are added (or removed) when the frame stack grows or shrinks on demand. At
+/// ~2 KiB per frame this grows the stack in roughly 2 MiB steps. Was 2^16 (~128 MiB per step),
+/// far larger than any realistic call depth needs.
+pub const FRAME_ALLOCATION_CHUNK: usize = 1024;
 
 #[inline(always)]
 pub fn callfunction(
@@ -157,9 +160,11 @@ pub fn funcreturn(
     if executor.stack_top + FRAME_ALLOCATION_CHUNK * 2 <= executor.frame_stack.len()
         && executor.frame_stack.len() > INITIAL_FRAMES_CAPACITY + FRAME_ALLOCATION_CHUNK * 2
     {
-        executor
-            .frame_stack
-            .resize(executor.frame_stack.len() - 512, CallFrame::new());
+        // Release one chunk, keeping at least a chunk of headroom above the current top.
+        executor.frame_stack.resize(
+            executor.frame_stack.len() - FRAME_ALLOCATION_CHUNK,
+            CallFrame::new(),
+        );
     }
 
     let (lower, upper) = executor.frame_stack.split_at_mut(old_stack_top); // [0, 5) - [5, len] | [0, 1) - [1, len]

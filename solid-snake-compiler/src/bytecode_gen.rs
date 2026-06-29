@@ -598,9 +598,7 @@ pub fn lower_program(
     // Main, at byte offset 0.
     {
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
-        let scratch = reg_alloc.scratch_pool.take().unwrap();
-        program.extend(reg_alloc.emit_spillage_table_init(main.var_count, scratch));
-        reg_alloc.scratch_pool.give_back(scratch);
+        program.extend(maybe_spillage_table_init(&mut reg_alloc, main.var_count));
         program.extend(lower_body(&main.body, &mut reg_alloc, &mut constants, &func_ids)?);
         program.push(UnprocessedInstruction::Halt((0,)));
     }
@@ -610,9 +608,7 @@ pub fn lower_program(
         program.push(UnprocessedInstruction::Label((function_entry_label(f.id.raw()),)));
 
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
-        let scratch = reg_alloc.scratch_pool.take().unwrap();
-        program.extend(reg_alloc.emit_spillage_table_init(f.var_count, scratch));
-        reg_alloc.scratch_pool.give_back(scratch);
+        program.extend(maybe_spillage_table_init(&mut reg_alloc, f.var_count));
 
         // Move incoming arguments from R1.. into the parameters' local registers.
         for (i, p) in f.params.iter().enumerate() {
@@ -658,6 +654,24 @@ pub fn lower_program(
 
 fn function_entry_label(func_id: usize) -> String {
     format!("__fn_{func_id}")
+}
+
+/// Emit the spill-table setup only when a frame can actually spill, i.e. it has more variables
+/// than there are usable registers. Skipping it for small functions avoids a heap allocation per
+/// call, which would otherwise leak on deep or repeated calls since the table is not freed on
+/// return.
+fn maybe_spillage_table_init(
+    reg_alloc: &mut RegisterAllocator,
+    var_count: usize,
+) -> Vec<UnprocessedInstruction> {
+    let usable = MAX_REGISTERS - FIRST_USABLE_REG as usize;
+    if var_count <= usable {
+        return Vec::new();
+    }
+    let scratch = reg_alloc.scratch_pool.take().unwrap();
+    let instrs = reg_alloc.emit_spillage_table_init(var_count, scratch);
+    reg_alloc.scratch_pool.give_back(scratch);
+    instrs
 }
 
 pub fn emit_string_concat(

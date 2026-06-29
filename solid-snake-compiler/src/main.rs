@@ -4,25 +4,21 @@ pub mod error_reporting;
 pub mod intermediate_pass1;
 pub mod parser;
 pub mod preprocessor;
+pub mod runner;
 #[cfg(test)]
 pub mod test_util;
 
 use std::io::Write;
 use std::process::exit;
 
-use bytecode_gen::lower_program;
 use clap::Parser;
 use colored::Colorize;
 use error_reporting::report_error;
-use intermediate_pass1::analyze_ast;
-use preprocessor::{PreprocessResult, preprocess_indentation};
+use runner::compile;
 
-use solid_snake_vm::{
-    executor::{ext::VmExecutorExt, interpreted::implimentation::VmInterpretedExecutor},
-    opcodes::DecodedInstruction,
+use solid_snake_vm::executor::{
+    ext::VmExecutorExt, interpreted::implimentation::VmInterpretedExecutor,
 };
-
-use crate::parser::{lexer::{error::LexingError, token::{Spanned, Token}}, statement::parse_program, TokenStream};
 
 const DEFAULT_SCRIPT: &str = "./test_data/test.ss";
 
@@ -75,86 +71,35 @@ fn main() {
     }
 }
 
-/// Compile one source string and run it on a fresh VM. Returns false if compilation was fatal.
+/// Compile one source string and run it on a fresh VM (output streams live to stdout). Returns
+/// false if compilation was fatal, reporting diagnostics with rich spans via ariadne.
 fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
-    let preprocessed = match preprocess_indentation(source) {
-        Ok(p) => p,
-        Err(errors) => {
-            // No offset map is available before preprocessing, so map spans onto the raw source.
-            let preprocessed = PreprocessResult {
-                original: source.to_string(),
-                transformed: source.to_string(),
-                rev_offset_map: (0..source.len()).map(Some).collect(),
-            };
-            for err in errors.err_iter() {
-                report_error(err, label, &preprocessed);
+    let compiled = match compile(source) {
+        Ok(c) => c,
+        Err(failure) => {
+            for err in failure.errors.err_iter() {
+                report_error(err, label, &failure.preprocessed);
             }
+            let error_line = format!(
+                "Could not continue due to the above {} errors.",
+                failure.errors.error_count()
+            );
+            eprintln!("\n{}\n", error_line.red().bold());
             return false;
         }
     };
 
-    let lexed: Vec<Result<Spanned<Token>, LexingError>> =
-        parser::lexer::lex(&preprocessed.transformed);
-    let (tokens, lex_errors): (Vec<_>, Vec<_>) = lexed.into_iter().partition(Result::is_ok);
-    let lex_errors: Vec<_> = lex_errors
-        .into_iter()
-        .filter_map(Result::err)
-        .map(|e| e.to_compile_error())
-        .collect();
-    let tokens: Vec<Spanned<Token>> = tokens.into_iter().map(Result::unwrap).collect();
-    let mut stream = TokenStream::new(tokens);
-    let (ast, parse_errors) = parse_program(&mut stream);
-    let parse_errors: Vec<_> = parse_errors.into_iter().map(|e| e.into()).collect();
-
-    let mut context = analyze_ast(&ast);
-    context.errors_mut().extend(lex_errors);
-    context.errors_mut().extend(parse_errors);
-
-    let main_func = context.main_function();
-    let functions = context.functions().to_vec();
-
     if verbose {
-        for ir in &main_func.body {
-            println!("{ir}");
+        for instr in &compiled.decoded {
+            println!("{instr:?}");
         }
     }
-
-    let (decoded, constants, metas) = match lower_program(&main_func, &functions) {
-        Ok(v) => v,
-        Err(error) => {
-            context.errors_mut().push_error(error);
-            (Vec::new(), Vec::new(), Vec::new())
-        }
-    };
-
-    if verbose {
-        for bc in &decoded {
-            println!("{bc:?}");
-        }
-    }
-
-    for error in context.errors().err_iter() {
-        report_error(error, label, &preprocessed);
-    }
-    if context.errors().is_fatal() {
-        let error_line = format!(
-            "Could not continue due to the above {} errors.",
-            context.errors().error_count()
-        );
-        eprintln!("\n{}\n", error_line.red().bold());
-        return false;
-    }
-
-    let final_bc = decoded
-        .iter()
-        .flat_map(DecodedInstruction::encode)
-        .collect::<Vec<u8>>();
 
     let mut vm = VmInterpretedExecutor::new(None);
-    vm.set_constants(constants);
-    vm.set_functions(metas);
+    vm.set_constants(compiled.constants);
+    vm.set_functions(compiled.functions);
 
-    let processed = vm.preprocess_bytecode(&final_bc).unwrap();
+    let processed = vm.preprocess_bytecode(&compiled.bytecode).unwrap();
     vm.execute_processeded_bytecode(&processed).unwrap();
     true
 }

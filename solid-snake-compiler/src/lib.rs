@@ -4,5 +4,6 @@ pub mod error_reporting;
 pub mod intermediate_pass1;
 pub mod parser;
 pub mod preprocessor;
+pub mod runner;
 #[cfg(test)]
 pub mod test_util;

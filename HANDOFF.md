@@ -115,9 +115,31 @@ panic traps and poisons the wasm instance. The run path (`runner`, `solid-snake-
 VM run) was cleaned up; pre-existing unwraps remain in `bytecode_gen` register allocation and VM
 opcode handlers, to clean up opportunistically.
 
-Possible follow-ups: duplicate diagnostics (an undefined-variable error is reported twice, a
-pre-existing analysis quirk); unify string char-length vs byte-length semantics; real REPL state
-persistence; the deeper unwrap cleanup. See `plans/NATIVE_BACKEND.md` for the native seam.
+## Consolidation pass (done)
+
+- Duplicate diagnostics fixed (`173c57d`): undefined reads are reported once, only during
+  lowering, not also during scope-mapping. Test `undefined_variable_reported_once`.
+- Unary codegen implemented (`173c57d`): `-x` (via `0 - x`) and `not x` (`LogicalNot`) lower
+  instead of hitting a `todo!()`. Test `unary_negation_and_not`.
+- String concat codegen returns `Result` instead of `assert!`/`unwrap` (`d730b8a`).
+- `CallFunction` is kept on purpose, not retired: it is the direct-address call primitive for
+  hand-written asm and the VM benches/tests, alongside the compiler's registry-based `CallFn`.
+
+Remaining opportunistic unwrap cleanup: the spill-path helpers (`emit_spill_store`/`load`,
+`get_var_register` restore) which only run when a frame spills (>117 vars), and
+`BCType::from_ir_type`'s `todo!()` arms for aggregate types, which become real when those types
+land.
+
+## Roadmap (next)
+
+The next breadth arc is types, objects/structs, and an interface mechanism, which also gives the
+memory model real work. `for`/range is deliberately deferred until range is a real type and
+iteration goes through an interface, so it generalizes instead of being a one-off.
+
+Other open follow-ups: unify string char-length vs byte-length semantics; real REPL state
+persistence; the function-call ABI (widen the in-register arg region past 3, with a descriptive
+error past the cap, rather than heap arg-spilling); deeper F4 (variable-width frames). See
+`plans/NATIVE_BACKEND.md` for the native seam.
 
 ## What is done in this work stream
 

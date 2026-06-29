@@ -767,14 +767,29 @@ fn lower_body(
                     off_scratch.into(),
                     *offset as u64,
                 )));
+                // Releasing a reference field's previous value before overwriting it. Construction
+                // always initializes every field, so the slot already holds a valid value here.
+                if is_rc(value.typ()) {
+                    let old_scratch = reg_alloc.scratch_pool.take().ok_or_else(|| {
+                        CompileError::internal_compiler_error(
+                            "no scratch register to release old field value",
+                        )
+                    })?;
+                    instructions.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
+                        old_scratch.into(),
+                        breg.into(),
+                        off_scratch.into(),
+                    )));
+                    emit_release(value.typ(), old_scratch, &mut instructions);
+                    reg_alloc.scratch_pool.give_back(old_scratch);
+                }
                 instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
                     breg.into(),
                     vreg.into(),
                     off_scratch.into(),
                 )));
                 reg_alloc.scratch_pool.give_back(off_scratch);
-                // Storing into a field makes the field hold a reference to the value. The old
-                // value is not released yet (no recursive free), so it leaks for now.
+                // Storing into a field makes the field hold a reference to the value.
                 emit_retain(value.typ(), vreg, &mut instructions);
             }
             TypedIRStmt::Return { value } => {
@@ -1110,6 +1125,20 @@ mod codegen_tests {
         assert!(
             vm.heap_section_count() <= 6,
             "expected recursive free, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn rc_releases_overwritten_field() {
+        // Reassigning a reference field each iteration must release the previous value, so the
+        // 50 replaced Inners are freed rather than leaked.
+        let (vm, _) = run_src(
+            "type Inner:\n    v: Int\n\ntype Outer:\n    inner: Inner\n\nlet o = Outer(Inner(0))\nlet i = 0\nwhile i < 50:\n    o.inner = Inner(i)\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected overwritten fields freed, heap grew to {} sections",
             vm.heap_section_count()
         );
     }

@@ -134,7 +134,22 @@ land.
 
 The next breadth arc is types, objects/structs, and an interface mechanism, which also gives the
 memory model real work. `for`/range is deliberately deferred until range is a real type and
-iteration goes through an interface, so it generalizes instead of being a one-off.
+iteration goes through an interface, so it generalizes instead of being a one-off. Design and the
+settled nominal-vs-structural model are in `solid-snake-compiler/plans/TYPES_AND_OBJECTS.md`.
+
+Structs (nominal) work end to end (`d12c2a9`): `type Point:` with indented fields parses to an
+ordered `StructDef`, `collect_struct_decls` registers a layout (descriptor id, per-field offsets),
+construction is `Point(1, 2)` (a `Call` whose callee names a type), field access `p.x` and field
+assignment `p.x = ...` lower to `IrStmt::StructNew`/`FieldGet`/`FieldSet`, and codegen allocates a
+heap object (`[descriptor id][fields]`) and does offset load/store. Nominal type values resolve to
+`ProcessedType::Custom` (a u64 heap handle). Not yet done: RC (objects leak for now, as strings
+once did), structural types (the paren `(x: Int, y: Int)` syntax and `parse_type` switch from
+braces), interfaces, and nested/heap field types beyond scalars.
+
+Codegen gotcha worth remembering: `StoreIndirectWithOffsetU64` operand order is
+`(section_ptr, value, offset)` and `LoadIndirectWithOffsetU64` is `(dest, section, offset)`. The
+section operand is a `PtrRegisterType` (the in-progress pointer-register separation), but the
+handlers still read it from the raw bank via `get_value`, so the bank is type-level only for now.
 
 Other open follow-ups: unify string char-length vs byte-length semantics; real REPL state
 persistence; the function-call ABI (widen the in-register arg region past 3, with a descriptive

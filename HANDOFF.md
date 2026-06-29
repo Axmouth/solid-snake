@@ -52,17 +52,30 @@ Implement function codegen, but rework the lowering first, per
      pointer-bank (heap) values; spilling across calls is the pre-existing untested path; legacy
      `CallFunction` still exists alongside `CallFn`.
 
+## Demo status: working on the CLI
+
+`cargo run -p solid-snake-compiler -- test_data/fib_demo.ss` prints fib(1)..fib(15). The demo
+uses a recursive `fib`, a `while` loop, and `print`. Pieces that landed for it:
+
+- CLI (`a8a1408`, clap): `solid-snake-compiler [FILE]`, `-c <code>` inline, `-i` interactive
+  session after running, `-v` dumps IR and decoded bytecode. The injected program runs on
+  startup. The `-i` session runs each line standalone (no persistent scope yet, a real REPL is
+  future work).
+- `print` builtin (`04e5719`): a `PrintI64` VM opcode (`7a41e7e`), expression statements in the
+  parser (`ASTNode::ExprStmt`, `parse_expr_or_assignment`), and a compiler intrinsic
+  (`Builtin::Print` -> `IrStmt::CallBuiltin` -> `PrintI64`). Design in `plans/BUILTINS.md`.
+  Currently only Int printing; other scalar print opcodes follow the same shape.
+
 ## Next focus: web demo (WASM)
 
-Wants a browser demo printing `fibonacci(n)` for n in a loop. Prereqs, in order: (1) output
-sink on the executor so `print` writes to a buffer instead of stdout (also makes output
-testable), (2) confirm/lower the fat frame pre-allocation (audit F4: `INITIAL_FRAMES_CAPACITY`
-= 65536 frames x 2 KiB = ~128 MiB up front, heavy for a browser tab), (3) a `wasm-bindgen`
-cdylib exposing `compile_and_run(src) -> String` plus a minimal page. The VM and compiler
-libraries are otherwise wasm-clean (the only `std::time`/`fs`/`env_logger` uses are in binary
-`main.rs`/`docs.rs`). See `solid-snake-compiler/plans/NATIVE_BACKEND.md` for the backend seam
-discussion. A loop-fibonacci demo also needs a loop printing each result; confirm the surface
-loop syntax (`while` exists in lowering) for "1 to 15".
+The remaining gap for the browser is output capture and packaging. Prereqs, in order:
+(1) output sink on the executor so the print opcodes write to a buffer instead of stdout (the
+`println!` in `print.rs` becomes a buffer append, CLI flushes it, wasm reads it; also makes
+output assertable in tests), (2) confirm/lower the fat frame pre-allocation (audit F4:
+`INITIAL_FRAMES_CAPACITY` = 65536 frames x 2 KiB = ~128 MiB up front, heavy for a browser tab),
+(3) a `wasm-bindgen` cdylib exposing `compile_and_run(src) -> String` plus a minimal page. The
+VM and compiler libraries are otherwise wasm-clean (the only `std::time`/`fs`/`env_logger` uses
+are in binary `main.rs`/`docs.rs`). See `plans/NATIVE_BACKEND.md` for the backend seam.
 
 ## What is done in this work stream
 

@@ -27,14 +27,17 @@ Builtin ids are reserved by a fixed boundary, not adjusted per compilation. A pe
 would shift builtin ids between programs or VM versions, which defeats treating them as a stable
 ABI. The boundary must be a single constant both the compiler and the VM agree on.
 
-Recommended: partition by the high bit. An id with the top bit set is a builtin, and the low bits
-index the native table. An id with the top bit clear is a user or library function. This gives
-2^63 ids on each side, so neither user functions nor builtins have a practical ceiling, and the
-test is a mask with no offset arithmetic on the common path.
+Decided: partition by the high bit. An id with the top bit set (`FUNC_BUILTIN_FLAG = 1 << 63`) is a
+builtin, and the low bits (`id & !FUNC_BUILTIN_FLAG`) index the native table. An id with the top bit
+clear is a user or library function. This gives 2^63 ids on each side, so neither user functions nor
+builtins have a practical ceiling, and the test is a mask with no offset arithmetic on the common
+path.
 
-A decimal base constant (for example, builtins at and above a fixed `BUILTIN_BASE`) also works but
-imposes a real cap on both sides, so the bit partition is preferred precisely because it removes
-that limit.
+A decimal base constant (for example, builtins at and above a fixed `BUILTIN_BASE`) was the
+alternative, but it imposes a real cap on both sides, so the bit partition wins precisely because it
+removes that limit. The dispatch happens inside the existing `callfn` handler (the registry-based
+call the compiler emits), which already looks up an entry and nparams by id. The address-based
+`CallFunction` opcode is the text assembler's call and is unrelated to this path.
 
 User functions keep their natural low ids, so `MAIN_FUNC_ID` stays 0 and existing user-function
 numbering is unchanged. Builtins occupy the reserved high range. Reserve one explicit id as a NULL
@@ -101,7 +104,8 @@ are reserved ids reached through the same `CallFn` dispatch.
 
 ## Order of execution
 
-1. Retire the legacy `CallFunction` opcode.
-2. Add reserved-id dispatch to `CallFn`, the NULL sentinel, and the shared id registry.
-3. Move the byte `write` behind a reserved id and migrate `print` onto it.
-4. Add the byte `read` and `read_line` behind reserved ids, with `InputSource` on the executor.
+1. Add reserved-id dispatch to the `callfn` handler, the NULL sentinel, the `FUNC_BUILTIN_FLAG`
+   mask, and the shared id registry, plus a native-builtin table on the executor.
+2. Move the byte `write` behind a reserved id and migrate `print` onto it.
+3. Add the byte `read` and `read_line` behind reserved ids, with `InputSource` on the executor.
+4. Separately, fold the assembler's address-based `CallFunction` onto `CallFn` and retire it.

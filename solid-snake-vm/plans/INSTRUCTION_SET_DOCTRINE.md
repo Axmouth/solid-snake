@@ -57,9 +57,14 @@ Move out of the ISA:
 - The debug print family (`DebugPrintU64`, `DebugPrintI64`, `DebugPrintF64`, `DebugPrintRaw`). A
   diagnostics channel is a host function, not part of the ISA.
 
-Retire:
+Reclassify, not a quick deletion:
 
-- `CallFunction` (the legacy call opcode), superseded by `CallFn`.
+- `CallFunction` is the text assembler's address-based call (`CallFunction(target_offset)`), still
+  used by the bytecode text parser, the VM demos, and opcode tests. It is not dead code, and it is a
+  different mechanism from the registry-based `CallFn(func_id)` the compiler emits. Folding the
+  assembler onto `CallFn` plus the function registry is a worthwhile cleanup but a separate
+  assembler migration, and it does not block the reserved-id work, which lives in the `callfn`
+  handler.
 
 Keep, with a caveat:
 
@@ -83,8 +88,9 @@ Keep, with a caveat:
 
 ## Order of execution
 
-1. Retire the legacy `CallFunction` opcode.
-2. Add reserved-id dispatch to `CallFn` (BUILTIN_FUNCS.md).
-3. Move the byte `write` behind a reserved id and migrate `print` onto it, formatting in the
-   lowering.
-4. Move the debug channel behind a reserved id.
+1. Add reserved-id dispatch to the `callfn` handler (BUILTIN_FUNCS.md): the `FUNC_BUILTIN_FLAG`
+   test, a native-builtin table on the executor, and the NULL sentinel.
+2. Move the byte `write` behind a reserved id and migrate `print` onto it, formatting in the
+   lowering, retiring the typed print opcodes.
+3. Move the debug channel behind a reserved id.
+4. Separately, fold the assembler's `CallFunction` onto `CallFn` and retire it.

@@ -7634,7 +7634,7 @@
     },
     {
       "name": "PrintI64",
-      "description": "Prints a signed 64-bit integer register value as decimal text followed by a newline.",
+      "description": "Prints a signed 64-bit integer register value as decimal text, with no trailing newline.",
       "opcode": 1001,
       "arg_bytes": 1,
       "args": [
@@ -7642,6 +7642,23 @@
           "name": "source",
           "description": "Register holding the value to print",
           "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "SideEffects"
+      ]
+    },
+    {
+      "name": "PrintByte",
+      "description": "Prints a single byte as an ASCII character to standard output. Used for separators and newlines.",
+      "opcode": 1002,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "value",
+          "description": "Byte value to print",
+          "typ": "U8",
           "bytes": 1
         }
       ],

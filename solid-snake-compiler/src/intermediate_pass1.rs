@@ -171,10 +171,11 @@ impl Builtin {
         }
     }
 
-    /// Number of arguments the builtin takes.
-    pub fn arity(&self) -> usize {
+    /// Fixed argument count, or `None` if the builtin is variadic. `print` is variadic even
+    /// though the language has no general varargs, because it is a compiler intrinsic.
+    pub fn arity(&self) -> Option<usize> {
         match self {
-            Builtin::Print => 1,
+            Builtin::Print => None,
         }
     }
 }
@@ -1919,17 +1920,19 @@ fn lower_builtin_call(
     ctx: &mut AnalysisContext,
     statement_id: usize,
 ) {
-    if args.len() != builtin.arity() {
-        ctx.errors.push_error(CompileError::unexpected_error(
-            format!(
-                "'{}' expects {} argument(s), got {}",
-                builtin.name(),
-                builtin.arity(),
-                args.len()
-            ),
-            call_expr.span,
-        ));
-        return;
+    if let Some(arity) = builtin.arity() {
+        if args.len() != arity {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "'{}' expects {} argument(s), got {}",
+                    builtin.name(),
+                    arity,
+                    args.len()
+                ),
+                call_expr.span,
+            ));
+            return;
+        }
     }
 
     let mut arg_vars = Vec::with_capacity(args.len());

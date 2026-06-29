@@ -506,6 +506,8 @@ pub enum OpCode {
 
     // Scalar prints: format a register value directly, no heap string needed.
     PrintI64 = 1001,
+    // Prints a single byte as a character, used for separators and newlines.
+    PrintByte = 1002,
 
     // Followed by u64 amount of bytes. Stores them to memory pointed to by target register
     // StoreArrayImmediate = 1020,

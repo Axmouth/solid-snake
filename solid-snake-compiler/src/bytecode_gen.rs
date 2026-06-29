@@ -538,19 +538,26 @@ fn lower_body(
             }
             TypedIRStmt::CallBuiltin { builtin, args } => match builtin {
                 Builtin::Print => {
-                    let arg = &args[0];
-                    let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
-                    instructions.extend_from_slice(&instrs);
-                    match arg.typ() {
-                        ProcessedType::Int => {
-                            instructions.push(UnprocessedInstruction::PrintI64((reg.into(),)));
+                    // Variadic: each argument printed by type, separated by spaces, with one
+                    // trailing newline (Python-style).
+                    for (i, arg) in args.iter().enumerate() {
+                        if i > 0 {
+                            instructions.push(UnprocessedInstruction::PrintByte((b' ',)));
                         }
-                        other => {
-                            return Err(CompileError::internal_compiler_error(format!(
-                                "print of {other:?} is not supported yet"
-                            )));
+                        let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
+                        instructions.extend_from_slice(&instrs);
+                        match arg.typ() {
+                            ProcessedType::Int => {
+                                instructions.push(UnprocessedInstruction::PrintI64((reg.into(),)));
+                            }
+                            other => {
+                                return Err(CompileError::internal_compiler_error(format!(
+                                    "print of {other:?} is not supported yet"
+                                )));
+                            }
                         }
                     }
+                    instructions.push(UnprocessedInstruction::PrintByte((b'\n',)));
                 }
             },
             TypedIRStmt::Return { value } => {

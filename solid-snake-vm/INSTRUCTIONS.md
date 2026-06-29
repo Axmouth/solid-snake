@@ -5437,7 +5437,7 @@ Prints a UTF-8 string from memory to standard output. Reads `length` bytes from 
 
 ## PrintI64
 
-Prints a signed 64-bit integer register value as decimal text followed by a newline.
+Prints a signed 64-bit integer register value as decimal text, with no trailing newline.
 
 **Opcode**: `0x03E9`
 
@@ -5448,6 +5448,24 @@ Prints a signed 64-bit integer register value as decimal text followed by a newl
 ### Arguments
 
 - **source**: Register holding the value to print (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Side Effects
+
+## PrintByte
+
+Prints a single byte as an ASCII character to standard output. Used for separators and newlines.
+
+**Opcode**: `0x03EA`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **value**: Byte value to print (Type: `U8`, Bytes: `1`)
 
 ### Tags
 

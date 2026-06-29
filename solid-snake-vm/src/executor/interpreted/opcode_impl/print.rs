@@ -43,7 +43,7 @@ fn print_raw(
 
 crate::define_instruction!(
     PrintI64,
-    "Prints a signed 64-bit integer register value as decimal text followed by a newline.",
+    "Prints a signed 64-bit integer register value as decimal text, with no trailing newline.",
     [(source: RegisterType, "Register holding the value to print")],
     [SideEffects],
     print_i64
@@ -52,7 +52,21 @@ crate::define_instruction!(
 fn print_i64(executor: &mut VmInterpretedExecutor, args: PrintI64Args) -> Result<(), VmExecutionError> {
     let (source,) = args;
     let val = executor.registers().raw[usize::from(source)] as i64;
-    println!("{val}");
+    print!("{val}");
+    Ok(())
+}
+
+crate::define_instruction!(
+    PrintByte,
+    "Prints a single byte as an ASCII character to standard output. Used for separators and newlines.",
+    [(value: u8, "Byte value to print")],
+    [SideEffects],
+    print_byte
+);
+
+fn print_byte(_executor: &mut VmInterpretedExecutor, args: PrintByteArgs) -> Result<(), VmExecutionError> {
+    let (value,) = args;
+    print!("{}", value as char);
     Ok(())
 }
 

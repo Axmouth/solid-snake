@@ -2530,6 +2530,8 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
         ExprKind::UInt(_) => {}
         ExprKind::String(_) => {}
         ExprKind::Variable(varname) => {
+            // This pass only records usage. An undefined read is reported once during lowering
+            // (flatten_expr_to_var), so reporting it here too would duplicate the diagnostic.
             if let Some(scope_idx) = ctx
                 .scopes
                 .var_access_from_scope(varname.name(), ctx.current_scope)
@@ -2537,11 +2539,6 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
                 if let Some(vinfo) = ctx.scopes.scopes[scope_idx].vars.get_mut(varname.name()) {
                     vinfo.last_used = Some(statement_id);
                 }
-            } else {
-                ctx.errors.push_error(CompileError::read_undefined_variable(
-                    varname.name().to_string(),
-                    varname.span(),
-                ));
             }
         }
         ExprKind::UnaryOp {
@@ -2717,6 +2714,17 @@ mod function_lowering_tests {
         assert_eq!(call.0, "add");
         assert_eq!(call.1, 2);
         assert_eq!(call.2.typ(), &ProcessedType::Int);
+    }
+
+    #[test]
+    fn undefined_variable_reported_once() {
+        let ctx = analyze_src("let y = x + 1\n");
+        assert_eq!(
+            ctx.errors().error_count(),
+            1,
+            "expected a single diagnostic, got: {:?}",
+            ctx.errors()
+        );
     }
 
     #[test]

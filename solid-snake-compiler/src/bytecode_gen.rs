@@ -6,7 +6,7 @@ use solid_snake_vm::{
 
 use paste::paste;
 
-use crate::ast::{BinaryOp, IntermediateType, ProcessedType};
+use crate::ast::{BinaryOp, IntermediateType, ProcessedType, UnaryOp};
 use crate::error_reporting::CompileError;
 use crate::intermediate_pass1::{
     Builtin, TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction,
@@ -447,10 +447,55 @@ fn lower_expr_to_bytecode_stage_one(
             }
         }
         TypedIRExpr::Unary { op, expr } => {
-            let (reg, instrs) = get_var_register(expr.id(), reg_alloc)?;
+            let (src, instrs) = get_var_register(expr.id(), reg_alloc)?;
             instructions.extend(instrs);
-            // TODO
-            todo!()
+            match op {
+                UnaryOp::Not => {
+                    instructions.push(UnprocessedInstruction::LogicalNot((
+                        target_reg.into(),
+                        src.into(),
+                    )));
+                }
+                // No dedicated negate opcode, so compute 0 - x.
+                UnaryOp::Neg => {
+                    let zero = reg_alloc.scratch_pool.take().ok_or_else(|| {
+                        CompileError::internal_compiler_error(
+                            "no scratch register available for negation",
+                        )
+                    })?;
+                    match expr.typ() {
+                        ProcessedType::Int => {
+                            instructions.push(UnprocessedInstruction::LoadImmediateI64((
+                                zero.into(),
+                                0,
+                            )));
+                            instructions.push(UnprocessedInstruction::SubtractI64((
+                                target_reg.into(),
+                                zero.into(),
+                                src.into(),
+                            )));
+                        }
+                        ProcessedType::Float => {
+                            instructions.push(UnprocessedInstruction::LoadImmediateF64((
+                                zero.into(),
+                                0.0,
+                            )));
+                            instructions.push(UnprocessedInstruction::SubtractF64((
+                                target_reg.into(),
+                                zero.into(),
+                                src.into(),
+                            )));
+                        }
+                        other => {
+                            reg_alloc.scratch_pool.give_back(zero);
+                            return Err(CompileError::internal_compiler_error(format!(
+                                "negation of {other:?} is not supported"
+                            )));
+                        }
+                    }
+                    reg_alloc.scratch_pool.give_back(zero);
+                }
+            }
         }
         // The converter rejects VagueValue, so strict IR reaching codegen never holds one.
         TypedIRExpr::VagueValue(name) => {
@@ -865,6 +910,12 @@ mod codegen_tests {
     fn prints_float_bool_string() {
         let (_, out) = run_src("let f = 1.5\nlet b = 1 < 2\nlet s = \"hi\"\nprint(f)\nprint(b)\nprint(s)\n");
         assert_eq!(out, "1.5\ntrue\nhi\n");
+    }
+
+    #[test]
+    fn unary_negation_and_not() {
+        let (_, out) = run_src("let a = 5\nlet b = -a\nlet t = 1 < 2\nlet f = not t\nprint(b)\nprint(f)\n");
+        assert_eq!(out, "-5\nfalse\n");
     }
 
     #[test]

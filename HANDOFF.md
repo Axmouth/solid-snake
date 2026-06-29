@@ -5,52 +5,54 @@ or remove sections as they stop being true.
 
 ## Branch and state
 
-- Branch: `parser-refactor`, not merged to `main`. Every step is committed, tree clean.
-- Tests green: 161 compiler, 664 VM. Build clean.
-- When merging to `main`, the verbose early commit bodies can be squashed (interactive rebase
-  is not available in this environment, so squash at merge time if wanted). New commits are
-  one-line by preference.
+- Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
+  committed, tree clean.
+- Tests green: 180 compiler, 664 VM. Build clean. Adding any VM opcode means re-running
+  `cargo run --bin docgen` or the two doc-sync tests fail.
+- When merging to `main`, early verbose commit bodies can be squashed at merge time.
 
-## Resume point (do this first next session)
+## Resume point (current)
 
-Implement function codegen, but rework the lowering first, per
-`solid-snake-compiler/plans/LOWERING.md`. Order:
+The language now runs real programs (see `examples/`): variables and reassignment, Int/Float/Bool
+arithmetic and unary `-`/`not`, comparisons, `if`/`elif`/`else`, `while`, functions with recursion,
+nominal structs (construction, nested field read and assign), variadic `print` (Int/Float/Bool/
+String), and reference counting for structs (construction, recursive free, field- and variable-
+overwrite release). Detailed milestone sections are below.
 
-1. DONE (`169ae1d`). Dual IR collapsed to generic `Ir<Ty>` with concrete aliases:
-   `IrInstruction<Ty>`/`IrStmt<Ty>`/`IrExpr<Ty>`/`IrVar<Ty>` plus `VarMeta<Ty>`/`TempMeta<Ty>`,
-   aliased as `IRStmt = Ir*<IntermediateType>` and `TypedIRStmt = Ir*<ProcessedType>` etc. The
-   strict var is now the same two-variant enum (not a flat struct), so `bytecode_gen` accesses
-   it via `.id()`/`.typ()`. `VagueValue` stays a lenient-only state the converter rejects;
-   codegen has an ICE arm for it. The `Call`/`Return` converter arms are now implemented (no
-   longer `todo!()`); `Call` carries `function_name: String` until step 4 resolves a `FuncId`.
-   161 compiler tests still green. `resolve_types` was retargeted, not yet shrunk.
-2. DONE (`5a30129`). `IrFunction<Ty>`/`IrParam<Ty>`/`TypedIrFunction` added, with `FuncId`
-   (now constructible, `Copy`, `Display`) and `MAIN_FUNC_ID`. `AnalysisContext::main_function()`
-   wraps the resolved top-level IR (body + `var_count`) as the `main` unit, and codegen now
-   enters through `lower_function_to_bytecode_stage_one(&TypedIrFunction)` (main.rs routes
-   through it). Behavior identical, 161 tests green. Also removed two stray `dbg!`s (the
-   `can_fold_var` const-fold path and `main.rs` constants dump).
-3. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower). NOT
-   done. Its payoff was enabling step 4, which landed without it via per-function IR buffers
-   (`split_off` on `ctx.ir_output`). Still worth doing for clarity, but no longer blocking.
-4. DONE (`93c4e9a`). Function codegen works end to end. Recursive `fib(10)` compiled from
-   source runs on the VM and yields 55.
-   - Lowering: `collect_function_decls` (forward-decl pass) fills `ctx.function_table`.
-     `FunctionDef` lowers each body into its own buffer with params bound as locals; `Return`
-     and `Call` lower into `IrStmt`. `resolve_types` resolves main plus each function buffer
-     (`resolve_ir_buffer`), producing `ctx.functions()`.
-   - Codegen: `bytecode_gen::lower_program(main, functions)` lays out main (offset 0, ends in
-     `Halt`) then each function behind an entry label, moving R1.. args into local registers and
-     ending in `Return`. It returns decoded instructions, merged constants, and a `FunctionMeta`
-     table indexed by `FuncId`. The macro now exposes
-     `UnprocessedInstruction::process_instructions_with_labels` so entry byte offsets can fill
-     the table.
-   - Calls: args in R1.. (max 3 for now, `RESERVED_REGS - 1`), `CallFn(func_id)`, result from
-     R0. Each frame has its own register file, so caller registers survive a call. Tests:
-     `bytecode_gen::codegen_tests` (add, recursive fib), `intermediate_pass1` lowering tests.
-   - Caveats: `MoveU64` is used for arg/return/param moves, correct for scalars but not yet for
-     pointer-bank (heap) values; spilling across calls is the pre-existing untested path; legacy
-     `CallFunction` still exists alongside `CallFn`.
+Open work, in priority order:
+
+1. Strings under RC (the last leaky type, arrays do not exist yet). De-risked and planned in
+   `solid-snake-vm/plans/memory/DESCRIPTOR_TABLE.md`: give strings the `[descriptor][refcount]
+   [len][bytes]` header, change `StoreConstantArray` (write) and `PrintStr` (read len@16,
+   bytes@24), add a sentinel string descriptor id, and add `ProcessedType::String` to the three
+   `is_rc` checks (codegen retain/release, DCE drop retention, `descriptors()` ref-field filter).
+   `emit_string_concat` is dead (literal concat folds, runtime concat is unreachable), so it does
+   not gate this. Test targets that work today: a `String` field in a struct, and a string in a
+   loop. NOTE the string type keyword is `String`, not `Str`.
+2. `read_int()` / `read_line()` builtins (user-requested): a non-foldable input source so runtime
+   paths (the folder hides them) can be tested. Mirrors `OutputSink` with an input source on the
+   executor (stdin for CLI, preset buffer for tests, host hook for wasm), a read opcode, and the
+   value-returning builtin form (a `CallBuiltin` with a dest, new vs print's effect-only form).
+   See `solid-snake-compiler/plans/BUILTINS.md`.
+3. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
+   `protocol`, methods in the type body with explicit `self`, `extend` blocks for retroactive
+   conformance (ownership-gated), `Delete`/`delete` finalizer wired to `descriptor.finalizer`,
+   then generics (uniform representation), then dynamic dispatch.
+
+Deferred with reasons (in the sections below): early-return drops (needs CFG-based drop insertion,
+risk of dropping the returned value), runtime string concat + string params (type-mismatch gap),
+the mega-pass split, F4 variable-width frames, escape-analysis RC elision, cycle collector, a
+`--no-opt` debug flag to disable folding, a `del` keyword for early unbind.
+
+### Function codegen and earlier lowering (all DONE)
+
+Dual IR collapsed to generic `Ir<Ty>` (`169ae1d`), `IrFunction` units (`5a30129`), function
+codegen end to end (`93c4e9a`): `collect_function_decls`, per-function IR buffers, `lower_program`
+laying out main + functions, `CallFn(func_id)` + the `FunctionMeta` registry,
+`process_instructions_with_labels` for entry offsets. Args in R1.. (max 3,
+`RESERVED_REGS - 1`), result in R0, per-frame register files. Caveats: `MoveU64` for moves is
+scalar-correct only, spilling-across-calls untested, legacy `CallFunction` still present. The
+mega-pass split (step 3) was skipped, not needed.
 
 ## Demo status: working on the CLI
 

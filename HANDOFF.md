@@ -61,21 +61,35 @@ uses a recursive `fib`, a `while` loop, and `print`. Pieces that landed for it:
   session after running, `-v` dumps IR and decoded bytecode. The injected program runs on
   startup. The `-i` session runs each line standalone (no persistent scope yet, a real REPL is
   future work).
-- `print` builtin (`04e5719`): a `PrintI64` VM opcode (`7a41e7e`), expression statements in the
-  parser (`ASTNode::ExprStmt`, `parse_expr_or_assignment`), and a compiler intrinsic
-  (`Builtin::Print` -> `IrStmt::CallBuiltin` -> `PrintI64`). Design in `plans/BUILTINS.md`.
-  Currently only Int printing; other scalar print opcodes follow the same shape.
+- `print` builtin (`04e5719`, `ccef7c2`, `4fcc08e`): variadic, space-separated, trailing
+  newline. Expression statements in the parser (`ASTNode::ExprStmt`,
+  `parse_expr_or_assignment`), a compiler intrinsic (`Builtin::Print` -> `IrStmt::CallBuiltin`),
+  and per-argument codegen dispatch by type. VM opcodes: `PrintI64`, `PrintF64`, `PrintBool`,
+  `PrintStr`, `PrintByte` (separators/newline). Int, Float, Bool, String all print. Design in
+  `plans/BUILTINS.md`.
+- Output sink (`4fcc08e`): `OutputSink` on the executor, an enum `Stdout` / `Buffer` /
+  `Forward(Box<dyn FnMut(&[u8])>)`. The print opcodes write through `executor.write_output*`.
+  Chosen over a channel because the WASM target is single-threaded; the `Forward` callback is the
+  streaming hook for JS. The CLI uses `Stdout` (live), tests use `Buffer` and assert the text.
+
+### Known string-layout inconsistency (pre-existing, flag before relying on strings)
+
+`StoreConstantArray` wraps a constant in its own length prefix, so a string *literal*'s heap
+section is `[outer len u64][inner len u64][bytes]` (char length at offset 8, bytes at offset 16),
+which is what `PrintStr` reads. But `emit_string_concat` produces `[len u64][bytes]` (length at
+0, bytes at 8). So a concatenated string has a different layout than a literal, and `PrintStr`
+would misread a concat result. Unify the string representation before leaning on strings harder;
+this is part of the memory/descriptors work.
 
 ## Next focus: web demo (WASM)
 
-The remaining gap for the browser is output capture and packaging. Prereqs, in order:
-(1) output sink on the executor so the print opcodes write to a buffer instead of stdout (the
-`println!` in `print.rs` becomes a buffer append, CLI flushes it, wasm reads it; also makes
-output assertable in tests), (2) confirm/lower the fat frame pre-allocation (audit F4:
-`INITIAL_FRAMES_CAPACITY` = 65536 frames x 2 KiB = ~128 MiB up front, heavy for a browser tab),
-(3) a `wasm-bindgen` cdylib exposing `compile_and_run(src) -> String` plus a minimal page. The
-VM and compiler libraries are otherwise wasm-clean (the only `std::time`/`fs`/`env_logger` uses
-are in binary `main.rs`/`docs.rs`). See `plans/NATIVE_BACKEND.md` for the backend seam.
+Output capture is now solved (the `Forward` sink). Remaining: (1) the fat frame pre-allocation
+(audit F4: `INITIAL_FRAMES_CAPACITY` = 65536 frames x 2 KiB = ~128 MiB up front, heavy for a
+browser tab) should be lowered or made lazy, (2) a `wasm-bindgen` cdylib exposing
+`compile_and_run(src) -> String` (or a streaming variant wired to the `Forward` sink) plus a
+minimal page. The VM and compiler libraries are otherwise wasm-clean (the only
+`std::time`/`fs`/`env_logger` uses are in binary `main.rs`/`docs.rs`). See
+`plans/NATIVE_BACKEND.md` for the backend seam.
 
 ## What is done in this work stream
 

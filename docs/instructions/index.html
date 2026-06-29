@@ -5344,6 +5344,40 @@
       ]
     },
     {
+      "name": "IncRef",
+      "description": "Increments the reference count in the header of the object whose section index is in `reg_target`.",
+      "opcode": 608,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "reg_target",
+          "description": "Register containing the object's section index",
+          "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "Allocation"
+      ]
+    },
+    {
+      "name": "DecRef",
+      "description": "Decrements the reference count of the object in `reg_target`, freeing the section when the count reaches zero.",
+      "opcode": 609,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "reg_target",
+          "description": "Register containing the object's section index",
+          "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "Allocation"
+      ]
+    },
+    {
       "name": "Allocate",
       "description": "Allocates a heap section of size from `reg_size` and stores the section index in `reg_target`.",
       "opcode": 602,

@@ -658,6 +658,18 @@ fn lower_body(
                     off_scratch.into(),
                 )));
 
+                // Initialize the reference count to 1 (the reference held by `dest`).
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((val_scratch.into(), 1)));
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                    off_scratch.into(),
+                    crate::intermediate_pass1::REFCOUNT_OFFSET as u64,
+                )));
+                instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                    dreg.into(),
+                    val_scratch.into(),
+                    off_scratch.into(),
+                )));
+
                 // Store each field at its offset.
                 for (arg, off) in args.iter().zip(offsets.iter()) {
                     let (areg, instrs) = get_var_register(arg.id(), reg_alloc)?;

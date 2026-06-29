@@ -298,6 +298,10 @@ pub enum OpCode {
     // Calls a registered function by id (function table); copies nparams args, slides frame
     CallFn = 607,
 
+    // Reference counting on heap objects.
+    IncRef = 608,
+    DecRef = 609,
+
     // Allocates a piece of memory of u64 size as given by a source register to a target register
     Allocate = 602,
 

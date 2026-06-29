@@ -28,6 +28,67 @@ define_instruction!(
     deallocate_handler
 );
 
+/// Byte offset of the reference count within an object header. The descriptor id occupies the
+/// first slot, the reference count the second; fields follow. Must match the compiler's
+/// OBJECT_HEADER_SIZE layout.
+pub const REFCOUNT_OFFSET: usize = 8;
+
+define_instruction!(
+    IncRef,
+    "Increments the reference count in the header of the object whose section index is in `reg_target`.",
+    [(reg_target: RegisterType, "Register containing the object's section index")],
+    [Allocation],
+    incref_handler
+);
+
+define_instruction!(
+    DecRef,
+    "Decrements the reference count of the object in `reg_target`, freeing the section when the count reaches zero.",
+    [(reg_target: RegisterType, "Register containing the object's section index")],
+    [Allocation],
+    decref_handler
+);
+
+fn adjust_refcount(
+    executor: &mut VmInterpretedExecutor,
+    section_idx: usize,
+    delta: i64,
+) -> Result<u64, VmExecutionError> {
+    let section = executor.heap_mut().section_mut(section_idx)?;
+    let slice = section.bytes_n_with_offset_mut(size_of::<u64>(), REFCOUNT_OFFSET)?;
+    let current: [u8; 8] = (&slice[..8])
+        .try_into()
+        .map_err(|_| VmExecutionError::NullPointerException)?;
+    let count = (u64::from_be_bytes(current) as i64 + delta) as u64;
+    slice[..8].copy_from_slice(&count.to_be_bytes());
+    Ok(count)
+}
+
+pub fn incref_handler(
+    executor: &mut VmInterpretedExecutor,
+    args: IncRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (reg_target,) = args;
+    let section_idx: u64 = executor.registers().get_value(reg_target)?;
+    adjust_refcount(executor, section_idx as usize, 1)?;
+    Ok(())
+}
+
+pub fn decref_handler(
+    executor: &mut VmInterpretedExecutor,
+    args: DecRefArgs,
+) -> Result<(), VmExecutionError> {
+    let (reg_target,) = args;
+    let section_idx: u64 = executor.registers().get_value(reg_target)?;
+    let count = adjust_refcount(executor, section_idx as usize, -1)?;
+    if count == 0 {
+        // Baseline: free the section. Reference-typed fields are not yet released recursively
+        // (that needs the descriptor table), so objects they point at leak until then.
+        executor.heap_mut().free(section_idx as usize)?;
+    }
+    Ok(())
+}
+
 define_instruction!(
     Memcpy,
     "Copies memory from a source heap section to a destination heap section.",

@@ -3697,6 +3697,42 @@ Calls a registered function by id (function table): copies the function's nparam
 - Control Flow
 - Side Effects
 
+## IncRef
+
+Increments the reference count in the header of the object whose section index is in `reg_target`.
+
+**Opcode**: `0x0260`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **reg_target**: Register containing the object's section index (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Allocation
+
+## DecRef
+
+Decrements the reference count of the object in `reg_target`, freeing the section when the count reaches zero.
+
+**Opcode**: `0x0261`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **reg_target**: Register containing the object's section index (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Allocation
+
 ## Allocate
 
 Allocates a heap section of size from `reg_size` and stores the section index in `reg_target`.

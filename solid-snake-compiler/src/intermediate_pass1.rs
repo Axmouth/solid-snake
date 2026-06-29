@@ -11,9 +11,12 @@ use crate::{
     error_reporting::{CompileError, CompileErrorList},
 };
 
-/// Object header size in bytes: holds the descriptor id (and, later, a reference count). Fields
-/// start after it.
-pub const OBJECT_HEADER_SIZE: usize = 8;
+/// Object header size in bytes: the descriptor id at offset 0 and the reference count at offset
+/// 8 (one u64 each). Fields start after it. The refcount offset must match the VM's
+/// `REFCOUNT_OFFSET`.
+pub const OBJECT_HEADER_SIZE: usize = 16;
+/// Byte offset of the reference count within the object header.
+pub const REFCOUNT_OFFSET: usize = 8;
 
 /// Resolved layout of a nominal struct, keyed by name in the analysis context.
 #[derive(Debug, Clone)]
@@ -3123,6 +3126,9 @@ mod function_lowering_tests {
         assert_eq!(layout.fields[1].name, "y");
         assert_eq!(layout.fields[1].offset, OBJECT_HEADER_SIZE + 8);
         assert_eq!(layout.size(), OBJECT_HEADER_SIZE + 16);
+        // Header carries descriptor id then refcount, so fields begin at 16.
+        assert_eq!(OBJECT_HEADER_SIZE, 16);
+        assert_eq!(layout.fields[0].offset, 16);
     }
 
     #[test]

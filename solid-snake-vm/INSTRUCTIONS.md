@@ -5509,7 +5509,7 @@ Prints a boolean register value as 'true' or 'false', with no trailing newline.
 
 ## PrintStr
 
-Prints a string value held in a register as a heap section index. The section is laid out by StoreConstantArray as [outer length u64][inner length u64][bytes], so the character length is read at offset 8 and the bytes at offset 16.
+Prints a string value held in a register as a heap section index. The section is laid out as [byte length u64][bytes], so the byte length is read at offset 0 and the bytes at offset 8.
 
 **Opcode**: `0x03ED`
 

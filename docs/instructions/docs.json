@@ -7466,7 +7466,7 @@
     },
     {
       "name": "PrintStr",
-      "description": "Prints a string value held in a register as a heap section index. The section is laid out by StoreConstantArray as [outer length u64][inner length u64][bytes], so the character length is read at offset 8 and the bytes at offset 16.",
+      "description": "Prints a string value held in a register as a heap section index. The section is laid out as [byte length u64][bytes], so the byte length is read at offset 0 and the bytes at offset 8.",
       "opcode": 1005,
       "arg_bytes": 1,
       "args": [

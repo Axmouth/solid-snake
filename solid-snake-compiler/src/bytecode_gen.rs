@@ -401,12 +401,11 @@ fn lower_expr_to_bytecode_stage_one(
         }
         // TODO StoreArrayImmediate?
         TypedIRExpr::String(val) => {
-            // TODO: Allocate string constants once and reuse them
-            let mut new_constant: Vec<u8> = Vec::with_capacity(val.len() + size_of::<u64>());
-            let length_bytes = (val.len() as u64).to_be_bytes();
-            new_constant.extend(length_bytes);
-            new_constant.extend_from_slice(val.as_bytes());
-            constants.push(new_constant);
+            // TODO: Allocate string constants once and reuse them.
+            // Store the raw bytes only. StoreConstantArray copies them to the heap behind its
+            // own byte-length header, giving the single `[len: u64][bytes]` string layout that
+            // concatenation also produces. The compiler must not add a second length prefix.
+            constants.push(val.as_bytes().to_vec());
             let const_id = (constants.len() - 1) as u64;
             instructions.push(UnprocessedInstruction::StoreConstantArray((
                 target_reg.into(),
@@ -850,5 +849,13 @@ mod codegen_tests {
     fn prints_float_bool_string() {
         let (_, out) = run_src("let f = 1.5\nlet b = 1 < 2\nlet s = \"hi\"\nprint(f)\nprint(b)\nprint(s)\n");
         assert_eq!(out, "1.5\ntrue\nhi\n");
+    }
+
+    #[test]
+    fn prints_concatenated_string() {
+        // Literals and concatenation now share the [len][bytes] layout, so a concat result
+        // prints correctly through the same PrintStr path.
+        let (_, out) = run_src("let s = \"foo\" + \"bar\"\nprint(s)\n");
+        assert_eq!(out, "foobar\n");
     }
 }

@@ -36,8 +36,10 @@ Open work, in priority order:
    conformance (ownership-gated), `Delete`/`delete` finalizer wired to `descriptor.finalizer`,
    then generics (uniform representation), then dynamic dispatch.
 
-Deferred with reasons (in the sections below): early-return drops (needs CFG-based drop insertion,
-risk of dropping the returned value), runtime string concat + string params (type-mismatch gap),
+Deferred with reasons (in the sections below): early-return drops for non-parameter locals (needs
+CFG-based drop insertion, risk of dropping the returned value). Reference parameters are already
+released on every return path (`emit_return_param_drops`), so functions and methods taking reference
+arguments do not leak. Also deferred: runtime string concat + string params (type-mismatch gap),
 the mega-pass split, F4 variable-width frames, escape-analysis RC elision, cycle collector, a
 `--no-opt` debug flag to disable folding, a `del` keyword for early unbind.
 

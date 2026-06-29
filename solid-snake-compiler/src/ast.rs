@@ -480,6 +480,12 @@ pub enum ASTNode {
         body: Vec<ASTNodeContainer>,
     },
     TypeDefinition { name: String, ty: IntermediateType },
+    // A nominal struct: `type Name:` with an indented block of fields. Fields keep declaration
+    // order, which positional construction relies on, so this is not a sorted `Object` type.
+    StructDef {
+        name: String,
+        fields: Vec<StructField>,
+    },
     FunctionDef {
         name: String,
         params: Vec<Param>,
@@ -490,6 +496,13 @@ pub enum ASTNode {
     Continue,
     Break,
     Comment(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct StructField {
+    pub name: String,
+    pub ty: IntermediateType,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -591,6 +604,14 @@ impl ASTNode {
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),
+            ASTNode::StructDef { name, fields } => {
+                let body = fields
+                    .iter()
+                    .map(|f| format!("{}    {}: {}", indentation, f.name, f.ty))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("{}type {}:\n{}", indentation, name, body)
+            }
             ASTNode::Comment(comment) => format!("#{}", comment),
         }
     }

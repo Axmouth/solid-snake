@@ -273,15 +273,16 @@ mod tests {
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert_eq!(ast.len(), 1);
         match &ast[0].node {
-            crate::ast::ASTNode::TypeDefinition {
-                name,
-                ty: crate::ast::IntermediateType::Object { properties },
-            } => {
+            crate::ast::ASTNode::StructDef { name, fields } => {
                 assert_eq!(name, "Point");
-                assert_eq!(properties.get("x"), Some(&crate::ast::IntermediateType::Int));
-                assert_eq!(properties.get("y"), Some(&crate::ast::IntermediateType::Int));
+                // Declaration order is preserved.
+                assert_eq!(fields.len(), 2);
+                assert_eq!(fields[0].name, "x");
+                assert_eq!(fields[0].ty, crate::ast::IntermediateType::Int);
+                assert_eq!(fields[1].name, "y");
+                assert_eq!(fields[1].ty, crate::ast::IntermediateType::Int);
             }
-            other => panic!("expected a struct TypeDefinition, got {other:?}"),
+            other => panic!("expected a StructDef, got {other:?}"),
         }
     }
 

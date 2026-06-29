@@ -4,9 +4,43 @@ use std::{
 };
 
 use crate::{
-    ast::{ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, ProcessedType, Span, UnaryOp},
+    ast::{
+        ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, ProcessedType, Span,
+        StructField, UnaryOp,
+    },
     error_reporting::{CompileError, CompileErrorList},
 };
+
+/// Object header size in bytes: holds the descriptor id (and, later, a reference count). Fields
+/// start after it.
+pub const OBJECT_HEADER_SIZE: usize = 8;
+
+/// Resolved layout of a nominal struct, keyed by name in the analysis context.
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+    /// Descriptor id, the type's runtime identity.
+    pub id: usize,
+    /// Fields in declaration order, with byte offsets into the heap object.
+    pub fields: Vec<StructFieldLayout>,
+}
+
+impl StructLayout {
+    pub fn field(&self, name: &str) -> Option<&StructFieldLayout> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// Total heap size of an instance: the header plus one slot per field.
+    pub fn size(&self) -> usize {
+        OBJECT_HEADER_SIZE + self.fields.len() * std::mem::size_of::<u64>()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StructFieldLayout {
+    pub name: String,
+    pub typ: IntermediateType,
+    pub offset: usize,
+}
 
 pub struct Register(u8);
 
@@ -1111,6 +1145,9 @@ pub struct AnalysisContext {
     functions: Vec<TypedIrFunction>,
     /// Return type of the function currently being lowered, used as a hint for `return`.
     current_fn_ret: Option<IntermediateType>,
+    /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
+    /// access can resolve forward references.
+    struct_table: HashMap<String, StructLayout>,
 }
 
 /// A function's resolved-enough signature for call sites and codegen registry order.
@@ -1142,7 +1179,13 @@ impl AnalysisContext {
             functions_lenient: Vec::new(),
             functions: Vec::new(),
             current_fn_ret: None,
+            struct_table: HashMap::new(),
         }
+    }
+
+    /// Layout of a nominal struct by name, if declared.
+    pub fn struct_layout(&self, name: &str) -> Option<&StructLayout> {
+        self.struct_table.get(name)
     }
 
     /// The strict function units (user `fn`s), in `FuncId` order after `MAIN_FUNC_ID`.
@@ -1557,6 +1600,7 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
 
+    collect_struct_decls(ast, &mut ctx);
     collect_function_decls(ast, &mut ctx);
 
     create_scopes_map_ast(ast, &mut ctx, None);
@@ -1564,6 +1608,41 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     resolve_types(&mut ctx);
 
     ctx
+}
+
+/// Record every nominal struct layout before lowering, so construction and field access resolve
+/// forward references. Each struct gets a descriptor id and per-field byte offsets.
+fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    for node_c in ast {
+        if let ASTNode::StructDef { name, fields } = &node_c.node {
+            if ctx.struct_table.contains_key(name) {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("type '{name}' is already defined"),
+                    node_c.span,
+                ));
+                continue;
+            }
+
+            let layout_fields = fields
+                .iter()
+                .enumerate()
+                .map(|(i, f): (usize, &StructField)| StructFieldLayout {
+                    name: f.name.clone(),
+                    typ: f.ty.clone(),
+                    offset: OBJECT_HEADER_SIZE + i * std::mem::size_of::<u64>(),
+                })
+                .collect();
+
+            let id = ctx.struct_table.len();
+            ctx.struct_table.insert(
+                name.clone(),
+                StructLayout {
+                    id,
+                    fields: layout_fields,
+                },
+            );
+        }
+    }
 }
 
 /// Record every function signature before lowering so calls can resolve forward references.
@@ -2477,6 +2556,9 @@ pub fn create_scopes_map_ast(
             ASTNode::TypeDefinition { name, ty } => {
                         // TODO
                     },
+            // Registered up front by collect_struct_decls, so nothing to lower at the
+            // declaration site itself.
+            ASTNode::StructDef { .. } => {}
             ASTNode::Comment(_comment ) => (),
         }
     }
@@ -2714,6 +2796,20 @@ mod function_lowering_tests {
         assert_eq!(call.0, "add");
         assert_eq!(call.1, 2);
         assert_eq!(call.2.typ(), &ProcessedType::Int);
+    }
+
+    #[test]
+    fn registers_struct_layout() {
+        let ctx = analyze_src("type Point:\n    x: Int\n    y: Int\n");
+        assert!(!ctx.errors().is_fatal(), "errors: {:?}", ctx.errors());
+
+        let layout = ctx.struct_layout("Point").expect("Point should be registered");
+        assert_eq!(layout.fields.len(), 2);
+        assert_eq!(layout.fields[0].name, "x");
+        assert_eq!(layout.fields[0].offset, OBJECT_HEADER_SIZE);
+        assert_eq!(layout.fields[1].name, "y");
+        assert_eq!(layout.fields[1].offset, OBJECT_HEADER_SIZE + 8);
+        assert_eq!(layout.size(), OBJECT_HEADER_SIZE + 16);
     }
 
     #[test]

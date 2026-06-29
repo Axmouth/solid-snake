@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
-
 use crate::ast::{
-    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, Param, Span, VarName,
+    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, Param, Span, StructField, VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -338,14 +336,25 @@ fn parse_typedef_stmt(
 
     let (name, _) = expect_identifier(stream, "type name")?;
 
-    // Two forms: a pythonic struct block `type Point:` with indented `field: type` lines, or an
-    // alias `type Id = <type>`.
-    let ty = if matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
-        parse_struct_body(stream, ctx)?
-    } else {
-        consume_if(stream, &Token::Assign);
-        parse_type(stream, ctx)
-    };
+    // A colon starts a nominal struct block `type Point:` with indented `field: type` lines.
+    // Otherwise it is an alias `type Id = <type>`.
+    if matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
+        let fields = parse_struct_fields(stream, ctx)?;
+        let span = Span {
+            start: start_span.start,
+            end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
+            line: start_span.line,
+            column: start_span.column,
+        };
+        return Ok(ASTNodeContainer {
+            node: ASTNode::StructDef { name, fields },
+            span,
+            statement_id,
+        });
+    }
+
+    consume_if(stream, &Token::Assign);
+    let ty = parse_type(stream, ctx);
 
     let span = Span {
         start: start_span.start,
@@ -361,17 +370,17 @@ fn parse_typedef_stmt(
     })
 }
 
-/// Parse a struct body: a colon, then an indented block of `field: type` lines. Produces an
-/// object type whose properties are the fields.
-fn parse_struct_body(
+/// Parse a struct body: a colon, then an indented block of `field: type` lines, preserving
+/// declaration order.
+fn parse_struct_fields(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
-) -> ParseResult<IntermediateType> {
+) -> ParseResult<Vec<StructField>> {
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
     stream.expect(&Token::Indent)?;
 
-    let mut props = BTreeMap::new();
+    let mut fields: Vec<StructField> = Vec::new();
     loop {
         while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
             stream.next();
@@ -383,17 +392,22 @@ fn parse_struct_body(
         let (field, field_span) = expect_identifier(stream, "field name")?;
         stream.expect(&Token::Colon)?;
         let ty = parse_type(stream, ctx);
-        if props.insert(field.clone(), ty).is_some() {
+        if fields.iter().any(|f| f.name == field) {
             return Err(ParseError::new(
                 field_span,
                 format!("duplicate field '{field}'"),
             ));
         }
+        fields.push(StructField {
+            name: field,
+            ty,
+            span: field_span,
+        });
 
         consume_if(stream, &Token::Newline);
     }
 
-    Ok(IntermediateType::Object { properties: props })
+    Ok(fields)
 }
 
 fn parse_return_stmt(

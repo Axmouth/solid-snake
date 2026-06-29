@@ -1158,6 +1158,14 @@ mod codegen_tests {
     }
 
     #[test]
+    fn nested_field_access_and_assign() {
+        let (_, out) = run_src(
+            "type Inner:\n    v: Int\n\ntype Outer:\n    inner: Inner\n\nlet o = Outer(Inner(5))\nprint(o.inner.v)\no.inner.v = o.inner.v + 1\nprint(o.inner.v)\n",
+        );
+        assert_eq!(out, "5\n6\n");
+    }
+
+    #[test]
     fn struct_construct_access_assign() {
         let (_, out) = run_src(
             "type Point:\n    x: Int\n    y: Int\n\nlet p = Point(3, 4)\nprint(p.x)\nprint(p.y)\np.x = p.x + p.y\nprint(p.x)\n",

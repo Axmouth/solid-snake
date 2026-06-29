@@ -2191,8 +2191,10 @@ pub fn flatten_expr_to_var(
             let (base_var, mut instrs) =
                 flatten_expr_to_var(base, ctx, base_temp.clone(), None, statement_id)?;
 
-            let struct_name = match base_var.typ() {
-                IntermediateType::Custom { name } => name.clone(),
+            // Use the resolved type from the type map, not the var's embedded type, which can be
+            // stale for an intermediate temp (nested access like `a.b.c`).
+            let struct_name = match ctx.get_type(base_var.id()) {
+                IntermediateType::Custom { name } => name,
                 other => {
                     return Err(CompileError::unexpected_error(
                         format!("type {other} has no fields"),
@@ -2502,8 +2504,8 @@ pub fn create_scopes_map_ast(
                     }
                 };
 
-                let struct_name = match obj_var.typ() {
-                    IntermediateType::Custom { name } => name.clone(),
+                let struct_name = match ctx.get_type(obj_var.id()) {
+                    IntermediateType::Custom { name } => name,
                     other => {
                         ctx.errors.push_error(CompileError::unexpected_error(
                             format!("type {other} has no fields"),

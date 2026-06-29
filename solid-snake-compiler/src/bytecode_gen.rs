@@ -1,6 +1,7 @@
 use solid_snake_vm::executor::interpreted::opcode_decoder::RegisterType;
 use solid_snake_vm::{
-    executor::interpreted::implimentation::MAX_REGISTERS, opcodes::UnprocessedInstruction,
+    executor::interpreted::implimentation::{FunctionMeta, MAX_REGISTERS},
+    opcodes::{DecodedInstruction, UnprocessedInstruction},
 };
 
 use paste::paste;
@@ -461,33 +462,22 @@ fn lower_expr_to_bytecode_stage_one(
     Ok(instructions)
 }
 
-/// Lower one function unit to stage-one bytecode. For `main` the body terminates with `Halt`;
-/// user functions (step 4) terminate with a return-based sequence instead.
-pub fn lower_function_to_bytecode_stage_one(
-    func: &TypedIrFunction,
-) -> Result<(Vec<UnprocessedInstruction>, Vec<Vec<u8>>), CompileError> {
-    lower_ir_to_bytecode_stage_one(&func.body, func.var_count)
-}
-
-pub fn lower_ir_to_bytecode_stage_one(
+/// Lower one flat IR body to stage-one bytecode, without a prologue or terminator. The caller
+/// supplies the register allocator (one per frame), the shared constant pool, and the
+/// name-to-id map used to resolve calls.
+fn lower_body(
     ir: &[TypedIRInstruction],
-    var_count: usize,
-) -> Result<(Vec<UnprocessedInstruction>, Vec<Vec<u8>>), CompileError> {
+    reg_alloc: &mut RegisterAllocator,
+    constants: &mut Vec<Vec<u8>>,
+    func_ids: &HashMap<String, u64>,
+) -> Result<Vec<UnprocessedInstruction>, CompileError> {
     let mut instructions = Vec::with_capacity(ir.len());
-    let mut constants: Vec<Vec<u8>> = Vec::new();
-
-    let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
-    let scratch_reg_1 = reg_alloc.scratch_pool.take().unwrap();
-    instructions.extend_from_slice(&reg_alloc.emit_spillage_table_init(var_count, scratch_reg_1));
-    reg_alloc.scratch_pool.give_back(scratch_reg_1);
-    // let (reg, instrs) = get_var_register(var_id, &mut reg_alloc, &mut scratch_pool)?;
     for ir_instr in ir {
         match &ir_instr.kind {
             TypedIRStmt::Assign { target, value } => {
-                let (reg, instrs) = get_var_register(target.id(), &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(target.id(), reg_alloc)?;
                 instructions.extend_from_slice(&instrs);
-                let instrs =
-                    lower_expr_to_bytecode_stage_one(value, reg, &mut reg_alloc, &mut constants)?;
+                let instrs = lower_expr_to_bytecode_stage_one(value, reg, reg_alloc, constants)?;
                 instructions.extend_from_slice(&instrs);
             }
             TypedIRStmt::Drop { target } => {
@@ -495,33 +485,148 @@ pub fn lower_ir_to_bytecode_stage_one(
                 reg_alloc.free(target.id());
             }
             TypedIRStmt::Jump { target } => {
-                let jump = UnprocessedInstruction::Jump((target.to_string(),));
-                instructions.push(jump);
+                instructions.push(UnprocessedInstruction::Jump((target.to_string(),)));
             }
             TypedIRStmt::JumpIf { condition, target } => {
-                let (reg, instrs) = get_var_register(condition.id(), &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(condition.id(), reg_alloc)?;
                 instructions.extend_from_slice(&instrs);
-                let jump = UnprocessedInstruction::JumpIf((target.to_string(), reg.into()));
-                instructions.push(jump);
+                instructions.push(UnprocessedInstruction::JumpIf((target.to_string(), reg.into())));
             }
             TypedIRStmt::JumpIfNot { condition, target } => {
-                let (reg, instrs) = get_var_register(condition.id(), &mut reg_alloc).unwrap();
+                let (reg, instrs) = get_var_register(condition.id(), reg_alloc)?;
                 instructions.extend_from_slice(&instrs);
-                let jump = UnprocessedInstruction::JumpIfFalse((target.to_string(), reg.into()));
-                instructions.push(jump);
+                instructions
+                    .push(UnprocessedInstruction::JumpIfFalse((target.to_string(), reg.into())));
             }
             TypedIRStmt::Label(label) => {
-                let label_instr = UnprocessedInstruction::Label((label.to_string(),));
-                instructions.push(label_instr);
+                instructions.push(UnprocessedInstruction::Label((label.to_string(),)));
             }
-            TypedIRStmt::Call { .. } => todo!(),
-            TypedIRStmt::Return { .. } => todo!(),
+            TypedIRStmt::Call {
+                function_name,
+                args,
+                dest,
+            } => {
+                let func_id = *func_ids.get(function_name).ok_or_else(|| {
+                    CompileError::internal_compiler_error(format!(
+                        "call to unresolved function '{function_name}'"
+                    ))
+                })?;
+                // Arguments go into R1.. in order; CallFn copies exactly nparams of them into
+                // the callee frame. With four reserved registers this supports up to three
+                // arguments before they would overlap the scratch range.
+                if args.len() > (RESERVED_REGS as usize - 1) {
+                    return Err(CompileError::internal_compiler_error(format!(
+                        "function '{function_name}' has {} arguments, only {} are supported for now",
+                        args.len(),
+                        RESERVED_REGS - 1
+                    )));
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    let arg_reg = (i as u8) + 1;
+                    instructions
+                        .push(UnprocessedInstruction::MoveU64((arg_reg.into(), reg.into())));
+                }
+                instructions.push(UnprocessedInstruction::CallFn((func_id,)));
+                // The return value comes back in R0.
+                let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
+                instructions.extend_from_slice(&instrs);
+                instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
+            }
+            TypedIRStmt::Return { value } => {
+                if let Some(var) = value {
+                    let (reg, instrs) = get_var_register(var.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    instructions.push(UnprocessedInstruction::MoveU64((0u8.into(), reg.into())));
+                }
+                instructions.push(UnprocessedInstruction::Return(()));
+            }
         }
     }
 
-    instructions.push(UnprocessedInstruction::Halt((0,)));
+    Ok(instructions)
+}
 
-    Ok((instructions, constants))
+/// Lower a whole program (main plus user functions) into one bytecode stream and the function
+/// table the VM needs. Main is emitted first at offset 0 and ends in `Halt`; each user function
+/// follows behind its entry label, moves its incoming arguments out of R1.. into local
+/// registers, runs its body, and ends in `Return`. The function table is indexed by `FuncId`.
+pub fn lower_program(
+    main: &TypedIrFunction,
+    functions: &[TypedIrFunction],
+) -> Result<(Vec<DecodedInstruction>, Vec<Vec<u8>>, Vec<FunctionMeta>), CompileError> {
+    let mut program: Vec<UnprocessedInstruction> = Vec::new();
+    let mut constants: Vec<Vec<u8>> = Vec::new();
+
+    let mut func_ids: HashMap<String, u64> = HashMap::new();
+    for f in functions {
+        func_ids.insert(f.name.clone(), f.id.raw() as u64);
+    }
+
+    // Main, at byte offset 0.
+    {
+        let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
+        let scratch = reg_alloc.scratch_pool.take().unwrap();
+        program.extend(reg_alloc.emit_spillage_table_init(main.var_count, scratch));
+        reg_alloc.scratch_pool.give_back(scratch);
+        program.extend(lower_body(&main.body, &mut reg_alloc, &mut constants, &func_ids)?);
+        program.push(UnprocessedInstruction::Halt((0,)));
+    }
+
+    // Each user function behind its entry label.
+    for f in functions {
+        program.push(UnprocessedInstruction::Label((function_entry_label(f.id.raw()),)));
+
+        let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
+        let scratch = reg_alloc.scratch_pool.take().unwrap();
+        program.extend(reg_alloc.emit_spillage_table_init(f.var_count, scratch));
+        reg_alloc.scratch_pool.give_back(scratch);
+
+        // Move incoming arguments from R1.. into the parameters' local registers.
+        for (i, p) in f.params.iter().enumerate() {
+            let (reg, instrs) = get_var_register(p.id, &mut reg_alloc)?;
+            program.extend(instrs);
+            let arg_reg = (i as u8) + 1;
+            program.push(UnprocessedInstruction::MoveU64((reg.into(), arg_reg.into())));
+        }
+
+        program.extend(lower_body(&f.body, &mut reg_alloc, &mut constants, &func_ids)?);
+        // Fallthrough terminator for functions whose control reaches the end without a return.
+        program.push(UnprocessedInstruction::Return(()));
+    }
+
+    let (decoded, labels) = UnprocessedInstruction::process_instructions_with_labels(&program);
+
+    let max_id = functions.iter().map(|f| f.id.raw()).max().unwrap_or(0);
+    let mut metas = vec![
+        FunctionMeta {
+            entry: 0,
+            nparams: 0,
+            nlocals: 0,
+        };
+        max_id + 1
+    ];
+    // Slot 0 is main, present for index alignment though it is never called via CallFn.
+    metas[0].nlocals = main.var_count as u16;
+    for f in functions {
+        let entry = *labels
+            .get(&function_entry_label(f.id.raw()))
+            .ok_or_else(|| {
+                CompileError::internal_compiler_error("function entry label was not resolved")
+            })?;
+        metas[f.id.raw()] = FunctionMeta {
+            entry,
+            nparams: f.params.len() as u16,
+            nlocals: f.var_count as u16,
+        };
+    }
+
+    Ok((decoded, constants, metas))
+}
+
+fn function_entry_label(func_id: usize) -> String {
+    format!("__fn_{func_id}")
 }
 
 pub fn emit_string_concat(
@@ -642,3 +747,61 @@ pub fn emit_string_concat(
 }
 
 pub fn builtin_prin(section_idx_reg: RegisterType) {}
+
+#[cfg(test)]
+mod codegen_tests {
+    use super::lower_program;
+    use crate::intermediate_pass1::analyze_ast;
+    use crate::parser::TokenStream;
+    use crate::parser::lexer::lex;
+    use crate::parser::statement::parse_program;
+    use crate::preprocessor::preprocess_indentation;
+    use solid_snake_vm::executor::ext::VmExecutorExt;
+    use solid_snake_vm::executor::interpreted::implimentation::VmInterpretedExecutor;
+    use solid_snake_vm::opcodes::DecodedInstruction;
+
+    /// Compile a source string through the full pipeline and run it, returning the VM so the
+    /// caller can inspect the resulting register state. The call result lives in R0.
+    fn run_src(src: &str) -> VmInterpretedExecutor {
+        let pre = preprocess_indentation(src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+
+        let ctx = analyze_ast(&ast);
+        assert!(
+            !ctx.errors().is_fatal(),
+            "compile errors: {:?}",
+            ctx.errors()
+        );
+
+        let main = ctx.main_function();
+        let funcs = ctx.functions().to_vec();
+        let (decoded, constants, metas) = lower_program(&main, &funcs).expect("lower_program");
+        let bytes: Vec<u8> = decoded.iter().flat_map(DecodedInstruction::encode).collect();
+
+        let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_constants(constants);
+        vm.set_functions(metas);
+        let processed = vm.preprocess_bytecode(&bytes).unwrap();
+        vm.execute_processeded_bytecode(&processed).unwrap();
+        vm
+    }
+
+    #[test]
+    fn calls_function_and_returns_value() {
+        let vm = run_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+        assert_eq!(vm.registers().raw[0] as i64, 5);
+    }
+
+    #[test]
+    fn recursive_fibonacci() {
+        let src = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nlet x = fib(10)\n";
+        let vm = run_src(src);
+        assert_eq!(vm.registers().raw[0] as i64, 55);
+    }
+}

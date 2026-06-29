@@ -9,7 +9,7 @@ pub mod test_util;
 
 use std::{io::Read, process::exit};
 
-use bytecode_gen::lower_function_to_bytecode_stage_one;
+use bytecode_gen::lower_program;
 use colored::Colorize;
 use error_reporting::report_error;
 use intermediate_pass1::analyze_ast;
@@ -48,20 +48,21 @@ fn main() {
             
 
                     let main_func = context.main_function();
+                    let functions = context.functions().to_vec();
 
                     for ir in &main_func.body {
                         println!("{ir}");
                     }
 
-                    let (bc1, constants) =
-                        match lower_function_to_bytecode_stage_one(&main_func) {
+                    let (decoded, constants, metas) =
+                        match lower_program(&main_func, &functions) {
                             Ok(v) => v,
                             Err(error) => {
                                 context.errors_mut().push_error(error);
-                                (Vec::new(), Vec::new())
+                                (Vec::new(), Vec::new(), Vec::new())
                             }
                         };
-                    for bc in &bc1 {
+                    for bc in &decoded {
                         println!("{bc:?}");
                     }
 
@@ -78,13 +79,14 @@ fn main() {
                         exit(-1);
                     }
 
-                    let final_bc = UnprocessedInstruction::process_instructions(&bc1)
+                    let final_bc = decoded
                         .iter()
                         .flat_map(DecodedInstruction::encode)
                         .collect::<Vec<u8>>();
 
                     let mut vm = VmInterpretedExecutor::new(None);
                     vm.set_constants(constants);
+                    vm.set_functions(metas);
 
                     let processed_bytecode = vm.preprocess_bytecode(&final_bc).unwrap();
                     let decoded = processed_bytecode

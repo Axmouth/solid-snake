@@ -239,6 +239,14 @@ pub fn derive_decoded_instruction_enum(input: TokenStream) -> TokenStream {
 
         impl UnprocessedInstruction {
             pub fn process_instructions(instructions: &[Self]) -> Vec<DecodedInstruction> {
+                Self::process_instructions_with_labels(instructions).0
+            }
+
+            /// Resolve labels and return the decoded instructions together with the byte offset
+            /// each label resolved to. Function entries use this to populate the function table.
+            pub fn process_instructions_with_labels(
+                instructions: &[Self],
+            ) -> (Vec<DecodedInstruction>, std::collections::HashMap<String, u64>) {
                 use std::collections::HashMap;
                 let mut byte_count: u64 = 0;
                 let mut label_to_byte_offset: HashMap<String, u64> = HashMap::new();
@@ -287,7 +295,7 @@ pub fn derive_decoded_instruction_enum(input: TokenStream) -> TokenStream {
                     }
                 }
 
-                final_instructions
+                (final_instructions, label_to_byte_offset)
             }
         }
 

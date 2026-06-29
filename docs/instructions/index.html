@@ -7633,6 +7633,23 @@
       ]
     },
     {
+      "name": "PrintI64",
+      "description": "Prints a signed 64-bit integer register value as decimal text followed by a newline.",
+      "opcode": 1001,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "source",
+          "description": "Register holding the value to print",
+          "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "SideEffects"
+      ]
+    },
+    {
       "name": "StoreConstantArray",
       "description": "Copies a constant array (identified by `const_id`) into a newly allocated heap section, storing the section index in `reg_ptr`.",
       "opcode": 1030,

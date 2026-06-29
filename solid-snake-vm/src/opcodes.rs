@@ -504,6 +504,9 @@ pub enum OpCode {
     // Print takes a pointer register, an offset, and a length prints the contents as a string
     Print = 1000,
 
+    // Scalar prints: format a register value directly, no heap string needed.
+    PrintI64 = 1001,
+
     // Followed by u64 amount of bytes. Stores them to memory pointed to by target register
     // StoreArrayImmediate = 1020,
     StoreConstantArray = 1030,

@@ -41,4 +41,19 @@ fn print_raw(
     Ok(())
 }
 
+crate::define_instruction!(
+    PrintI64,
+    "Prints a signed 64-bit integer register value as decimal text followed by a newline.",
+    [(source: RegisterType, "Register holding the value to print")],
+    [SideEffects],
+    print_i64
+);
+
+fn print_i64(executor: &mut VmInterpretedExecutor, args: PrintI64Args) -> Result<(), VmExecutionError> {
+    let (source,) = args;
+    let val = executor.registers().raw[usize::from(source)] as i64;
+    println!("{val}");
+    Ok(())
+}
+
 // formatting instrs

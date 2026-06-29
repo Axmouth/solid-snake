@@ -5435,6 +5435,24 @@ Prints a UTF-8 string from memory to standard output. Reads `length` bytes from 
 
 - Side Effects
 
+## PrintI64
+
+Prints a signed 64-bit integer register value as decimal text followed by a newline.
+
+**Opcode**: `0x03E9`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **source**: Register holding the value to print (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Side Effects
+
 ## StoreConstantArray
 
 Copies a constant array (identified by `const_id`) into a newly allocated heap section, storing the section index in `reg_ptr`.

@@ -31,11 +31,26 @@ pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
 /// numbers. The compiler emits `CallFn(BuiltinFn::X.id())` and the VM dispatches on the same index.
 /// Values are deliberate and must not be renumbered, only appended to. Categories are banded so the
 /// set stays legible as it grows (io, then fs, net, time, and so on).
+///
+/// `Write` is the raw byte floor and the keeper. The typed formatters (`WriteInt` through
+/// `WriteByte`) format in native code for now, a documented intermediate: they are meant to become
+/// language std functions that format into a buffer and call `Write`, once the language can express
+/// that formatting. See `plans/INSTRUCTION_SET_DOCTRINE.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 #[repr(u64)]
 pub enum BuiltinFn {
     /// Write raw bytes to the output sink: R1 = heap section index, R2 = byte offset, R3 = length.
     Write = 0,
+    /// Format a signed 64-bit integer in R1 as decimal text and write it.
+    WriteInt = 1,
+    /// Format the 64-bit float in R1 as text and write it.
+    WriteFloat = 2,
+    /// Write the boolean in R1 as `true` or `false`.
+    WriteBool = 3,
+    /// Write the reference-counted string whose section index is in R1.
+    WriteStr = 4,
+    /// Write the single byte in R1 (used for separators and newlines).
+    WriteByte = 5,
 }
 
 impl BuiltinFn {
@@ -540,17 +555,9 @@ pub enum OpCode {
     ShiftRightI64 = 957,
 
     // System
-    // Print takes a pointer register, an offset, and a length prints the contents as a string
-    Print = 1000,
-
-    // Scalar prints: format a register value directly, no heap string needed.
-    PrintI64 = 1001,
-    // Prints a single byte as a character, used for separators and newlines.
-    PrintByte = 1002,
-    PrintF64 = 1003,
-    PrintBool = 1004,
-    // Prints a string value (register holds its heap section index).
-    PrintStr = 1005,
+    // Output is no longer an opcode family. Writing bytes and formatting values are builtins
+    // reached through `CallFn` (the `Write`/`WriteInt`/... registry in `BuiltinFn`), so ids 1000
+    // through 1005 are retired and free to reuse. See plans/BUILTIN_FUNCS.md.
 
     // Followed by u64 amount of bytes. Stores them to memory pointed to by target register
     // StoreArrayImmediate = 1020,

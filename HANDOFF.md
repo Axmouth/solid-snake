@@ -110,8 +110,8 @@ Codegen fix (`c8c501e`): the spill-table allocation is skipped when a frame cann
 (`var_count <= usable registers`). Previously every call allocated a spill table that was never
 freed, so deep recursion (e.g. high `fib`) leaked heap until wasm memory ran out and trapped.
 
-Convention (also in agent memory): no `unwrap`/`expect`/`panic` in non-test code, because a
-panic traps and poisons the wasm instance. The run path (`runner`, `solid-snake-wasm`, the CLI
+Convention: no `unwrap`/`expect`/`panic` in non-test code, because a panic traps and poisons the
+wasm instance. The run path (`runner`, `solid-snake-wasm`, the CLI
 VM run) was cleaned up; pre-existing unwraps remain in `bytecode_gen` register allocation and VM
 opcode handlers, to clean up opportunistically.
 
@@ -187,7 +187,7 @@ error past the cap, rather than heap arg-spilling); deeper F4 (variable-width fr
 - Memory management should be invisible to the end programmer, explicit controls strictly
   opt-in. RC plus cycle collection is the chosen direction (see `plans/memory/OVERVIEW.md`).
 
-## Conventions (also in agent memory, which auto-loads)
+## Conventions
 
 - Prose and comments: no semicolons, no em dashes, plain keyboard quotes, low noise. Comments
   explain why, never reference the chat or reviews, and only exist when they earn it.

@@ -56,6 +56,34 @@ side can be an assignable place (a variable or a field access), not only a bare 
 existing `parse_expr_or_assignment` structure makes this natural: parse an expression, and if `=`
 follows, require the left to be an assignable place.
 
+### Nominal and structural types
+
+The language has both, distinguished by the declaration form:
+
+- `type Name:` (colon block) declares a nominal type: a new identity with its own descriptor,
+  constructed with `Name(...)`. Two nominal types with identical fields are still distinct types.
+- `type Name = <type>` (the `=` form) declares an alias: a synonym for a shape, compared
+  structurally. `type Vec2 = (x: Int, y: Int)` makes `Vec2` interchangeable with that shape.
+- `(x: Int, y: Int)` written inline in a type position is an anonymous structural record (a named
+  tuple). It uses parentheses, not braces, so it stays in the same paren family as positional
+  tuples `(Int, Int)` and avoids introducing braces into a brace-free language. A positional tuple
+  and a named record are told apart by whether the elements are `name: type`. Braces are left for
+  dict and map literals in value position later.
+
+Comparison and compatibility:
+
+- Nominal types are compared by identity (name), structural types by shape.
+- A nominal value is accepted where a structural shape is expected, when its fields match. This is
+  one-way only: a bare structural value is not silently a nominal type. So nominal flows into
+  structural slots, not the reverse.
+- Construction is nominal-only: `Name(...)` builds a named type. Structural types are shapes to
+  match against, not things instantiated by an anonymous name, which keeps the two roles distinct
+  (nominal is identity plus construction, structural is constraint plus shape).
+
+Parsing note: nominal declarations (`type Name:`) already parse. Switching the inline structural
+syntax from the current brace object form to paren named-tuples `(name: Type, ...)` is part of the
+structural-type-checking step, since it needs tuple-versus-record disambiguation in `parse_type`.
+
 ### Value versus reference semantics
 
 Decision to make early, because it shapes everything downstream. Two options:
@@ -228,13 +256,19 @@ someone does want to be deliberate.
 
 Each step is shippable and testable on its own.
 
+## Settled decisions
+
+- Nominal via `type Name:`, structural via `type Name = (...)` and inline `(x: Int, y: Int)`,
+  with one-way nominal-into-structural compatibility. Construction is nominal-only, `Name(...)`.
+- Structural types use parentheses (named tuples), not braces. Braces are reserved for dict and
+  map literals in value position.
+
 ## Open questions
 
 - Value versus reference structs: start reference-only (recommended), or allow value structs from
   the start. Affects the whole model.
-- Construction syntax: positional `Point(1, 2)` reuses call syntax and is the starting point;
-  keyword arguments `Point(x=1, y=2)` are the more pythonic target and need named-argument
-  parsing. Declaration syntax (`type Point:`) is also open to revisiting for a more pythonic feel.
+- Keyword-argument construction `Point(x=1, y=2)` as a later addition (needs named-argument
+  parsing); positional `Point(1, 2)` is the starting point.
 - Interface dispatch default and when dynamic dispatch is worth its representation cost.
 - How much of generics to take on, and monomorphization versus dictionary passing.
 - Descriptor format and whether the refcount lives in the header or a side table.

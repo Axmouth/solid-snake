@@ -146,6 +146,26 @@ heap object (`[descriptor id][fields]`) and does offset load/store. Nominal type
 once did), structural types (the paren `(x: Int, y: Int)` syntax and `parse_type` switch from
 braces), interfaces, and nested/heap field types beyond scalars.
 
+Reference counting baseline works for structs (`14bcd31`, `5d0b7dc`). The object header is
+`[descriptor id: u64][refcount: u64][fields]` (`OBJECT_HEADER_SIZE` 16, `REFCOUNT_OFFSET` 8,
+matched by the VM). `IncRef`/`DecRef` opcodes adjust the count; `DecRef` frees the section at
+zero. Construction seeds the count at 1; codegen emits retain at share points (alias assign,
+struct arg pass, field read, field store) and release at `Drop`, via type-directed
+`emit_retain`/`emit_release` glue (drop-glue / value-witness style, so call sites never repeat the
+reference-vs-scalar decision). Verified reclaiming: a 50-iteration construct+drop loop keeps the
+heap at a handful of sections (`rc_frees_dropped_structs`).
+
+RC chose dedicated opcodes over compiler-emitted load/add/store: fewer interpreter dispatches,
+matches Swift/ObjC ARC precedent, keeps the header layout in one place, and keeps inc/dec
+elidable for the later escape-analysis optimization.
+
+RC gaps (all safe leaks, not unsafety): only structs are RC'd (strings/arrays use a headerless
+heap layout and still leak); no recursive field release on free (objects reachable only through a
+freed object's fields leak) until the descriptor table lands; reassignment does not release the
+overwritten value; early `return` skips the function-end drops of still-live locals; reference
+cycles leak (needs the cycle collector). Escape-analysis elision (drop instead of RC for
+non-escaping single-owner objects) is the planned optimization on top.
+
 Codegen gotcha worth remembering: `StoreIndirectWithOffsetU64` operand order is
 `(section_ptr, value, offset)` and `LoadIndirectWithOffsetU64` is `(dest, section, offset)`. The
 section operand is a `PtrRegisterType` (the in-progress pointer-register separation), but the

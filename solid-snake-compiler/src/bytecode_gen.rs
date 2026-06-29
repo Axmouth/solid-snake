@@ -404,9 +404,9 @@ fn lower_expr_to_bytecode_stage_one(
         // TODO StoreArrayImmediate?
         TypedIRExpr::String(val) => {
             // TODO: Allocate string constants once and reuse them.
-            // Store the raw bytes only. StoreConstantArray copies them to the heap behind its
-            // own byte-length header, giving the single `[len: u64][bytes]` string layout that
-            // concatenation also produces. The compiler must not add a second length prefix.
+            // Store the raw bytes only. StoreConstantArray copies them onto the heap behind the
+            // shared object header ([descriptor id][refcount][byte length][bytes]) so the string
+            // is reference-counted like any other heap object. The compiler must not add headers.
             constants.push(val.as_bytes().to_vec());
             let const_id = (constants.len() - 1) as u64;
             instructions.push(UnprocessedInstruction::StoreConstantArray((
@@ -510,11 +510,11 @@ fn lower_expr_to_bytecode_stage_one(
     Ok(instructions)
 }
 
-/// Whether a value of this type is a reference-counted heap object. Only nominal structs for now:
-/// strings and arrays use a separate heap layout without a refcount header, so RCing them would
-/// corrupt their bytes. They leak until unified under the object header.
+/// Whether a value of this type is a reference-counted heap object: nominal structs and strings,
+/// both of which carry the object header and so are managed by IncRef/DecRef. Arrays still use a
+/// separate heap layout without a refcount header and leak until unified under the object header.
 fn is_rc(typ: &ProcessedType) -> bool {
-    matches!(typ, ProcessedType::Custom { .. })
+    matches!(typ, ProcessedType::Custom { .. } | ProcessedType::String)
 }
 
 /// The memory-management glue for a value of a given type, in the style of drop glue or a
@@ -903,17 +903,27 @@ fn maybe_spillage_table_init(
     Ok(instrs)
 }
 
+/// Runtime string concatenation. Allocates a fresh reference-counted string holding the two
+/// operands' bytes, laid out under the shared object header just like a string literal:
+/// `[descriptor id][refcount][byte length][bytes]`, with the refcount starting at 1. The operands
+/// are read at the same offsets (length at `STRING_LENGTH_OFFSET`, bytes at `STRING_BYTES_OFFSET`).
 pub fn emit_string_concat(
     target_reg: u8,
     lhs_reg: u8,
     rhs_reg: u8,
     reg_alloc: &mut RegisterAllocator,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
-    // String concat needs five scratch registers at once.
+    use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
+        DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
+        STRING_LENGTH_OFFSET,
+    };
+
+    // Concat needs five scratch registers live at once: the two operand lengths, the total length,
+    // and an offset and a value register reused across the header writes and the two copies.
     let scratch = reg_alloc.scratch_pool.take_n(5).ok_or_else(|| {
         CompileError::internal_compiler_error("not enough scratch registers for string concat")
     })?;
-    let [len1, len2, total_len, alloc_size, offset_tmp] = match scratch.as_slice() {
+    let [len1, len2, total_len, off, val] = match scratch.as_slice() {
         [a, b, c, d, e] => [*a, *b, *c, *d, *e],
         _ => {
             return Err(CompileError::internal_compiler_error(
@@ -924,99 +934,110 @@ pub fn emit_string_concat(
 
     let mut instrs = vec![];
 
-    // Load lengths
+    // Read each operand's byte length from its header.
     instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        offset_tmp.into(),
-        0,
+        off.into(),
+        STRING_LENGTH_OFFSET as u64,
     )));
     instrs.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
         len1.into(),
         lhs_reg.into(),
-        offset_tmp.into(),
+        off.into(),
     )));
     instrs.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
         len2.into(),
         rhs_reg.into(),
-        offset_tmp.into(),
+        off.into(),
     )));
 
-    // total_len = len1 + len2
+    // total_len = len1 + len2; allocate header + content (reuse `val` for the alloc size).
     instrs.push(UnprocessedInstruction::AddU64((
         total_len.into(),
         len1.into(),
         len2.into(),
     )));
-
+    instrs.push(UnprocessedInstruction::MoveU64((val.into(), total_len.into())));
     instrs.push(UnprocessedInstruction::IncrementU64((
-        total_len.into(),
-        size_of::<u64>() as u64,
+        val.into(),
+        STRING_BYTES_OFFSET as u64,
     )));
-
-    instrs.push(UnprocessedInstruction::MoveU64((
-        alloc_size.into(),
-        total_len.into(),
-    )));
-
-    instrs.push(UnprocessedInstruction::IncrementU64((
-        alloc_size.into(),
-        size_of::<u64>() as u64,
-    )));
-
-    // Allocate target buffer
     instrs.push(UnprocessedInstruction::Allocate((
         target_reg.into(),
-        alloc_size.into(),
+        val.into(),
     )));
 
-    // Store length and capacity
+    // Header: reserved string descriptor id, then an initial reference count of 1.
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((
+        val.into(),
+        STRING_DESCRIPTOR_ID,
+    )));
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((
+        off.into(),
+        DESCRIPTOR_OFFSET as u64,
+    )));
+    instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+        target_reg.into(),
+        val.into(),
+        off.into(),
+    )));
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), 1)));
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((
+        off.into(),
+        REFCOUNT_OFFSET as u64,
+    )));
+    instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+        target_reg.into(),
+        val.into(),
+        off.into(),
+    )));
+
+    // Content length.
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((
+        off.into(),
+        STRING_LENGTH_OFFSET as u64,
+    )));
     instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
         target_reg.into(),
         total_len.into(),
-        offset_tmp.into(),
+        off.into(),
     )));
 
-    // reuse alloc_size, we have limited scratch
-    instrs.push(UnprocessedInstruction::MoveU64((
-        alloc_size.into(),
-        len1.into(),
-    )));
-    instrs.push(UnprocessedInstruction::IncrementU64((
-        alloc_size.into(),
-        size_of::<u64>() as u64,
+    // Copy lhs bytes into the content region (dest and source both start at STRING_BYTES_OFFSET).
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((
+        off.into(),
+        STRING_BYTES_OFFSET as u64,
     )));
     instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        offset_tmp.into(),
-        size_of::<u64>() as u64,
+        val.into(),
+        STRING_BYTES_OFFSET as u64,
     )));
-
-    // Copy lhs bytes to offset 16
     instrs.push(UnprocessedInstruction::Memcpy((
         target_reg.into(),
-        offset_tmp.into(),
+        off.into(),
         lhs_reg.into(),
-        offset_tmp.into(),
+        val.into(),
         len1.into(),
     )));
 
+    // Copy rhs bytes right after, at content offset STRING_BYTES_OFFSET + len1.
     instrs.push(UnprocessedInstruction::AddU64((
-        offset_tmp.into(),
-        offset_tmp.into(),
+        off.into(),
+        off.into(),
         len1.into(),
     )));
     instrs.push(UnprocessedInstruction::Memcpy((
         target_reg.into(),
-        alloc_size.into(),
+        off.into(),
         rhs_reg.into(),
-        offset_tmp.into(),
+        val.into(),
         len2.into(),
     )));
 
-    // Free
     reg_alloc.scratch_pool.give_back(len1);
     reg_alloc.scratch_pool.give_back(len2);
     reg_alloc.scratch_pool.give_back(total_len);
-    reg_alloc.scratch_pool.give_back(alloc_size);
-    reg_alloc.scratch_pool.give_back(offset_tmp);
+    reg_alloc.scratch_pool.give_back(off);
+    reg_alloc.scratch_pool.give_back(val);
 
     Ok(instrs)
 }
@@ -1174,9 +1195,43 @@ mod codegen_tests {
     }
 
     #[test]
+    fn struct_holds_and_prints_string_field() {
+        // A string lives behind the object header now, so it can be a struct field, retained on
+        // construction and read back through the same PrintStr path.
+        let (_, out) = run_src("type Box:\n    s: String\n\nlet b = Box(\"hi\")\nprint(b.s)\n");
+        assert_eq!(out, "hi\n");
+    }
+
+    #[test]
+    fn rc_frees_strings_in_loop() {
+        // Each iteration allocates a string and lets it drop at the loop body's scope end. Under
+        // RC the section is freed and reused, so the heap stays tiny rather than growing to 50.
+        let (vm, _) = run_src("let i = 0\nwhile i < 50:\n    let s = \"x\"\n    i = i + 1\n");
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected reuse, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn rc_recursively_frees_struct_string_field() {
+        // Each iteration builds a Box holding a string, then drops it. Recursive release must free
+        // the string field too, so the heap stays small instead of leaking 50 strings.
+        let (vm, _) = run_src(
+            "type Box:\n    s: String\n\nlet i = 0\nwhile i < 50:\n    let b = Box(\"hi\")\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 6,
+            "expected recursive free, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn prints_concatenated_string() {
-        // Literals and concatenation now share the [len][bytes] layout, so a concat result
-        // prints correctly through the same PrintStr path.
+        // Concatenation folds to a single constant string here, sharing the headered, reference
+        // counted layout with literals, so it prints correctly through the same PrintStr path.
         let (_, out) = run_src("let s = \"foo\" + \"bar\"\nprint(s)\n");
         assert_eq!(out, "foobar\n");
     }

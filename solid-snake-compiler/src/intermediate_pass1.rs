@@ -1282,7 +1282,9 @@ impl AnalysisContext {
                 ref_field_offsets: layout
                     .fields
                     .iter()
-                    .filter(|f| matches!(f.typ, IntermediateType::Custom { .. }))
+                    .filter(|f| {
+                        matches!(f.typ, IntermediateType::Custom { .. } | IntermediateType::String)
+                    })
                     .map(|f| f.offset as u32)
                     .collect(),
                 finalizer: None,
@@ -1653,89 +1655,78 @@ fn resolve_types(ctx: &mut AnalysisContext) {
     ctx.functions = typed_funcs;
 }
 
-fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIRInstruction> {
-    let mut live_vars = HashSet::new();
-    let mut result = Vec::with_capacity(typed_ir.len());
-
+/// Liveness for dead-code elimination: the set of variable ids read by a real instruction. A
+/// `Drop` is deliberately not treated as a use, so a value that nothing else reads stays dead even
+/// though it is dropped, and its definition and its drop are removed together. An assign only
+/// propagates liveness to its inputs when the assign itself survives, so a chain feeding only a
+/// dead temp dies as a unit (this matters once constant folding rewrites `t = a + b` into a single
+/// constant, leaving the operand temps with no readers).
+fn compute_live_set(typed_ir: &[TypedIRInstruction]) -> HashSet<usize> {
+    let mut live = HashSet::new();
     for instr in typed_ir.iter().rev() {
-        let keep = match &instr.kind {
+        match &instr.kind {
             TypedIRStmt::Assign { target, value } => {
-                let var_id = target.id();
-
-                if live_vars.contains(&var_id) || !target.is_temp() {
-                    // Mark inputs as live
-                    live_vars.extend(value.read_vars());
-                    true
-                } else {
-                    // Temp was never used
-                    false
+                if !target.is_temp() || live.contains(&target.id()) {
+                    live.extend(value.read_vars());
                 }
             }
-            TypedIRStmt::JumpIf {
-                condition: target, ..
+            TypedIRStmt::JumpIf { condition, .. } | TypedIRStmt::JumpIfNot { condition, .. } => {
+                live.insert(condition.id());
             }
-            | TypedIRStmt::JumpIfNot {
-                condition: target, ..
-            } => {
-                live_vars.insert(target.id());
-                true
-            }
-            TypedIRStmt::Drop { target } => {
-                // A reference-typed drop lowers to a DecRef, an observable effect that must run,
-                // so keep it even for an otherwise-dead temp. Only a dead scalar temp's drop is
-                // safe to elide.
-                let is_reference = matches!(target.typ(), ProcessedType::Custom { .. });
-                if target.is_temp() && !live_vars.contains(&target.id()) && !is_reference {
-                    false
-                } else {
-                    true
-                }
-            }
+            TypedIRStmt::Drop { .. } => {}
             TypedIRStmt::Call { args, dest, .. } => {
                 for arg in args {
-                    live_vars.insert(arg.id());
+                    live.insert(arg.id());
                 }
-                live_vars.insert(dest.id()); // assume return is used
-                true
+                live.insert(dest.id()); // assume the return is used
             }
             TypedIRStmt::CallBuiltin { args, .. } => {
-                // A builtin is an observable effect (for example printing), always kept.
                 for arg in args {
-                    live_vars.insert(arg.id());
+                    live.insert(arg.id());
                 }
-                true
             }
-            // Struct and field operations touch the heap, so keep them and mark their inputs live.
             TypedIRStmt::StructNew { dest, args, .. } => {
-                live_vars.insert(dest.id());
+                live.insert(dest.id());
                 for arg in args {
-                    live_vars.insert(arg.id());
+                    live.insert(arg.id());
                 }
-                true
             }
             TypedIRStmt::FieldGet { dest, base, .. } => {
-                live_vars.insert(dest.id());
-                live_vars.insert(base.id());
-                true
+                live.insert(dest.id());
+                live.insert(base.id());
             }
             TypedIRStmt::FieldSet { base, value, .. } => {
-                live_vars.insert(base.id());
-                live_vars.insert(value.id());
-                true
+                live.insert(base.id());
+                live.insert(value.id());
             }
             TypedIRStmt::Return { value: Some(var) } => {
-                live_vars.insert(var.id());
-                true
+                live.insert(var.id());
             }
-            _ => true, // Jump, Label, Return(None), etc.
-        };
+            _ => {}
+        }
+    }
+    live
+}
 
+fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIRInstruction> {
+    // Liveness is computed up front so a drop's fate mirrors its definition's: a dead temp's assign
+    // and its drop are both removed. Deciding the drop during the same reverse walk that computes
+    // liveness cannot work, because a temp's later real uses are seen only after its drop, which
+    // would keep the drop (a DecRef) of a value whose allocation was elided.
+    let live = compute_live_set(typed_ir);
+
+    let mut result = Vec::with_capacity(typed_ir.len());
+    for instr in typed_ir {
+        let keep = match &instr.kind {
+            TypedIRStmt::Assign { target, .. } | TypedIRStmt::Drop { target } => {
+                !target.is_temp() || live.contains(&target.id())
+            }
+            _ => true,
+        };
         if keep {
             result.push(instr.clone());
         }
     }
-
-    result.reverse(); // We built it backwards
     result
 }
 

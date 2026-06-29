@@ -16,25 +16,17 @@ or remove sections as they stop being true.
 The language now runs real programs (see `examples/`): variables and reassignment, Int/Float/Bool
 arithmetic and unary `-`/`not`, comparisons, `if`/`elif`/`else`, `while`, functions with recursion,
 nominal structs (construction, nested field read and assign), variadic `print` (Int/Float/Bool/
-String), and reference counting for structs (construction, recursive free, field- and variable-
-overwrite release). Detailed milestone sections are below.
+String), and reference counting for structs and strings (construction, recursive free, field- and
+variable-overwrite release). Detailed milestone sections are below.
 
 Open work, in priority order:
 
-1. Strings under RC (the last leaky type, arrays do not exist yet). De-risked and planned in
-   `solid-snake-vm/plans/memory/DESCRIPTOR_TABLE.md`: give strings the `[descriptor][refcount]
-   [len][bytes]` header, change `StoreConstantArray` (write) and `PrintStr` (read len@16,
-   bytes@24), add a sentinel string descriptor id, and add `ProcessedType::String` to the three
-   `is_rc` checks (codegen retain/release, DCE drop retention, `descriptors()` ref-field filter).
-   `emit_string_concat` is dead (literal concat folds, runtime concat is unreachable), so it does
-   not gate this. Test targets that work today: a `String` field in a struct, and a string in a
-   loop. NOTE the string type keyword is `String`, not `Str`.
-2. `read_int()` / `read_line()` builtins (user-requested): a non-foldable input source so runtime
+1. `read_int()` / `read_line()` builtins (user-requested): a non-foldable input source so runtime
    paths (the folder hides them) can be tested. Mirrors `OutputSink` with an input source on the
    executor (stdin for CLI, preset buffer for tests, host hook for wasm), a read opcode, and the
    value-returning builtin form (a `CallBuiltin` with a dest, new vs print's effect-only form).
    See `solid-snake-compiler/plans/BUILTINS.md`.
-3. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
+2. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
    `protocol`, methods in the type body with explicit `self`, `extend` blocks for retroactive
    conformance (ownership-gated), `Delete`/`delete` finalizer wired to `descriptor.finalizer`,
    then generics (uniform representation), then dynamic dispatch.
@@ -186,14 +178,15 @@ in LOWERING.md. An ad-hoc version in the current mega-pass risks double-free and
 The leak is niche (a function with reference locals and an early return; scalar early returns like
 fib's do not leak).
 
-Strings under RC (the remaining leaky type; arrays do not exist yet) have a concrete plan in
-`plans/memory/DESCRIPTOR_TABLE.md`. Because strings have no reference fields, the simple inline
-header form works: `[descriptor][refcount][byte length][bytes]`, with no buffer indirection. The
-work is staged as (1) move the layout in `StoreConstantArray`, `PrintStr`, and
-`emit_string_concat`, then (2) include `String` in the three `is_rc` checks. Not started: it is a
-cross-cutting heap-layout change, and `emit_string_concat`'s current length convention (it adds
-eight to the stored length and over-allocates, yet concatenation prints correctly) must be
-understood before changing the layout, so it deserves a focused pass rather than a rushed one.
+Strings under RC are done (`plans/memory/DESCRIPTOR_TABLE.md`). Strings now carry the object header
+`[descriptor][refcount][byte length][bytes]` (length at 16, bytes at 24), created with refcount 1 by
+`StoreConstantArray` and read by `PrintStr`; `emit_string_concat` allocates the same headered layout
+(unreachable for now since constant concat folds, correct once non-constant strings exist).
+`String` joined the `is_rc` set, so strings are retained, released, and freed, and a struct releases
+its string fields recursively. The work surfaced a DCE bug (a dead reference temp's `Drop` was kept
+while its assign was elided, giving a `DecRef` on an uninitialized register once strings were
+reference counted); DCE now computes liveness up front so a drop and its definition share a fate.
+Arrays remain the only leaky type, and they do not exist yet.
 
 Escape-analysis elision (drop instead of RC for non-escaping single-owner objects) is the planned
 optimization on top of all this.

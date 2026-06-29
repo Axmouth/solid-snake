@@ -117,7 +117,7 @@ fn print_byte(
 
 crate::define_instruction!(
     PrintStr,
-    "Prints a string value held in a register as a heap section index. The section is laid out as [byte length u64][bytes], so the byte length is read at offset 0 and the bytes at offset 8.",
+    "Prints a string value held in a register as a heap section index. The section carries the shared object header followed by the content ([descriptor id u64][refcount u64][byte length u64][bytes]), so the byte length is read at offset 16 and the bytes at offset 24.",
     [(source: RegisterType, "Register holding the string's heap section index")],
     [SideEffects],
     print_str
@@ -127,14 +127,22 @@ fn print_str(
     executor: &mut VmInterpretedExecutor,
     args: PrintStrArgs,
 ) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+    };
+
     let (source,) = args;
     let section_id = executor.registers().raw[usize::from(source)] as usize;
 
     let text = {
         let section = executor.heap().section(section_id)?;
-        let len_bytes = section.bytes_n_with_offset(size_of::<u64>(), 0)?;
-        let len = u64::from_be_bytes(len_bytes.try_into().unwrap()) as usize;
-        let bytes = section.bytes_n_with_offset(len, size_of::<u64>())?;
+        let len_bytes = section.bytes_n_with_offset(size_of::<u64>(), STRING_LENGTH_OFFSET)?;
+        let len = u64::from_be_bytes(
+            len_bytes
+                .try_into()
+                .map_err(|_| VmExecutionError::NullPointerException)?,
+        ) as usize;
+        let bytes = section.bytes_n_with_offset(len, STRING_BYTES_OFFSET)?;
         String::from_utf8_lossy(bytes).into_owned()
     };
 

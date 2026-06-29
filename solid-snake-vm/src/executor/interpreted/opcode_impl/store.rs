@@ -123,10 +123,10 @@ impl_store_from_imm_with_offset!(StoreFromImmediateWithOffsetF64, f64);
 
 define_instruction!(
     StoreConstantArray,
-    "Copies a constant array (identified by `const_id`) into a newly allocated heap section, storing the section index in `reg_ptr`.",
+    "Copies a constant string (identified by `const_id`) into a newly allocated, reference-counted heap section, storing the section index in `reg_ptr`. The section carries the shared object header followed by the content: [descriptor id u64][refcount u64][byte length u64][bytes], so it is managed by IncRef/DecRef like any other heap object. The refcount starts at 1.",
     [
         (reg_ptr: PtrRegisterType, "Register to store the resulting section index"),
-        (const_id: u64, "Identifier of the constant array to store")
+        (const_id: u64, "Identifier of the constant string to store")
     ],
     [Memory, Allocation],
     store_constant_array_handler
@@ -137,6 +137,11 @@ fn store_constant_array_handler(
     executor: &mut VmInterpretedExecutor,
     args: StoreConstantArrayArgs,
 ) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
+        STRING_LENGTH_OFFSET,
+    };
+
     let (reg_ptr, const_id) = args;
 
     let constant_bytes = executor
@@ -144,7 +149,7 @@ fn store_constant_array_handler(
         .ok_or(VmExecutionError::NullPointerException)?
         .to_vec();
     let constant_bytes_len = constant_bytes.len();
-    let alloc_size: usize = size_of::<u64>() + constant_bytes.len();
+    let alloc_size: usize = STRING_BYTES_OFFSET + constant_bytes.len();
     let section_idx = executor.heap_mut().alloc(alloc_size)?;
 
     debug!(
@@ -152,13 +157,22 @@ fn store_constant_array_handler(
     );
 
     let section = executor.heap_mut().section_mut(section_idx)?;
-    let target = section.bytes_n_mut(size_of::<u64>())?;
 
-    target.copy_from_slice(&constant_bytes_len.to_be_bytes());
+    // Object header: reserved string descriptor id, then an initial reference count of 1.
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), DESCRIPTOR_OFFSET)?
+        .copy_from_slice(&STRING_DESCRIPTOR_ID.to_be_bytes());
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), REFCOUNT_OFFSET)?
+        .copy_from_slice(&1u64.to_be_bytes());
 
-    let target = section.bytes_n_with_offset_mut(constant_bytes.len(), size_of::<u64>())?;
-
-    target.copy_from_slice(&constant_bytes);
+    // Content: byte length, then the bytes.
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), STRING_LENGTH_OFFSET)?
+        .copy_from_slice(&(constant_bytes_len as u64).to_be_bytes());
+    section
+        .bytes_n_with_offset_mut(constant_bytes.len(), STRING_BYTES_OFFSET)?
+        .copy_from_slice(&constant_bytes);
 
     executor
         .registers_mut()

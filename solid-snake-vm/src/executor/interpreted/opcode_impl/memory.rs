@@ -33,6 +33,16 @@ define_instruction!(
 pub const DESCRIPTOR_OFFSET: usize = 0;
 pub const REFCOUNT_OFFSET: usize = 8;
 
+/// Reserved descriptor id stamped into the header of every string. Strings carry no reference
+/// fields, so it is never registered in the descriptor table: `release_cascade` looks it up, finds
+/// nothing, and frees the section with no children to release. Using a value structs can never
+/// reach (descriptor ids are dense from zero) keeps it from colliding with a real type.
+pub const STRING_DESCRIPTOR_ID: u64 = u64::MAX;
+
+/// String content layout, following the shared object header: byte length, then the bytes.
+pub const STRING_LENGTH_OFFSET: usize = 16;
+pub const STRING_BYTES_OFFSET: usize = 24;
+
 /// Read a u64 from a heap section at a byte offset.
 fn read_u64_at(
     executor: &VmInterpretedExecutor,

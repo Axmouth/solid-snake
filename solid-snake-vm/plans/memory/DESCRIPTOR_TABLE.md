@@ -116,45 +116,47 @@ The current header has descriptor id and refcount but no flags word. A tracing o
 cycle collector will want mark or color bits. Add a flags slot to the header when that lands. It
 does not block the RC use of the descriptor table.
 
-## Strings under RC: concrete plan
+## Strings under RC (implemented)
 
-Arrays do not exist in the language yet, so the remaining leaky type is the string. Strings have
+Arrays do not exist in the language yet, so the remaining leaky type was the string. Strings have
 no reference fields, so they do not need the indirect `{len, cap, buffer}` form for RC: the simpler
 inline header works, because recursive release has nothing to recurse and freeing does not need the
-descriptor size. Give a string the standard object header followed by its content:
+descriptor size. A string now carries the standard object header followed by its content:
 
 ```text
 [descriptor id: u64][refcount: u64][byte length: u64][bytes]
 ```
 
-with the refcount at the shared `REFCOUNT_OFFSET` (8), the length at 16, and bytes at 24. The
-descriptor id is a reserved sentinel for strings (an id with no registered descriptor works,
-because release falls back to no reference fields and just frees, but a registered empty-ref
-descriptor is cleaner).
+with the refcount at the shared `REFCOUNT_OFFSET` (8), the length at `STRING_LENGTH_OFFSET` (16),
+and bytes at `STRING_BYTES_OFFSET` (24). The descriptor id is a reserved sentinel,
+`STRING_DESCRIPTOR_ID` (`u64::MAX`), deliberately left out of the descriptor table: release looks
+it up, finds nothing, and frees the section with no children, which is exactly right for a type
+with no reference fields. The constant lives in the VM's `memory` opcode module and is the single
+source of truth, shared by the compiler.
 
-Live paths are smaller than expected. Literal concatenation is constant-folded at compile time
-(even through variable const-propagation), so it becomes a single `StoreConstantArray`, and genuine
-runtime concatenation is currently unreachable. So `emit_string_concat` is dead on every reachable
-path and is not a rewrite risk. The only live string paths are `StoreConstantArray` (creation) and
-`PrintStr` (reading).
+What was changed:
 
-Changes:
+1. Layout. `StoreConstantArray` (string creation) writes the headered layout with refcount 1, and
+   `PrintStr` reads length at 16 and bytes at 24. `emit_string_concat` was rewritten to allocate
+   the same reference-counted headered layout. Concatenation of constants folds to a single
+   `StoreConstantArray`, so `emit_string_concat` is unreachable until non-constant strings exist
+   (string parameters or input), but it is now correct for that day.
+2. RC activation. `ProcessedType::String` joins the `is_rc` set (codegen retain and release, and
+   the descriptor ref-field filter, via `IntermediateType::String`), so strings are retained,
+   released, and freed, and a struct holding a string releases it recursively.
 
-1. Layout move: `StoreConstantArray` writes the headered layout, `PrintStr` reads length at 16 and
-   bytes at 24. Strings get the sentinel descriptor id. `emit_string_concat` is dead, so update it
-   for consistency or leave it with a note until runtime concatenation is enabled.
-2. RC activation: include `ProcessedType::String` in the three `is_rc` checks (codegen retain and
-   release, DCE drop retention, descriptor ref-field filter), so strings are retained, released,
-   and freed, and a struct holding a string releases it recursively.
+Surfaced by the work: dead-code elimination kept a reference temp's `Drop` (a `DecRef`) even when
+its defining assign was dead, which was harmless when string drops emitted nothing but became a
+`DecRef` on an uninitialized register once strings were reference counted (constant folding leaves
+the operand temps of a folded concat with no readers). DCE now computes liveness up front and ties
+a drop's fate to its definition's, so a dead temp's assign and drop are removed together.
 
-Test targets, both working today: a string field in a struct (`type Box: s: String`,
-`print(b.s)` prints its value), for recursive free, and a string created in a loop, for the leak
-being closed.
+Covered by tests: a string field in a struct (`type Box: s: String`, `print(b.s)`), recursive free
+of a struct's string field in a loop, and a string created in a loop (the leak being closed).
 
 Note: the string type keyword is `String` (not `Str`, which parses as an unknown nominal type).
 Broader string support beyond literals, variables, fields, and printing (runtime concatenation,
-string parameters) has separate gaps to close, but they do not block bringing the working string
-paths under RC.
+string parameters) has separate gaps to close.
 
 ## First slice
 
@@ -165,4 +167,5 @@ paths under RC.
 3. `DecRef`-to-zero does worklist-based recursive release using `ref_field_offsets`.
 4. Test a struct holding a struct: freeing the outer releases the inner (heap returns to baseline).
 
-Strings, arrays, `NewObject`, finalizers, and the cycle collector follow.
+Steps 1 through 4 and strings under RC are done. Arrays, `NewObject`, finalizers, and the cycle
+collector follow.

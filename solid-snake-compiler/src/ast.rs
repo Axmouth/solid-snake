@@ -411,7 +411,6 @@ impl ExprKind {
     pub fn normalized(&self) -> Self {
         match self {
             ExprKind::BinaryOp { left, op, right } => {
-                dbg!(op);
                 // First normalize children
                 let mut left = left.normalized();
                 let mut right = right.normalized();

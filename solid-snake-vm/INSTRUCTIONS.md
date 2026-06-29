@@ -5545,7 +5545,7 @@ Prints a boolean register value as 'true' or 'false', with no trailing newline.
 
 ## PrintStr
 
-Prints a string value held in a register as a heap section index. The section is laid out as [byte length u64][bytes], so the byte length is read at offset 0 and the bytes at offset 8.
+Prints a string value held in a register as a heap section index. The section carries the shared object header followed by the content ([descriptor id u64][refcount u64][byte length u64][bytes]), so the byte length is read at offset 16 and the bytes at offset 24.
 
 **Opcode**: `0x03ED`
 
@@ -5563,7 +5563,7 @@ Prints a string value held in a register as a heap section index. The section is
 
 ## StoreConstantArray
 
-Copies a constant array (identified by `const_id`) into a newly allocated heap section, storing the section index in `reg_ptr`.
+Copies a constant string (identified by `const_id`) into a newly allocated, reference-counted heap section, storing the section index in `reg_ptr`. The section carries the shared object header followed by the content: [descriptor id u64][refcount u64][byte length u64][bytes], so it is managed by IncRef/DecRef like any other heap object. The refcount starts at 1.
 
 **Opcode**: `0x0406`
 
@@ -5574,7 +5574,7 @@ Copies a constant array (identified by `const_id`) into a newly allocated heap s
 ### Arguments
 
 - **reg_ptr**: Register to store the resulting section index (Type: `PtrRegister`, Bytes: `1`)
-- **const_id**: Identifier of the constant array to store (Type: `U64`, Bytes: `8`)
+- **const_id**: Identifier of the constant string to store (Type: `U64`, Bytes: `8`)
 
 ### Tags
 

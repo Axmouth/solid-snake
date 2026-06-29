@@ -43,6 +43,32 @@ pub const STRING_DESCRIPTOR_ID: u64 = u64::MAX;
 pub const STRING_LENGTH_OFFSET: usize = 16;
 pub const STRING_BYTES_OFFSET: usize = 24;
 
+/// Allocate a reference-counted string section holding `bytes`, with the shared object header
+/// (`[descriptor id][refcount][byte length][bytes]`) and a refcount of 1. Returns the section index.
+/// Shared by string-literal materialization (`StoreConstantArray`) and the read builtins.
+pub fn alloc_rc_string(
+    executor: &mut VmInterpretedExecutor,
+    bytes: &[u8],
+) -> Result<usize, VmExecutionError> {
+    let section_idx = executor.heap_mut().alloc(STRING_BYTES_OFFSET + bytes.len())?;
+    let section = executor.heap_mut().section_mut(section_idx)?;
+
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), DESCRIPTOR_OFFSET)?
+        .copy_from_slice(&STRING_DESCRIPTOR_ID.to_be_bytes());
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), REFCOUNT_OFFSET)?
+        .copy_from_slice(&1u64.to_be_bytes());
+    section
+        .bytes_n_with_offset_mut(size_of::<u64>(), STRING_LENGTH_OFFSET)?
+        .copy_from_slice(&(bytes.len() as u64).to_be_bytes());
+    section
+        .bytes_n_with_offset_mut(bytes.len(), STRING_BYTES_OFFSET)?
+        .copy_from_slice(bytes);
+
+    Ok(section_idx)
+}
+
 /// Read a u64 from a heap section at a byte offset.
 fn read_u64_at(
     executor: &VmInterpretedExecutor,

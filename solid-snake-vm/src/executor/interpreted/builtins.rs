@@ -21,6 +21,8 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::WriteBool) => builtin_write_bool(executor),
         Some(BuiltinFn::WriteStr) => builtin_write_str(executor),
         Some(BuiltinFn::WriteByte) => builtin_write_byte(executor),
+        Some(BuiltinFn::ReadLine) => builtin_read_line(executor),
+        Some(BuiltinFn::ReadInt) => builtin_read_int(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -102,6 +104,29 @@ fn builtin_write_byte(executor: &mut VmInterpretedExecutor) -> Result<(), VmExec
     Ok(())
 }
 
+/// `read_line`: read one line of input and return its reference-counted string section in R0. End of
+/// input returns an empty string.
+fn builtin_read_line(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+
+    let line = executor.read_input_line().unwrap_or_default();
+    let section = alloc_rc_string(executor, &line)?;
+    executor.registers_mut().raw[0] = section as u64;
+    Ok(())
+}
+
+/// `read_int`: read one line, parse it as a signed integer, and return it in R0. A blank line, end of
+/// input, or unparseable text yields 0. Parsing here is a documented native intermediate.
+fn builtin_read_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let value = executor
+        .read_input_line()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    executor.registers_mut().raw[0] = value as u64;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +154,41 @@ mod tests {
         dispatch_builtin(&mut vm, BuiltinFn::Write as u64).unwrap();
 
         assert_eq!(vm.take_output(), b"hi");
+    }
+
+    #[test]
+    fn read_int_builtin_parses_a_line_from_the_buffer() {
+        use crate::executor::interpreted::implimentation::InputSource;
+        let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_input(InputSource::Buffer {
+            data: b"42\n7\n".to_vec(),
+            pos: 0,
+        });
+
+        dispatch_builtin(&mut vm, BuiltinFn::ReadInt as u64).unwrap();
+        assert_eq!(vm.registers().raw[0] as i64, 42);
+        dispatch_builtin(&mut vm, BuiltinFn::ReadInt as u64).unwrap();
+        assert_eq!(vm.registers().raw[0] as i64, 7);
+        // End of input yields 0.
+        dispatch_builtin(&mut vm, BuiltinFn::ReadInt as u64).unwrap();
+        assert_eq!(vm.registers().raw[0] as i64, 0);
+    }
+
+    #[test]
+    fn read_line_builtin_returns_an_rc_string_that_writes_back() {
+        use crate::executor::interpreted::implimentation::{InputSource, OutputSink};
+        let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_input(InputSource::Buffer {
+            data: b"hello\n".to_vec(),
+            pos: 0,
+        });
+        vm.set_output(OutputSink::Buffer(Vec::new()));
+
+        // read_line returns the string section in R0; feeding it to write_str echoes it.
+        dispatch_builtin(&mut vm, BuiltinFn::ReadLine as u64).unwrap();
+        vm.registers_mut().raw[1] = vm.registers().raw[0];
+        dispatch_builtin(&mut vm, BuiltinFn::WriteStr as u64).unwrap();
+        assert_eq!(vm.take_output(), b"hello");
     }
 
     #[test]

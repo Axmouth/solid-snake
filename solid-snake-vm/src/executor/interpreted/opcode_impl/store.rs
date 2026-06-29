@@ -137,10 +137,7 @@ fn store_constant_array_handler(
     executor: &mut VmInterpretedExecutor,
     args: StoreConstantArrayArgs,
 ) -> Result<(), VmExecutionError> {
-    use crate::executor::interpreted::opcode_impl::memory::{
-        DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
-        STRING_LENGTH_OFFSET,
-    };
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
 
     let (reg_ptr, const_id) = args;
 
@@ -148,31 +145,12 @@ fn store_constant_array_handler(
         .get_constant(const_id as usize)
         .ok_or(VmExecutionError::NullPointerException)?
         .to_vec();
-    let constant_bytes_len = constant_bytes.len();
-    let alloc_size: usize = STRING_BYTES_OFFSET + constant_bytes.len();
-    let section_idx = executor.heap_mut().alloc(alloc_size)?;
+    let section_idx = alloc_rc_string(executor, &constant_bytes)?;
 
     debug!(
-        "StoreConstantArray: Store Constant {const_id} to R{reg_ptr} ({section_idx}), of size {constant_bytes_len} bytes, section index {section_idx}"
+        "StoreConstantArray: Store Constant {const_id} to R{reg_ptr} ({section_idx}), of size {} bytes, section index {section_idx}",
+        constant_bytes.len()
     );
-
-    let section = executor.heap_mut().section_mut(section_idx)?;
-
-    // Object header: reserved string descriptor id, then an initial reference count of 1.
-    section
-        .bytes_n_with_offset_mut(size_of::<u64>(), DESCRIPTOR_OFFSET)?
-        .copy_from_slice(&STRING_DESCRIPTOR_ID.to_be_bytes());
-    section
-        .bytes_n_with_offset_mut(size_of::<u64>(), REFCOUNT_OFFSET)?
-        .copy_from_slice(&1u64.to_be_bytes());
-
-    // Content: byte length, then the bytes.
-    section
-        .bytes_n_with_offset_mut(size_of::<u64>(), STRING_LENGTH_OFFSET)?
-        .copy_from_slice(&(constant_bytes_len as u64).to_be_bytes());
-    section
-        .bytes_n_with_offset_mut(constant_bytes.len(), STRING_BYTES_OFFSET)?
-        .copy_from_slice(&constant_bytes);
 
     executor
         .registers_mut()

@@ -51,6 +51,13 @@ pub enum BuiltinFn {
     WriteStr = 4,
     /// Write the single byte in R1 (used for separators and newlines).
     WriteByte = 5,
+    /// Read one line of input and return its reference-counted string section index in R0. At end
+    /// of input the result is an empty string.
+    ReadLine = 6,
+    /// Read one line of input, parse it as a signed integer, and return it in R0. A blank line, end
+    /// of input, or unparseable text yields 0. Parsing in native code is a documented intermediate,
+    /// to become a language std function over `ReadLine` once the language can express it.
+    ReadInt = 7,
 }
 
 impl BuiltinFn {

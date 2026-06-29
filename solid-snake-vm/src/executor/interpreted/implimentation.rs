@@ -372,6 +372,77 @@ impl OutputSink {
     }
 }
 
+/// Where program input comes from, the mirror of OutputSink. Keeping the source injectable lets the
+/// CLI read real stdin, tests feed a canned buffer deterministically, and the WASM host supply input
+/// synchronously through a callback. The read builtins sit behind this.
+pub enum InputSource {
+    Stdin,
+    Buffer { data: Vec<u8>, pos: usize },
+    Forward(Box<dyn FnMut() -> Option<Vec<u8>>>),
+    Empty,
+}
+
+impl std::fmt::Debug for InputSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InputSource::Stdin => write!(f, "InputSource::Stdin"),
+            InputSource::Buffer { data, pos } => {
+                write!(f, "InputSource::Buffer({} bytes, pos {pos})", data.len())
+            }
+            InputSource::Forward(_) => write!(f, "InputSource::Forward(..)"),
+            InputSource::Empty => write!(f, "InputSource::Empty"),
+        }
+    }
+}
+
+impl InputSource {
+    /// Read the next line, the bytes up to and excluding the next newline, advancing past it. A
+    /// trailing carriage return is stripped too. None means end of input with no bytes left.
+    pub fn read_line(&mut self) -> Option<Vec<u8>> {
+        match self {
+            InputSource::Stdin => {
+                use std::io::BufRead;
+                let mut line = String::new();
+                match std::io::stdin().lock().read_line(&mut line) {
+                    Ok(0) | Err(_) => None,
+                    Ok(_) => {
+                        if line.ends_with('\n') {
+                            line.pop();
+                            if line.ends_with('\r') {
+                                line.pop();
+                            }
+                        }
+                        Some(line.into_bytes())
+                    }
+                }
+            }
+            InputSource::Buffer { data, pos } => {
+                if *pos >= data.len() {
+                    return None;
+                }
+                let start = *pos;
+                match data[start..].iter().position(|&b| b == b'\n') {
+                    Some(rel) => {
+                        let nl = start + rel;
+                        *pos = nl + 1;
+                        let mut line = &data[start..nl];
+                        if line.ends_with(b"\r") {
+                            line = &line[..line.len() - 1];
+                        }
+                        Some(line.to_vec())
+                    }
+                    None => {
+                        *pos = data.len();
+                        Some(data[start..].to_vec())
+                    }
+                }
+            }
+            InputSource::Forward(f) => f(),
+            InputSource::Empty => None,
+        }
+    }
+}
+
 pub struct VmInterpretedExecutor {
     pub frame_stack: Vec<CallFrame>,
     pub stack_top: usize,
@@ -388,6 +459,7 @@ pub struct VmInterpretedExecutor {
     function_entries: Vec<usize>,
     descriptors: Vec<Descriptor>,
     output: OutputSink,
+    input: InputSource,
 }
 
 impl VmInterpretedExecutor {
@@ -406,6 +478,7 @@ impl VmInterpretedExecutor {
             function_entries: Vec::new(),
             descriptors: Vec::new(),
             output: OutputSink::Stdout,
+            input: InputSource::Empty,
         }
     }
 
@@ -422,6 +495,16 @@ impl VmInterpretedExecutor {
     /// Choose where program output goes. Defaults to stdout.
     pub fn set_output(&mut self, output: OutputSink) {
         self.output = output;
+    }
+
+    /// Choose where program input comes from. Defaults to empty (immediate end of input).
+    pub fn set_input(&mut self, input: InputSource) {
+        self.input = input;
+    }
+
+    /// Read the next line of input through the configured source. Used by the read builtins.
+    pub fn read_input_line(&mut self) -> Option<Vec<u8>> {
+        self.input.read_line()
     }
 
     /// Take any buffered output, leaving an empty buffer. Returns empty for non-`Buffer` sinks.

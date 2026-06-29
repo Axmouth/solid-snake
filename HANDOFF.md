@@ -100,9 +100,24 @@ Deep recursion still works (tested depth 2000), and VM tests got ~6x faster as a
 The deeper part of F4 (variable-width frames sized by nlocals instead of fixed 128x2 registers)
 is still open if frame memory ever matters more.
 
-Possible follow-ups: stream output to the page via `OutputSink::Forward` (instead of the single
-returned string) for incremental display; unify string char-length vs byte-length semantics;
-real REPL state persistence. See `plans/NATIVE_BACKEND.md` for the native backend seam.
+Streaming + robustness (`e8f956f`): the page now runs the wasm in a Web Worker. Output streams
+live via `runner::run_streaming` -> `OutputSink::Forward` -> a JS callback (`run(src, on_output)`
+in the wasm crate, using js-sys). The main thread stays responsive, a Stop button terminates and
+respawns the worker (for the exponential hang at high `fib` n), and a VM trap is caught and the
+worker replaced. Compile/runtime errors render in a distinct color.
+
+Codegen fix (`c8c501e`): the spill-table allocation is skipped when a frame cannot spill
+(`var_count <= usable registers`). Previously every call allocated a spill table that was never
+freed, so deep recursion (e.g. high `fib`) leaked heap until wasm memory ran out and trapped.
+
+Convention (also in agent memory): no `unwrap`/`expect`/`panic` in non-test code, because a
+panic traps and poisons the wasm instance. The run path (`runner`, `solid-snake-wasm`, the CLI
+VM run) was cleaned up; pre-existing unwraps remain in `bytecode_gen` register allocation and VM
+opcode handlers, to clean up opportunistically.
+
+Possible follow-ups: duplicate diagnostics (an undefined-variable error is reported twice, a
+pre-existing analysis quirk); unify string char-length vs byte-length semantics; real REPL state
+persistence; the deeper unwrap cleanup. See `plans/NATIVE_BACKEND.md` for the native seam.
 
 ## What is done in this work stream
 

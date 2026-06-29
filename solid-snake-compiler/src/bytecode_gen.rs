@@ -8,7 +8,9 @@ use paste::paste;
 
 use crate::ast::{BinaryOp, IntermediateType, ProcessedType};
 use crate::error_reporting::CompileError;
-use crate::intermediate_pass1::{TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction};
+use crate::intermediate_pass1::{
+    Builtin, TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction,
+};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -534,6 +536,23 @@ fn lower_body(
                 instructions.extend_from_slice(&instrs);
                 instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
             }
+            TypedIRStmt::CallBuiltin { builtin, args } => match builtin {
+                Builtin::Print => {
+                    let arg = &args[0];
+                    let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    match arg.typ() {
+                        ProcessedType::Int => {
+                            instructions.push(UnprocessedInstruction::PrintI64((reg.into(),)));
+                        }
+                        other => {
+                            return Err(CompileError::internal_compiler_error(format!(
+                                "print of {other:?} is not supported yet"
+                            )));
+                        }
+                    }
+                }
+            },
             TypedIRStmt::Return { value } => {
                 if let Some(var) = value {
                     let (reg, instrs) = get_var_register(var.id(), reg_alloc)?;

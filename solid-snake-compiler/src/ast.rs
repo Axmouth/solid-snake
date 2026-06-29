@@ -468,6 +468,8 @@ pub enum ASTNode {
     VarDecl(VarName, Option<Expr>),
     // TODO named
     Assignment(VarName, Expr), // assignment = name = expr (we keep expr simple for now)
+    // An expression evaluated for its effect, such as a call: `print(x)`.
+    ExprStmt(Expr),
     IfStmt {
         if_block: IfGroup,
         elif_blocks: Vec<IfGroup>,
@@ -518,6 +520,7 @@ impl ASTNode {
             ASTNode::Assignment(name, expr) => {
                         format!("{}{} = {}", indentation, name.name, expr.pretty())
                     }
+            ASTNode::ExprStmt(expr) => format!("{}{}", indentation, expr.pretty()),
             ASTNode::IfStmt {
                         if_block,
                         elif_blocks,

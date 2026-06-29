@@ -1,4 +1,4 @@
-use crate::ast::{ASTNode, ASTNodeContainer, Expr, IfGroup, Param, Span, VarName};
+use crate::ast::{ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, Param, Span, VarName};
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
 use crate::parser::expression::parse_expr;
@@ -39,7 +39,7 @@ fn parse_statement(
                 Ok(None)
             }
             Token::Let => parse_var_decl(stream, ctx).map(Some),
-            Token::Identifier(_) => parse_assignment(stream, ctx).map(Some),
+            Token::Identifier(_) => parse_expr_or_assignment(stream, ctx).map(Some),
             Token::If => parse_if_stmt(stream, ctx).map(Some),
             Token::While => parse_while_stmt(stream, ctx).map(Some),
             Token::Break => {
@@ -117,26 +117,43 @@ fn parse_var_decl(
     })
 }
 
+/// Parse a statement that begins with an expression: either an assignment `lhs = rhs` or a
+/// bare expression evaluated for effect, such as a call `print(x)`.
 #[inline(always)]
-fn parse_assignment(
+fn parse_expr_or_assignment(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
 ) -> ParseResult<ASTNodeContainer> {
     let id = ctx.next_id();
-    let (name, name_span) = expect_identifier(stream, "variable name")?;
-
-    stream.expect(&Token::Assign)?;
     let expr = parse_expr(stream, ctx)?;
 
-    let span = Span {
-        start: name_span.start,
-        end: expr.span.end,
-        line: name_span.line,
-        column: name_span.column,
-    };
+    if consume_if(stream, &Token::Assign).is_some() {
+        let target = match &expr.kind {
+            ExprKind::Variable(name) => name.clone(),
+            _ => {
+                return Err(ParseError::new(
+                    expr.span,
+                    "the left side of '=' must be a variable",
+                ));
+            }
+        };
+        let value = parse_expr(stream, ctx)?;
+        let span = Span {
+            start: expr.span.start,
+            end: value.span.end,
+            line: expr.span.line,
+            column: expr.span.column,
+        };
+        return Ok(ASTNodeContainer {
+            node: ASTNode::Assignment(target, value),
+            span,
+            statement_id: id,
+        });
+    }
 
+    let span = expr.span;
     Ok(ASTNodeContainer {
-        node: ASTNode::Assignment(VarName::new(name, name_span), expr),
+        node: ASTNode::ExprStmt(expr),
         span,
         statement_id: id,
     })

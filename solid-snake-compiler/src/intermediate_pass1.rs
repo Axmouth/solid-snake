@@ -150,6 +150,35 @@ impl IrInstruction<IntermediateType> {
     }
 }
 
+/// A compiler-known builtin operation that lowers to specific bytecode rather than a `CallFn`
+/// into a user function. See `plans/BUILTINS.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Builtin {
+    Print,
+}
+
+impl Builtin {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "print" => Some(Builtin::Print),
+            _ => None,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Builtin::Print => "print",
+        }
+    }
+
+    /// Number of arguments the builtin takes.
+    pub fn arity(&self) -> usize {
+        match self {
+            Builtin::Print => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FuncId {
     id: usize,
@@ -226,6 +255,10 @@ pub enum IrStmt<Ty> {
         args: Vec<IrVar<Ty>>,
         dest: IrVar<Ty>,
     },
+    CallBuiltin {
+        builtin: Builtin,
+        args: Vec<IrVar<Ty>>,
+    },
     Return {
         value: Option<IrVar<Ty>>,
     },
@@ -251,6 +284,16 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
                 dest,
             } => {
                 write!(f, "{} = call {}(", dest, function_name)?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, ")")
+            }
+            IrStmt::CallBuiltin { builtin, args } => {
+                write!(f, "{}(", builtin.name())?;
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
                         write!(f, ", ")?;
@@ -311,6 +354,13 @@ impl IrStmt<IntermediateType> {
                     .map(|a| a.try_to_typed_ir_var(ctx))
                     .collect::<Result<Vec<_>, _>>()?,
                 dest: dest.try_to_typed_ir_var(ctx)?,
+            }),
+            IRStmt::CallBuiltin { builtin, args } => Ok(TypedIRStmt::CallBuiltin {
+                builtin: *builtin,
+                args: args
+                    .iter()
+                    .map(|a| a.try_to_typed_ir_var(ctx))
+                    .collect::<Result<Vec<_>, _>>()?,
             }),
             IRStmt::Return { value } => Ok(TypedIRStmt::Return {
                 value: value
@@ -1358,6 +1408,12 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
                 sync_irvar_type(dest, ctx);
             }
 
+            IRStmt::CallBuiltin { args, .. } => {
+                for arg in args {
+                    sync_irvar_type(arg, ctx);
+                }
+            }
+
             IRStmt::Return { value } => {
                 if let Some(var) = value {
                     sync_irvar_type(var, ctx);
@@ -1472,6 +1528,13 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
                     live_vars.insert(arg.id());
                 }
                 live_vars.insert(dest.id()); // assume return is used
+                true
+            }
+            TypedIRStmt::CallBuiltin { args, .. } => {
+                // A builtin is an observable effect (for example printing), always kept.
+                for arg in args {
+                    live_vars.insert(arg.id());
+                }
                 true
             }
             TypedIRStmt::Return { value: Some(var) } => {
@@ -1847,6 +1910,64 @@ pub fn flatten_expr_to_var(
     }
 }
 
+/// Lower a builtin call statement (for example `print(x)`) into a `CallBuiltin`, flattening its
+/// arguments into temporaries and dropping those temporaries afterward.
+fn lower_builtin_call(
+    builtin: Builtin,
+    args: &[Expr],
+    call_expr: &Expr,
+    ctx: &mut AnalysisContext,
+    statement_id: usize,
+) {
+    if args.len() != builtin.arity() {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!(
+                "'{}' expects {} argument(s), got {}",
+                builtin.name(),
+                builtin.arity(),
+                args.len()
+            ),
+            call_expr.span,
+        ));
+        return;
+    }
+
+    let mut arg_vars = Vec::with_capacity(args.len());
+    let mut temp_args = Vec::new();
+    for arg in args {
+        let (temp, _) = fresh_temp_var(arg, ctx, None);
+        ctx.set_scope_id(temp.id(), ctx.current_scope);
+        match flatten_expr_to_var(arg, ctx, temp.clone(), None, statement_id) {
+            Ok((arg_var, mut instrs)) => {
+                ctx.ir_output.append(&mut instrs);
+                if arg_var.is_temp() {
+                    temp_args.push(arg_var.clone());
+                }
+                arg_vars.push(arg_var);
+            }
+            Err(e) => {
+                ctx.errors.push_error(e);
+                return;
+            }
+        }
+    }
+
+    ctx.ir_output.push(IRInstruction {
+        kind: IRStmt::CallBuiltin {
+            builtin,
+            args: arg_vars,
+        },
+        span: call_expr.span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    for t in temp_args {
+        ctx.ir_output
+            .push(IRInstruction::drop(t, call_expr.span, statement_id, ctx.current_scope));
+    }
+}
+
 fn emit_assign_var(
     var_data: VariableMetadata,
     expr: &Expr,
@@ -1998,6 +2119,35 @@ pub fn create_scopes_map_ast(
                     });
                 }
             },
+            ASTNode::ExprStmt(expr) => {
+                create_scopes_map_expr(expr, ctx, node_c.statement_id);
+
+                let builtin = match &expr.kind {
+                    ExprKind::Call { callee, .. } => match &callee.kind {
+                        ExprKind::Variable(name) => Builtin::from_name(name.name()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+
+                match (&expr.kind, builtin) {
+                    (ExprKind::Call { args, .. }, Some(builtin)) => {
+                        lower_builtin_call(builtin, args, expr, ctx, node_c.statement_id);
+                    }
+                    (ExprKind::Call { .. }, None) => {
+                        // A user-function call evaluated for effect: lower it and discard the
+                        // result into a throwaway temporary.
+                        let (temp, _) = fresh_temp_var(expr, ctx, None);
+                        ctx.set_scope_id(temp.id(), ctx.current_scope);
+                        match flatten_expr_to_var(expr, ctx, temp, None, node_c.statement_id) {
+                            Ok((_, mut instrs)) => ctx.ir_output.append(&mut instrs),
+                            Err(e) => ctx.errors.push_error(e),
+                        }
+                    }
+                    // Other expression statements have no effect yet and emit no IR.
+                    _ => {}
+                }
+            }
             ASTNode::VarDecl(varname, expr) => {
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);
@@ -2576,5 +2726,23 @@ mod function_lowering_tests {
     fn call_arity_mismatch_errors() {
         let ctx = analyze_src("fn one(a: Int) -> Int:\n    return a\n\nlet x = one(1, 2)\n");
         assert!(ctx.errors().is_fatal(), "expected an arity error");
+    }
+
+    #[test]
+    fn lowers_print_builtin() {
+        let ctx = analyze_src("let x = 5\nprint(x)\n");
+        assert!(!ctx.errors().is_fatal(), "errors: {:?}", ctx.errors());
+        let main = ctx.main_function();
+        assert!(
+            main.body.iter().any(|i| matches!(
+                i.kind,
+                TypedIRStmt::CallBuiltin {
+                    builtin: Builtin::Print,
+                    ..
+                }
+            )),
+            "no print builtin lowered: {:?}",
+            main.body
+        );
     }
 }

@@ -167,13 +167,31 @@ fields are retained so they survive. Verified: nested `Outer(Inner(..))` in a lo
 stays bounded (`rc_recursively_frees_nested_structs`). One fix along the way: DCE used to elide a
 dead temp's `Drop`, which is now a `DecRef`, so it must keep reference-typed drops.
 
+Field overwrite (`666f2a2`) and variable reassignment (`8916f69`) now release the old value:
+reassigning a reference field or variable frees what it held. Reassignment lowers a reference
+target as evaluate-into-temp, release old, move temp in (so the right side can still read the old
+value); scalars keep the direct path.
+
 RC gaps (all safe leaks, not unsafety): only structs are RC'd (strings/arrays use a headerless
-heap layout and still leak); reassignment does not release the overwritten value; early `return`
-skips the function-end drops of still-live locals; reference cycles leak (needs the cycle
-collector). Finalizers (`Delete` interface -> `descriptor.finalizer`) are wired in the descriptor
-but `finalizer` is `None` until interfaces exist. Escape-analysis elision (drop instead of RC for
-non-escaping single-owner objects) is the planned optimization on top. See
-`plans/memory/DESCRIPTOR_TABLE.md` and `solid-snake-compiler/plans/INTERFACES.md`.
+heap layout and still leak); early `return` skips drops of still-live reference locals; reference
+cycles leak (needs the cycle collector). Finalizers (`Delete` interface -> `descriptor.finalizer`)
+are wired in the descriptor but `finalizer` is `None` until interfaces exist.
+
+Early-return drops are deferred on purpose: doing them safely needs flow-sensitive drop placement
+that drops live reference locals on the exit path without dropping the value being returned (that
+would be a use-after-free, worse than the current leak), which is the CFG-based drop-insertion pass
+in LOWERING.md. An ad-hoc version in the current mega-pass risks double-free and use-after-free.
+The leak is niche (a function with reference locals and an early return; scalar early returns like
+fib's do not leak).
+
+Strings and arrays under RC (the remaining leaky types) want the indirect representation: model
+them as a fixed-size RC object `{length, cap, buffer}` whose `buffer` is a reference field, so the
+existing descriptor and recursive-release path frees the buffer with no new machinery. Inline
+`[len][cap][bytes]` is faster but needs a variable-size/array descriptor kind, so it is a later
+optimization. See `plans/memory/DESCRIPTOR_TABLE.md` and `solid-snake-compiler/plans/INTERFACES.md`.
+
+Escape-analysis elision (drop instead of RC for non-escaping single-owner objects) is the planned
+optimization on top of all this.
 
 Codegen gotcha worth remembering: `StoreIndirectWithOffsetU64` operand order is
 `(section_ptr, value, offset)` and `LoadIndirectWithOffsetU64` is `(dest, section, offset)`. The

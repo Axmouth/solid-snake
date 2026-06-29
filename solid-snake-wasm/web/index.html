@@ -8,7 +8,7 @@
         :root {
             --primary-color: #ffa348;
             --primary-color-alpha: #ffa34833;
-            --contrast-color: #000c;
+            --error-color: #ff5c57;
         }
 
         html, body {
@@ -108,7 +108,7 @@
         textarea:focus { border-color: var(--primary-color); }
 
         button {
-            margin: 0.75rem 0;
+            margin: 0.75rem 0.5rem 0.75rem 0;
             background: transparent;
             border: 1px solid var(--primary-color);
             border-radius: 0.25rem;
@@ -118,10 +118,15 @@
             padding: 0.4rem 1.2rem;
             cursor: pointer;
         }
-        button:hover { background: var(--primary-color-alpha); }
-        button:disabled { opacity: 0.5; cursor: default; }
+        button:hover:not(:disabled) { background: var(--primary-color-alpha); }
+        button:disabled { opacity: 0.4; cursor: default; }
 
         pre.output { min-height: 6rem; white-space: pre-wrap; margin: 0; }
+        pre.output .err {
+            color: var(--error-color);
+            text-shadow: var(--error-color) 0 0 0.5rem;
+        }
+        pre.output .status { opacity: 0.6; }
         .label { opacity: 0.7; font-size: 0.85rem; margin: 1rem 0 0.25rem; }
     </style>
 </head>
@@ -149,6 +154,7 @@ while i < 16:
 
         <div>
             <button id="run" disabled>booting...</button>
+            <button id="stop" disabled>STOP</button>
         </div>
 
         <div class="label">output</div>
@@ -157,30 +163,86 @@ while i < 16:
 </div>
 
 <script type="module">
-    import init, { run } from "./pkg/solid_snake_wasm.js";
-
-    const button = document.getElementById("run");
+    const runButton = document.getElementById("run");
+    const stopButton = document.getElementById("stop");
     const source = document.getElementById("source");
     const output = document.getElementById("output");
 
-    await init();
-    button.disabled = false;
-    button.textContent = "RUN";
+    let worker = null;
+    let running = false;
+    let startedAt = 0;
 
-    function execute() {
-        const start = performance.now();
-        let result;
-        try {
-            result = run(source.value);
-        } catch (e) {
-            result = "panic: " + e;
-        }
-        const ms = (performance.now() - start).toFixed(1);
-        output.textContent = result + "\n[" + ms + " ms]";
+    function spawnWorker() {
+        worker = new Worker("./worker.js", { type: "module" });
+        worker.onmessage = (event) => {
+            const msg = event.data;
+            if (msg.type === "out") {
+                // Program output, appended live as a text node (never parsed as HTML).
+                output.appendChild(document.createTextNode(msg.text));
+            } else if (msg.type === "done") {
+                finish(msg.error);
+            }
+        };
+        worker.onerror = () => {
+            // A trap inside the worker poisons it, so report and replace it.
+            finish("error:\nthe program crashed the VM");
+            respawnWorker();
+        };
     }
 
-    button.addEventListener("click", execute);
-    // Ctrl/Cmd-Enter to run from the editor.
+    function respawnWorker() {
+        if (worker) {
+            worker.terminate();
+        }
+        spawnWorker();
+    }
+
+    function appendNode(text, cls) {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = text;
+        output.appendChild(span);
+    }
+
+    function setRunning(state) {
+        running = state;
+        runButton.disabled = state;
+        stopButton.disabled = !state;
+    }
+
+    function finish(error) {
+        if (!running) {
+            return;
+        }
+        const ms = (performance.now() - startedAt).toFixed(1);
+        if (error) {
+            appendNode("\n" + error + "\n", "err");
+        }
+        appendNode("\n[" + ms + " ms]", "status");
+        setRunning(false);
+    }
+
+    function execute() {
+        if (running) {
+            return;
+        }
+        output.textContent = "";
+        startedAt = performance.now();
+        setRunning(true);
+        worker.postMessage({ src: source.value });
+    }
+
+    function stop() {
+        if (!running) {
+            return;
+        }
+        appendNode("\n[stopped]", "status");
+        setRunning(false);
+        respawnWorker();
+    }
+
+    runButton.addEventListener("click", execute);
+    stopButton.addEventListener("click", stop);
     source.addEventListener("keydown", (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
             e.preventDefault();
@@ -188,6 +250,9 @@ while i < 16:
         }
     });
 
+    spawnWorker();
+    runButton.disabled = false;
+    runButton.textContent = "RUN";
     execute();
 </script>
 </body>

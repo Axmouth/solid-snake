@@ -1,16 +1,26 @@
-//! WASM entry point for the browser demo. wasm-bindgen generates the safe JS glue, so the whole
-//! crate is one ordinary function with no manual memory marshaling and no unsafe.
+//! WASM entry point for the browser demo. wasm-bindgen generates the safe JS glue, so the crate
+//! stays free of manual memory marshaling and unsafe.
 
-use solid_snake_compiler::runner::run_to_string;
+use js_sys::Function;
+use solid_snake_compiler::runner::run_streaming;
 use wasm_bindgen::prelude::*;
 
-/// Compile and run `src`, returning captured program output. On a compile or runtime error,
-/// returns the diagnostics joined by newlines and prefixed with `error:` so the page can tell
-/// them apart from program output.
+/// Compile and run `src`, streaming program output through `on_output` (a JS function called with
+/// each text chunk as it is produced). Returns an empty string on success, or the diagnostics
+/// joined by newlines and prefixed with `error:` on a compile or runtime error.
+///
+/// Run this inside a Web Worker: the callbacks fire during the synchronous run, so only a worker
+/// keeps the page responsive and lets output appear incrementally.
 #[wasm_bindgen]
-pub fn run(src: &str) -> String {
-    match run_to_string(src) {
-        Ok(output) => output,
+pub fn run(src: &str, on_output: &Function) -> String {
+    let callback = on_output.clone();
+    let result = run_streaming(src, move |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let _ = callback.call1(&JsValue::NULL, &JsValue::from_str(&text));
+    });
+
+    match result {
+        Ok(()) => String::new(),
         Err(errors) => format!("error:\n{}", errors.join("\n")),
     }
 }

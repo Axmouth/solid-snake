@@ -1024,6 +1024,7 @@ dependencies = [
 name = "solid-snake-wasm"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "solid-snake-compiler",
  "wasm-bindgen",
 ]

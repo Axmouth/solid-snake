@@ -99,8 +99,17 @@ fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
 
-    let processed = vm.preprocess_bytecode(&compiled.bytecode).unwrap();
-    vm.execute_processeded_bytecode(&processed).unwrap();
+    let processed = match vm.preprocess_bytecode(&compiled.bytecode) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", format!("VM error: {e:?}").red().bold());
+            return false;
+        }
+    };
+    if let Err(e) = vm.execute_processeded_bytecode(&processed) {
+        eprintln!("{}", format!("VM error: {e:?}").red().bold());
+        return false;
+    }
     true
 }
 

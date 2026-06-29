@@ -48,14 +48,14 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
         }
     };
 
-    let lexed = crate::parser::lexer::lex(&preprocessed.transformed);
-    let (tokens, lex_errors): (Vec<_>, Vec<_>) = lexed.into_iter().partition(Result::is_ok);
-    let lex_errors: Vec<CompileError> = lex_errors
-        .into_iter()
-        .filter_map(Result::err)
-        .map(|e| e.to_compile_error())
-        .collect();
-    let tokens: Vec<Spanned<Token>> = tokens.into_iter().map(Result::unwrap).collect();
+    let mut tokens: Vec<Spanned<Token>> = Vec::new();
+    let mut lex_errors: Vec<CompileError> = Vec::new();
+    for item in crate::parser::lexer::lex(&preprocessed.transformed) {
+        match item {
+            Ok(token) => tokens.push(token),
+            Err(e) => lex_errors.push(e.to_compile_error()),
+        }
+    }
 
     let mut stream = TokenStream::new(tokens);
     let (ast, parse_errors) = parse_program(&mut stream);
@@ -82,8 +82,19 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
         });
     }
 
-    let (decoded, constants, functions) =
-        lowered.expect("no fatal errors but lowering produced nothing");
+    let (decoded, constants, functions) = match lowered {
+        Some(v) => v,
+        // Unreachable in practice: lowering only returns None after pushing a fatal error, which
+        // the check above would have caught. Surface it as an ICE rather than panicking.
+        None => {
+            return Err(CompileFailure {
+                errors: CompileErrorList::new().with_error(CompileError::internal_compiler_error(
+                    "lowering produced no output without reporting an error",
+                )),
+                preprocessed,
+            });
+        }
+    };
     let bytecode = decoded
         .iter()
         .flat_map(DecodedInstruction::encode)
@@ -120,6 +131,35 @@ pub fn run_to_string(src: &str) -> Result<String, Vec<String>> {
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
 
     Ok(String::from_utf8_lossy(&vm.take_output()).into_owned())
+}
+
+/// Compile and run a program, delivering output incrementally through `on_chunk` as the program
+/// produces it (via the VM's `Forward` sink) rather than buffering it all. Returns `Ok(())` on a
+/// clean run, or the diagnostics as plain strings. Hosts that want live output (the streaming
+/// WASM demo) use this; tests and the simple path use [`run_to_string`].
+pub fn run_streaming(
+    src: &str,
+    on_chunk: impl FnMut(&[u8]) + 'static,
+) -> Result<(), Vec<String>> {
+    let compiled = match compile(src) {
+        Ok(c) => c,
+        Err(failure) => {
+            return Err(failure.errors.err_iter().map(plain_message).collect());
+        }
+    };
+
+    let mut vm = VmInterpretedExecutor::new(None);
+    vm.set_output(OutputSink::Forward(Box::new(on_chunk)));
+    vm.set_constants(compiled.constants);
+    vm.set_functions(compiled.functions);
+
+    let processed = vm
+        .preprocess_bytecode(&compiled.bytecode)
+        .map_err(|e| vec![format!("VM error: {e:?}")])?;
+    vm.execute_processeded_bytecode(&processed)
+        .map_err(|e| vec![format!("VM error: {e:?}")])?;
+
+    Ok(())
 }
 
 /// A readable one-line diagnostic, line and column followed by a message.

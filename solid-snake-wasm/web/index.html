@@ -173,7 +173,8 @@ while i < 16:
     let startedAt = 0;
 
     function spawnWorker() {
-        worker = new Worker("./worker.js", { type: "module" });
+        // Bust the cache so a rebuilt wasm/bindings are always loaded, not a stale copy.
+        worker = new Worker("./worker.js?v=" + Date.now(), { type: "module" });
         worker.onmessage = (event) => {
             const msg = event.data;
             if (msg.type === "out") {

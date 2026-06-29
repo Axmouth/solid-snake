@@ -82,15 +82,27 @@ which previously misread the old double prefix (test `prints_concatenated_string
 length is byte length; char-count semantics are a separate higher-level concern for later. When
 heap objects get real descriptors, this header becomes part of that scheme.
 
-## Next focus: web demo (WASM)
+## Web demo (WASM) — working (`1ae794d`)
 
-Output capture is now solved (the `Forward` sink). Remaining: (1) the fat frame pre-allocation
-(audit F4: `INITIAL_FRAMES_CAPACITY` = 65536 frames x 2 KiB = ~128 MiB up front, heavy for a
-browser tab) should be lowered or made lazy, (2) a `wasm-bindgen` cdylib exposing
-`compile_and_run(src) -> String` (or a streaming variant wired to the `Forward` sink) plus a
-minimal page. The VM and compiler libraries are otherwise wasm-clean (the only
-`std::time`/`fs`/`env_logger` uses are in binary `main.rs`/`docs.rs`). See
-`plans/NATIVE_BACKEND.md` for the backend seam.
+`solid-snake-wasm` is a `wasm-bindgen` cdylib exposing `run(src) -> String`, calling the shared
+`solid_snake_compiler::runner` (factored out in `87c44b2` so the CLI and wasm share one compile
+path). The CRT-themed page is `solid-snake-wasm/web/index.html`; `build.sh` compiles for
+`wasm32-unknown-unknown` and runs `wasm-bindgen --target web` into `web/pkg/` (gitignored).
+Verified end to end in Node (fib 1..15 prints correctly), so the browser path works too.
+
+Setup: `rustup target add wasm32-unknown-unknown` and
+`cargo install wasm-bindgen-cli --version 0.2.126` (must match the crate version). See
+`solid-snake-wasm/README.md`.
+
+F4 frame slim done (`99940ea`): `INITIAL_FRAMES_CAPACITY` and `FRAME_ALLOCATION_CHUNK` dropped
+from 2^16 to 1024, so the frame stack starts at ~2 MiB instead of ~128 MiB and grows on demand.
+Deep recursion still works (tested depth 2000), and VM tests got ~6x faster as a side effect.
+The deeper part of F4 (variable-width frames sized by nlocals instead of fixed 128x2 registers)
+is still open if frame memory ever matters more.
+
+Possible follow-ups: stream output to the page via `OutputSink::Forward` (instead of the single
+returned string) for incremental display; unify string char-length vs byte-length semantics;
+real REPL state persistence. See `plans/NATIVE_BACKEND.md` for the native backend seam.
 
 ## What is done in this work stream
 

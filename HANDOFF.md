@@ -16,17 +16,22 @@ or remove sections as they stop being true.
 The language now runs real programs (see `examples/`): variables and reassignment, Int/Float/Bool
 arithmetic and unary `-`/`not`, comparisons, `if`/`elif`/`else`, `while`, functions with recursion,
 nominal structs (construction, nested field read and assign), variadic `print` (Int/Float/Bool/
-String), and reference counting for structs and strings (construction, recursive free, field- and
-variable-overwrite release). Detailed milestone sections are below.
+String), `read_int()` / `read_line()` from input, and reference counting for structs and strings
+(construction, recursive free, field- and variable-overwrite release). Detailed milestone sections
+are below.
+
+I/O runs through a builtin/host-function layer, not opcodes. Builtins ride `CallFn` with the top id
+bit set (`FUNC_BUILTIN_FLAG`, `BuiltinFn` registry in `solid-snake-vm/src/opcodes.rs`), dispatched
+in `callfn` to native handlers in `executor/interpreted/builtins.rs` that read args from R1.. and
+write R0. `print` lowers to `Write*` builtins and the typed print opcodes are retired. Input mirrors
+`OutputSink` via `InputSource` (Stdin/Buffer/Forward/Empty) on the executor. The design is in
+`solid-snake-vm/plans/INSTRUCTION_SET_DOCTRINE.md` and `plans/BUILTIN_FUNCS.md`. The typed `Write*`
+and the parse in `ReadInt` are documented native intermediates, meant to become language std
+functions over the raw `Write`/`ReadLine` once formatting is expressible.
 
 Open work, in priority order:
 
-1. `read_int()` / `read_line()` builtins (user-requested): a non-foldable input source so runtime
-   paths (the folder hides them) can be tested. Mirrors `OutputSink` with an input source on the
-   executor (stdin for CLI, preset buffer for tests, host hook for wasm), a read opcode, and the
-   value-returning builtin form (a `CallBuiltin` with a dest, new vs print's effect-only form).
-   See `solid-snake-compiler/plans/BUILTINS.md`.
-2. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
+1. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
    `protocol`, methods in the type body with explicit `self`, `extend` blocks for retroactive
    conformance (ownership-gated), `Delete`/`delete` finalizer wired to `descriptor.finalizer`,
    then generics (uniform representation), then dynamic dispatch.

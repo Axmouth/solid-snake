@@ -317,6 +317,19 @@ pub struct FunctionMeta {
     pub nlocals: u16,
 }
 
+/// Per-type runtime metadata, indexed by the descriptor id stored in each object header. The
+/// runtime uses it to release an object's reference fields when it is freed (and later to run
+/// finalizers, trace for cycle collection, and back reflection).
+#[derive(Debug, Clone)]
+pub struct Descriptor {
+    /// Total instance size in bytes.
+    pub size: u32,
+    /// Byte offsets of fields that hold reference-counted objects, the release/trace map.
+    pub ref_field_offsets: Vec<u32>,
+    /// Optional finalizer function id, run on free. None until the `Delete` interface exists.
+    pub finalizer: Option<u64>,
+}
+
 /// Where program output (the print opcodes) goes. One pluggable sink covers every consumer:
 /// `Stdout` writes through live for the CLI, `Buffer` accumulates bytes for tests and the simple
 /// collect-then-return path, and `Forward` streams each chunk to a host callback (for example a
@@ -373,6 +386,7 @@ pub struct VmInterpretedExecutor {
     /// Function entry points resolved from bytecode offsets to instruction indices. Held
     /// separately from `functions` so the offsets in `functions` survive repeated preprocessing.
     function_entries: Vec<usize>,
+    descriptors: Vec<Descriptor>,
     output: OutputSink,
 }
 
@@ -390,8 +404,19 @@ impl VmInterpretedExecutor {
             constants: constants.unwrap_or_default(),
             functions: Vec::new(),
             function_entries: Vec::new(),
+            descriptors: Vec::new(),
             output: OutputSink::Stdout,
         }
+    }
+
+    /// Install the type descriptor table (descriptor id -> metadata).
+    pub fn set_descriptors(&mut self, descriptors: Vec<Descriptor>) {
+        self.descriptors = descriptors;
+    }
+
+    /// Descriptor for a type id, if registered.
+    pub fn descriptor(&self, id: usize) -> Option<&Descriptor> {
+        self.descriptors.get(id)
     }
 
     /// Choose where program output goes. Defaults to stdout.

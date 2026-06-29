@@ -709,7 +709,9 @@ fn lower_body(
                     off_scratch.into(),
                 )));
 
-                // Store each field at its offset.
+                // Store each field at its offset. A reference stored into a field is now held by
+                // the object, so retain it (balanced by the recursive release when the object is
+                // freed).
                 for (arg, off) in args.iter().zip(offsets.iter()) {
                     let (areg, instrs) = get_var_register(arg.id(), reg_alloc)?;
                     instructions.extend_from_slice(&instrs);
@@ -722,6 +724,7 @@ fn lower_body(
                         areg.into(),
                         off_scratch.into(),
                     )));
+                    emit_retain(arg.typ(), areg, &mut instructions);
                 }
 
                 reg_alloc.scratch_pool.give_back(val_scratch);
@@ -1045,6 +1048,7 @@ mod codegen_tests {
         vm.set_output(OutputSink::Buffer(Vec::new()));
         vm.set_constants(constants);
         vm.set_functions(metas);
+        vm.set_descriptors(ctx.descriptors());
         let processed = vm.preprocess_bytecode(&bytes).unwrap();
         vm.execute_processeded_bytecode(&processed).unwrap();
         let output = String::from_utf8(vm.take_output()).expect("utf8 output");
@@ -1092,6 +1096,20 @@ mod codegen_tests {
         assert!(
             vm.heap_section_count() <= 4,
             "expected reuse, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn rc_recursively_frees_nested_structs() {
+        // Each iteration builds an Outer holding an Inner, then drops Outer. Recursive release
+        // must free the Inner too, so the heap stays small instead of leaking 50 Inners.
+        let (vm, _) = run_src(
+            "type Inner:\n    v: Int\n\ntype Outer:\n    inner: Inner\n\nlet i = 0\nwhile i < 50:\n    let o = Outer(Inner(i))\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 6,
+            "expected recursive free, heap grew to {} sections",
             vm.heap_section_count()
         );
     }

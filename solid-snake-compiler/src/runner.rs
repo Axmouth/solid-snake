@@ -10,7 +10,7 @@ use crate::preprocessor::{PreprocessResult, preprocess_indentation};
 
 use solid_snake_vm::executor::ext::VmExecutorExt;
 use solid_snake_vm::executor::interpreted::implimentation::{
-    FunctionMeta, OutputSink, VmInterpretedExecutor,
+    Descriptor, FunctionMeta, OutputSink, VmInterpretedExecutor,
 };
 use solid_snake_vm::opcodes::DecodedInstruction;
 
@@ -19,6 +19,7 @@ pub struct Compiled {
     pub bytecode: Vec<u8>,
     pub constants: Vec<Vec<u8>>,
     pub functions: Vec<FunctionMeta>,
+    pub descriptors: Vec<Descriptor>,
     /// The decoded instruction stream, kept for inspection (the CLI `--verbose` dump).
     pub decoded: Vec<DecodedInstruction>,
 }
@@ -67,6 +68,7 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
 
     let main = ctx.main_function();
     let funcs = ctx.functions().to_vec();
+    let descriptors = ctx.descriptors();
     let lowered = match lower_program(&main, &funcs) {
         Ok(v) => Some(v),
         Err(e) => {
@@ -104,6 +106,7 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
         bytecode,
         constants,
         functions,
+        descriptors,
         decoded,
     })
 }
@@ -123,6 +126,7 @@ pub fn run_to_string(src: &str) -> Result<String, Vec<String>> {
     vm.set_output(OutputSink::Buffer(Vec::new()));
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
+    vm.set_descriptors(compiled.descriptors);
 
     let processed = vm
         .preprocess_bytecode(&compiled.bytecode)
@@ -152,6 +156,7 @@ pub fn run_streaming(
     vm.set_output(OutputSink::Forward(Box::new(on_chunk)));
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
+    vm.set_descriptors(compiled.descriptors);
 
     let processed = vm
         .preprocess_bytecode(&compiled.bytecode)

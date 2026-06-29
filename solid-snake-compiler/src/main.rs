@@ -98,6 +98,7 @@ fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
     let mut vm = VmInterpretedExecutor::new(None);
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
+    vm.set_descriptors(compiled.descriptors);
 
     let processed = match vm.preprocess_bytecode(&compiled.bytecode) {
         Ok(p) => p,

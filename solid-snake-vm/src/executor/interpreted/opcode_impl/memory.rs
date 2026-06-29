@@ -28,10 +28,24 @@ define_instruction!(
     deallocate_handler
 );
 
-/// Byte offset of the reference count within an object header. The descriptor id occupies the
-/// first slot, the reference count the second; fields follow. Must match the compiler's
-/// OBJECT_HEADER_SIZE layout.
+/// Object header layout, matching the compiler's OBJECT_HEADER_SIZE: the descriptor id in the
+/// first slot, the reference count in the second, then fields.
+pub const DESCRIPTOR_OFFSET: usize = 0;
 pub const REFCOUNT_OFFSET: usize = 8;
+
+/// Read a u64 from a heap section at a byte offset.
+fn read_u64_at(
+    executor: &VmInterpretedExecutor,
+    section_idx: usize,
+    offset: usize,
+) -> Result<u64, VmExecutionError> {
+    let section = executor.heap().section(section_idx)?;
+    let slice = section.bytes_n_with_offset(size_of::<u64>(), offset)?;
+    let arr: [u8; 8] = slice
+        .try_into()
+        .map_err(|_| VmExecutionError::NullPointerException)?;
+    Ok(u64::from_be_bytes(arr))
+}
 
 define_instruction!(
     IncRef,
@@ -79,12 +93,38 @@ pub fn decref_handler(
     args: DecRefArgs,
 ) -> Result<(), VmExecutionError> {
     let (reg_target,) = args;
-    let section_idx: u64 = executor.registers().get_value(reg_target)?;
-    let count = adjust_refcount(executor, section_idx as usize, -1)?;
-    if count == 0 {
-        // Baseline: free the section. Reference-typed fields are not yet released recursively
-        // (that needs the descriptor table), so objects they point at leak until then.
-        executor.heap_mut().free(section_idx as usize)?;
+    let root: u64 = executor.registers().get_value(reg_target)?;
+    release_cascade(executor, root as usize)
+}
+
+/// Decrement the root's count and, when an object reaches zero, release the reference fields its
+/// descriptor names before freeing it, cascading into them. Uses an explicit worklist rather than
+/// native recursion so a long chain cannot overflow the host stack.
+fn release_cascade(
+    executor: &mut VmInterpretedExecutor,
+    root: usize,
+) -> Result<(), VmExecutionError> {
+    let mut work = vec![root];
+    while let Some(idx) = work.pop() {
+        let count = adjust_refcount(executor, idx, -1)?;
+        if count != 0 {
+            continue;
+        }
+
+        // Gather the reference children (named by the descriptor) before freeing the parent.
+        let desc_id = read_u64_at(executor, idx, DESCRIPTOR_OFFSET)? as usize;
+        let offsets: Vec<usize> = executor
+            .descriptor(desc_id)
+            .map(|d| d.ref_field_offsets.iter().map(|o| *o as usize).collect())
+            .unwrap_or_default();
+        // A finalizer call (the Delete interface) would run here, before field release.
+        let mut children = Vec::with_capacity(offsets.len());
+        for off in offsets {
+            children.push(read_u64_at(executor, idx, off)? as usize);
+        }
+
+        executor.heap_mut().free(idx)?;
+        work.extend(children);
     }
     Ok(())
 }

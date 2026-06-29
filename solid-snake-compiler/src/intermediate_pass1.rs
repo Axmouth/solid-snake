@@ -3,6 +3,8 @@ use std::{
     usize,
 };
 
+use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
+
 use crate::{
     ast::{
         ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, ProcessedType, Span,
@@ -1263,6 +1265,32 @@ impl AnalysisContext {
         self.struct_table.get(name)
     }
 
+    /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
+    /// (recursive release on free, later finalizers and tracing).
+    pub fn descriptors(&self) -> Vec<Descriptor> {
+        let mut descriptors = vec![
+            Descriptor {
+                size: 0,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+            };
+            self.struct_table.len()
+        ];
+        for layout in self.struct_table.values() {
+            descriptors[layout.id] = Descriptor {
+                size: layout.size() as u32,
+                ref_field_offsets: layout
+                    .fields
+                    .iter()
+                    .filter(|f| matches!(f.typ, IntermediateType::Custom { .. }))
+                    .map(|f| f.offset as u32)
+                    .collect(),
+                finalizer: None,
+            };
+        }
+        descriptors
+    }
+
     /// The strict function units (user `fn`s), in `FuncId` order after `MAIN_FUNC_ID`.
     pub fn functions(&self) -> &[TypedIrFunction] {
         &self.functions
@@ -1653,8 +1681,12 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
                 true
             }
             TypedIRStmt::Drop { target } => {
-                if target.is_temp() && !live_vars.contains(&target.id()) {
-                    false // Dead drop of dead temp
+                // A reference-typed drop lowers to a DecRef, an observable effect that must run,
+                // so keep it even for an otherwise-dead temp. Only a dead scalar temp's drop is
+                // safe to elide.
+                let is_reference = matches!(target.typ(), ProcessedType::Custom { .. });
+                if target.is_temp() && !live_vars.contains(&target.id()) && !is_reference {
+                    false
                 } else {
                     true
                 }

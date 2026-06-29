@@ -546,16 +546,22 @@ fn lower_body(
                         }
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
                         instructions.extend_from_slice(&instrs);
-                        match arg.typ() {
-                            ProcessedType::Int => {
-                                instructions.push(UnprocessedInstruction::PrintI64((reg.into(),)));
+                        let instr = match arg.typ() {
+                            ProcessedType::Int | ProcessedType::UInt => {
+                                UnprocessedInstruction::PrintI64((reg.into(),))
                             }
+                            ProcessedType::Float => UnprocessedInstruction::PrintF64((reg.into(),)),
+                            ProcessedType::Boolean => {
+                                UnprocessedInstruction::PrintBool((reg.into(),))
+                            }
+                            ProcessedType::String => UnprocessedInstruction::PrintStr((reg.into(),)),
                             other => {
                                 return Err(CompileError::internal_compiler_error(format!(
                                     "print of {other:?} is not supported yet"
                                 )));
                             }
-                        }
+                        };
+                        instructions.push(instr);
                     }
                     instructions.push(UnprocessedInstruction::PrintByte((b'\n',)));
                 }
@@ -783,12 +789,12 @@ mod codegen_tests {
     use crate::parser::statement::parse_program;
     use crate::preprocessor::preprocess_indentation;
     use solid_snake_vm::executor::ext::VmExecutorExt;
-    use solid_snake_vm::executor::interpreted::implimentation::VmInterpretedExecutor;
+    use solid_snake_vm::executor::interpreted::implimentation::{OutputSink, VmInterpretedExecutor};
     use solid_snake_vm::opcodes::DecodedInstruction;
 
-    /// Compile a source string through the full pipeline and run it, returning the VM so the
-    /// caller can inspect the resulting register state. The call result lives in R0.
-    fn run_src(src: &str) -> VmInterpretedExecutor {
+    /// Compile a source string through the full pipeline and run it with output captured into a
+    /// buffer. Returns the VM (the call result lives in R0) and the captured output as text.
+    fn run_src(src: &str) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
             .into_iter()
@@ -811,23 +817,38 @@ mod codegen_tests {
         let bytes: Vec<u8> = decoded.iter().flat_map(DecodedInstruction::encode).collect();
 
         let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_output(OutputSink::Buffer(Vec::new()));
         vm.set_constants(constants);
         vm.set_functions(metas);
         let processed = vm.preprocess_bytecode(&bytes).unwrap();
         vm.execute_processeded_bytecode(&processed).unwrap();
-        vm
+        let output = String::from_utf8(vm.take_output()).expect("utf8 output");
+        (vm, output)
     }
 
     #[test]
     fn calls_function_and_returns_value() {
-        let vm = run_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+        let (vm, _) =
+            run_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
         assert_eq!(vm.registers().raw[0] as i64, 5);
     }
 
     #[test]
     fn recursive_fibonacci() {
         let src = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nlet x = fib(10)\n";
-        let vm = run_src(src);
+        let (vm, _) = run_src(src);
         assert_eq!(vm.registers().raw[0] as i64, 55);
+    }
+
+    #[test]
+    fn prints_ints_space_separated() {
+        let (_, out) = run_src("let a = 2\nlet b = 3\nprint(a, b, a + b)\n");
+        assert_eq!(out, "2 3 5\n");
+    }
+
+    #[test]
+    fn prints_float_bool_string() {
+        let (_, out) = run_src("let f = 1.5\nlet b = 1 < 2\nlet s = \"hi\"\nprint(f)\nprint(b)\nprint(s)\n");
+        assert_eq!(out, "1.5\ntrue\nhi\n");
     }
 }

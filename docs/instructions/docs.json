@@ -7369,7 +7369,7 @@
     },
     {
       "name": "Print",
-      "description": "Prints a UTF-8 string from memory to standard output. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and prints the resulting string.",
+      "description": "Prints a UTF-8 string from memory to the output sink. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and writes the resulting string.",
       "opcode": 1000,
       "arg_bytes": 3,
       "args": [
@@ -7415,7 +7415,7 @@
     },
     {
       "name": "PrintByte",
-      "description": "Prints a single byte as an ASCII character to standard output. Used for separators and newlines.",
+      "description": "Prints a single byte as an ASCII character. Used for separators and newlines.",
       "opcode": 1002,
       "arg_bytes": 1,
       "args": [
@@ -7423,6 +7423,57 @@
           "name": "value",
           "description": "Byte value to print",
           "typ": "U8",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "SideEffects"
+      ]
+    },
+    {
+      "name": "PrintF64",
+      "description": "Prints a 64-bit float register value as text, with no trailing newline.",
+      "opcode": 1003,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "source",
+          "description": "Register holding the value to print",
+          "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "SideEffects"
+      ]
+    },
+    {
+      "name": "PrintBool",
+      "description": "Prints a boolean register value as 'true' or 'false', with no trailing newline.",
+      "opcode": 1004,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "source",
+          "description": "Register holding the value to print",
+          "typ": "Register",
+          "bytes": 1
+        }
+      ],
+      "tags": [
+        "SideEffects"
+      ]
+    },
+    {
+      "name": "PrintStr",
+      "description": "Prints a string value held in a register as a heap section index. The section is laid out by StoreConstantArray as [outer length u64][inner length u64][bytes], so the character length is read at offset 8 and the bytes at offset 16.",
+      "opcode": 1005,
+      "arg_bytes": 1,
+      "args": [
+        {
+          "name": "source",
+          "description": "Register holding the string's heap section index",
+          "typ": "Register",
           "bytes": 1
         }
       ],

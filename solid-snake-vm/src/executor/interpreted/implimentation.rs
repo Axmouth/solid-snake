@@ -306,6 +306,48 @@ pub struct FunctionMeta {
     pub nlocals: u16,
 }
 
+/// Where program output (the print opcodes) goes. One pluggable sink covers every consumer:
+/// `Stdout` writes through live for the CLI, `Buffer` accumulates bytes for tests and the simple
+/// collect-then-return path, and `Forward` streams each chunk to a host callback (for example a
+/// JS function under WASM, for incremental display). A callback is preferred over a channel here
+/// because the WASM target is single-threaded, where a channel would only be drained at the end.
+pub enum OutputSink {
+    Stdout,
+    Buffer(Vec<u8>),
+    Forward(Box<dyn FnMut(&[u8])>),
+}
+
+impl std::fmt::Debug for OutputSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OutputSink::Stdout => write!(f, "OutputSink::Stdout"),
+            OutputSink::Buffer(buf) => write!(f, "OutputSink::Buffer({} bytes)", buf.len()),
+            OutputSink::Forward(_) => write!(f, "OutputSink::Forward(..)"),
+        }
+    }
+}
+
+impl OutputSink {
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        match self {
+            OutputSink::Stdout => {
+                use std::io::Write;
+                std::io::stdout().write_all(bytes).ok();
+            }
+            OutputSink::Buffer(buf) => buf.extend_from_slice(bytes),
+            OutputSink::Forward(sink) => sink(bytes),
+        }
+    }
+
+    pub fn write_str(&mut self, s: &str) {
+        self.write_bytes(s.as_bytes());
+    }
+
+    pub fn write_byte(&mut self, byte: u8) {
+        self.write_bytes(&[byte]);
+    }
+}
+
 pub struct VmInterpretedExecutor {
     pub frame_stack: Vec<CallFrame>,
     pub stack_top: usize,
@@ -320,6 +362,7 @@ pub struct VmInterpretedExecutor {
     /// Function entry points resolved from bytecode offsets to instruction indices. Held
     /// separately from `functions` so the offsets in `functions` survive repeated preprocessing.
     function_entries: Vec<usize>,
+    output: OutputSink,
 }
 
 impl VmInterpretedExecutor {
@@ -336,7 +379,31 @@ impl VmInterpretedExecutor {
             constants: constants.unwrap_or_default(),
             functions: Vec::new(),
             function_entries: Vec::new(),
+            output: OutputSink::Stdout,
         }
+    }
+
+    /// Choose where program output goes. Defaults to stdout.
+    pub fn set_output(&mut self, output: OutputSink) {
+        self.output = output;
+    }
+
+    /// Take any buffered output, leaving an empty buffer. Returns empty for non-`Buffer` sinks.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        match &mut self.output {
+            OutputSink::Buffer(buf) => std::mem::take(buf),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Write text to the configured output sink. Used by the print opcodes.
+    pub fn write_output(&mut self, s: &str) {
+        self.output.write_str(s);
+    }
+
+    /// Write a single byte to the configured output sink. Used by the print opcodes.
+    pub fn write_output_byte(&mut self, byte: u8) {
+        self.output.write_byte(byte);
     }
 
     pub fn get_constant(&self, id: usize) -> Option<&[u8]> {

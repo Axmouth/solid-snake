@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use crate::executor::{
     ext::VmExecutionError,
     interpreted::{
@@ -10,7 +8,7 @@ use crate::executor::{
 
 crate::define_instruction!(
     Print,
-    "Prints a UTF-8 string from memory to standard output. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and prints the resulting string.",
+    "Prints a UTF-8 string from memory to the output sink. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and writes the resulting string.",
     [
         (reg_section_id: RegisterType, "Register containing the heap section index"),
         (reg_offset: RegisterType, "Register containing the byte offset into the section"),
@@ -20,23 +18,22 @@ crate::define_instruction!(
     print_raw
 );
 
-fn print_raw(
-    executor: &mut VmInterpretedExecutor,
-    args: PrintArgs,
-) -> Result<(), VmExecutionError> {
+fn print_raw(executor: &mut VmInterpretedExecutor, args: PrintArgs) -> Result<(), VmExecutionError> {
     let (reg_section_id, reg_offset, reg_length) = args;
     let section_id = executor.registers().raw[usize::from(reg_section_id)];
     let offset = executor.registers().raw[usize::from(reg_offset)];
     let length = executor.registers().raw[usize::from(reg_length)];
 
-    let bytes = executor
-        .heap()
-        .section(section_id as usize)?
-        .bytes_n_with_offset(length as usize, offset as usize)?;
+    // Copy the text out so the heap borrow ends before writing to the (mutably borrowed) sink.
+    let text = {
+        let bytes = executor
+            .heap()
+            .section(section_id as usize)?
+            .bytes_n_with_offset(length as usize, offset as usize)?;
+        String::from_utf8_lossy(bytes).into_owned()
+    };
 
-    let text: Cow<str> = String::from_utf8_lossy(bytes);
-
-    print!("{text}");
+    executor.write_output(&text);
 
     Ok(())
 }
@@ -49,25 +46,98 @@ crate::define_instruction!(
     print_i64
 );
 
-fn print_i64(executor: &mut VmInterpretedExecutor, args: PrintI64Args) -> Result<(), VmExecutionError> {
+fn print_i64(
+    executor: &mut VmInterpretedExecutor,
+    args: PrintI64Args,
+) -> Result<(), VmExecutionError> {
     let (source,) = args;
     let val = executor.registers().raw[usize::from(source)] as i64;
-    print!("{val}");
+    executor.write_output(&val.to_string());
+    Ok(())
+}
+
+crate::define_instruction!(
+    PrintF64,
+    "Prints a 64-bit float register value as text, with no trailing newline.",
+    [(source: RegisterType, "Register holding the value to print")],
+    [SideEffects],
+    print_f64
+);
+
+fn print_f64(
+    executor: &mut VmInterpretedExecutor,
+    args: PrintF64Args,
+) -> Result<(), VmExecutionError> {
+    let (source,) = args;
+    let val = f64::from_bits(executor.registers().raw[usize::from(source)]);
+    // Show a decimal point for whole floats so they read as floats, like Python.
+    let text = if val.is_finite() && val.fract() == 0.0 {
+        format!("{val:.1}")
+    } else {
+        format!("{val}")
+    };
+    executor.write_output(&text);
+    Ok(())
+}
+
+crate::define_instruction!(
+    PrintBool,
+    "Prints a boolean register value as 'true' or 'false', with no trailing newline.",
+    [(source: RegisterType, "Register holding the value to print")],
+    [SideEffects],
+    print_bool
+);
+
+fn print_bool(
+    executor: &mut VmInterpretedExecutor,
+    args: PrintBoolArgs,
+) -> Result<(), VmExecutionError> {
+    let (source,) = args;
+    let val = executor.registers().raw[usize::from(source)];
+    executor.write_output(if val != 0 { "true" } else { "false" });
     Ok(())
 }
 
 crate::define_instruction!(
     PrintByte,
-    "Prints a single byte as an ASCII character to standard output. Used for separators and newlines.",
+    "Prints a single byte as an ASCII character. Used for separators and newlines.",
     [(value: u8, "Byte value to print")],
     [SideEffects],
     print_byte
 );
 
-fn print_byte(_executor: &mut VmInterpretedExecutor, args: PrintByteArgs) -> Result<(), VmExecutionError> {
+fn print_byte(
+    executor: &mut VmInterpretedExecutor,
+    args: PrintByteArgs,
+) -> Result<(), VmExecutionError> {
     let (value,) = args;
-    print!("{}", value as char);
+    executor.write_output_byte(value);
     Ok(())
 }
 
-// formatting instrs
+crate::define_instruction!(
+    PrintStr,
+    "Prints a string value held in a register as a heap section index. The section is laid out by StoreConstantArray as [outer length u64][inner length u64][bytes], so the character length is read at offset 8 and the bytes at offset 16.",
+    [(source: RegisterType, "Register holding the string's heap section index")],
+    [SideEffects],
+    print_str
+);
+
+fn print_str(
+    executor: &mut VmInterpretedExecutor,
+    args: PrintStrArgs,
+) -> Result<(), VmExecutionError> {
+    let (source,) = args;
+    let section_id = executor.registers().raw[usize::from(source)] as usize;
+
+    let text = {
+        let section = executor.heap().section(section_id)?;
+        let len_bytes = section.bytes_n_with_offset(size_of::<u64>(), size_of::<u64>())?;
+        let len = u64::from_be_bytes(len_bytes.try_into().unwrap()) as usize;
+        let bytes = section.bytes_n_with_offset(len, 2 * size_of::<u64>())?;
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+
+    executor.write_output(&text);
+    Ok(())
+}

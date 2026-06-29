@@ -5417,7 +5417,7 @@ Performs right bit shift on a i64 value from `val_reg` by amount in `shift_reg`,
 
 ## Print
 
-Prints a UTF-8 string from memory to standard output. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and prints the resulting string.
+Prints a UTF-8 string from memory to the output sink. Reads `length` bytes from `section_id` starting at `offset`, decodes as UTF-8, and writes the resulting string.
 
 **Opcode**: `0x03E8`
 
@@ -5455,7 +5455,7 @@ Prints a signed 64-bit integer register value as decimal text, with no trailing 
 
 ## PrintByte
 
-Prints a single byte as an ASCII character to standard output. Used for separators and newlines.
+Prints a single byte as an ASCII character. Used for separators and newlines.
 
 **Opcode**: `0x03EA`
 
@@ -5466,6 +5466,60 @@ Prints a single byte as an ASCII character to standard output. Used for separato
 ### Arguments
 
 - **value**: Byte value to print (Type: `U8`, Bytes: `1`)
+
+### Tags
+
+- Side Effects
+
+## PrintF64
+
+Prints a 64-bit float register value as text, with no trailing newline.
+
+**Opcode**: `0x03EB`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **source**: Register holding the value to print (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Side Effects
+
+## PrintBool
+
+Prints a boolean register value as 'true' or 'false', with no trailing newline.
+
+**Opcode**: `0x03EC`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **source**: Register holding the value to print (Type: `Register`, Bytes: `1`)
+
+### Tags
+
+- Side Effects
+
+## PrintStr
+
+Prints a string value held in a register as a heap section index. The section is laid out by StoreConstantArray as [outer length u64][inner length u64][bytes], so the character length is read at offset 8 and the bytes at offset 16.
+
+**Opcode**: `0x03ED`
+
+**Arg Bytes**: 1
+
+### Instruction Details
+
+### Arguments
+
+- **source**: Register holding the string's heap section index (Type: `Register`, Bytes: `1`)
 
 ### Tags
 

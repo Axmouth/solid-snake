@@ -508,6 +508,10 @@ pub enum OpCode {
     PrintI64 = 1001,
     // Prints a single byte as a character, used for separators and newlines.
     PrintByte = 1002,
+    PrintF64 = 1003,
+    PrintBool = 1004,
+    // Prints a string value (register holds its heap section index).
+    PrintStr = 1005,
 
     // Followed by u64 amount of bytes. Stores them to memory pointed to by target register
     // StoreArrayImmediate = 1020,

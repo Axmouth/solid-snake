@@ -184,11 +184,14 @@ in LOWERING.md. An ad-hoc version in the current mega-pass risks double-free and
 The leak is niche (a function with reference locals and an early return; scalar early returns like
 fib's do not leak).
 
-Strings and arrays under RC (the remaining leaky types) want the indirect representation: model
-them as a fixed-size RC object `{length, cap, buffer}` whose `buffer` is a reference field, so the
-existing descriptor and recursive-release path frees the buffer with no new machinery. Inline
-`[len][cap][bytes]` is faster but needs a variable-size/array descriptor kind, so it is a later
-optimization. See `plans/memory/DESCRIPTOR_TABLE.md` and `solid-snake-compiler/plans/INTERFACES.md`.
+Strings under RC (the remaining leaky type; arrays do not exist yet) have a concrete plan in
+`plans/memory/DESCRIPTOR_TABLE.md`. Because strings have no reference fields, the simple inline
+header form works: `[descriptor][refcount][byte length][bytes]`, with no buffer indirection. The
+work is staged as (1) move the layout in `StoreConstantArray`, `PrintStr`, and
+`emit_string_concat`, then (2) include `String` in the three `is_rc` checks. Not started: it is a
+cross-cutting heap-layout change, and `emit_string_concat`'s current length convention (it adds
+eight to the stored length and over-allocates, yet concatenation prints correctly) must be
+understood before changing the layout, so it deserves a focused pass rather than a rushed one.
 
 Escape-analysis elision (drop instead of RC for non-escaping single-owner objects) is the planned
 optimization on top of all this.

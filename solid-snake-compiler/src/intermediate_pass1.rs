@@ -1246,6 +1246,9 @@ pub struct AnalysisContext {
     functions: Vec<TypedIrFunction>,
     /// Return type of the function currently being lowered, used as a hint for `return`.
     current_fn_ret: Option<IntermediateType>,
+    /// Scope id of the function currently being lowered, whose parameters must be released on every
+    /// `return` path (the scope-end drops land after the return and never run). `None` at top level.
+    current_fn_scope: Option<usize>,
     /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
     /// access can resolve forward references.
     struct_table: HashMap<String, StructLayout>,
@@ -1280,6 +1283,7 @@ impl AnalysisContext {
             functions_lenient: Vec::new(),
             functions: Vec::new(),
             current_fn_ret: None,
+            current_fn_scope: None,
             struct_table: HashMap::new(),
         }
     }
@@ -1757,8 +1761,75 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
     result
 }
 
+/// The internal function-table key for a method, mangling the owning type into the name. Method
+/// identifiers cannot contain a dot, so this never collides with a free function. Method calls
+/// compute the same key from the receiver's type.
+pub fn method_fn_name(type_name: &str, method_name: &str) -> String {
+    format!("{type_name}.{method_name}")
+}
+
+/// Hoist methods written in a type body out to top-level functions, so they reuse the whole
+/// function pipeline (registry, `CallFn`, lowering, codegen). Each method becomes a `FunctionDef`
+/// named `Type.method` whose `self` parameter is typed as the owning type. Per the design, a method
+/// is a function whose first parameter is `self`.
+fn hoist_methods(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) -> Vec<ASTNodeContainer> {
+    let mut out: Vec<ASTNodeContainer> = Vec::with_capacity(ast.len());
+    let mut hoisted: Vec<ASTNodeContainer> = Vec::new();
+
+    for node_c in ast {
+        if let ASTNode::StructDef { name, methods, .. } = &node_c.node {
+            for m in methods {
+                let ASTNode::FunctionDef {
+                    name: method_name,
+                    params,
+                    ret,
+                    body,
+                } = &m.node
+                else {
+                    continue;
+                };
+
+                let mut params = params.clone();
+                match params.first_mut() {
+                    Some(p) if p.name == "self" => {
+                        p.ty = IntermediateType::Custom { name: name.clone() };
+                    }
+                    _ => {
+                        ctx.errors.push_error(CompileError::unexpected_error(
+                            format!(
+                                "method '{method_name}' on type '{name}' must take 'self' as its first parameter"
+                            ),
+                            m.span,
+                        ));
+                    }
+                }
+
+                hoisted.push(ASTNodeContainer {
+                    node: ASTNode::FunctionDef {
+                        name: method_fn_name(name, method_name),
+                        params,
+                        ret: ret.clone(),
+                        body: body.clone(),
+                    },
+                    span: m.span,
+                    statement_id: m.statement_id,
+                });
+            }
+        }
+        out.push(node_c.clone());
+    }
+
+    out.extend(hoisted);
+    out
+}
+
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
+
+    // Methods in type bodies become mangled top-level functions before any pass runs, so the rest
+    // of the pipeline treats them as ordinary functions taking `self`.
+    let expanded = hoist_methods(ast, &mut ctx);
+    let ast = &expanded;
 
     collect_struct_decls(ast, &mut ctx);
     collect_function_decls(ast, &mut ctx);
@@ -1774,7 +1845,7 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
 /// forward references. Each struct gets a descriptor id and per-field byte offsets.
 fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     for node_c in ast {
-        if let ASTNode::StructDef { name, fields } = &node_c.node {
+        if let ASTNode::StructDef { name, fields, .. } = &node_c.node {
             if ctx.struct_table.contains_key(name) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("type '{name}' is already defined"),
@@ -2078,6 +2149,87 @@ pub fn flatten_expr_to_var(
             Ok((target, left_instrs))
         }
         ExprKind::Call { callee, args } => {
+            // A call whose callee is a field access is a method call: `receiver.method(args)`.
+            // Resolve it to the receiver type's mangled function and pass the receiver as `self`.
+            if let ExprKind::FieldAccess { base, field } = &callee.kind {
+                let (recv_temp, _) = fresh_temp_var(base, ctx, None);
+                ctx.set_scope_id(recv_temp.id(), ctx.current_scope);
+                let (recv_var, mut all_instrs) =
+                    flatten_expr_to_var(base, ctx, recv_temp, None, statement_id)?;
+
+                let type_name = match ctx.get_type(recv_var.id()) {
+                    IntermediateType::Custom { name } => name,
+                    other => {
+                        return Err(CompileError::unexpected_error(
+                            format!("cannot call method '{field}' on non-object value of type {other}"),
+                            callee.span,
+                        ));
+                    }
+                };
+
+                let mangled = method_fn_name(&type_name, field);
+                let sig = match ctx.function_table.get(&mangled) {
+                    Some(s) => s.clone(),
+                    None => {
+                        return Err(CompileError::unexpected_error(
+                            format!("type '{type_name}' has no method '{field}'"),
+                            callee.span,
+                        ));
+                    }
+                };
+
+                // The signature includes `self`, so the explicit-argument count is one fewer.
+                let explicit = sig.params.len().saturating_sub(1);
+                if args.len() != explicit {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "method '{type_name}.{field}' expects {explicit} argument(s), got {}",
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut arg_vars = Vec::with_capacity(args.len() + 1);
+                let mut temp_args = Vec::new();
+                if recv_var.is_temp() {
+                    temp_args.push(recv_var.clone());
+                }
+                arg_vars.push(recv_var);
+                for (arg, p_ty) in args.iter().zip(sig.params.iter().skip(1)) {
+                    let (temp, _) = fresh_temp_var(arg, ctx, Some(p_ty));
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp.clone(), Some(p_ty), statement_id)?;
+                    all_instrs.extend(instrs);
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                if let Some(ret) = &sig.ret {
+                    ctx.set_type(target.id(), ret.clone(), expr.span);
+                }
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Call {
+                        function_name: mangled,
+                        args: arg_vars,
+                        dest: target.clone(),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
             let fn_name = match &callee.kind {
                 ExprKind::Variable(v) => v.name().to_string(),
                 _ => {
@@ -2418,6 +2570,33 @@ fn emit_assign_var(
     instrs
 }
 
+/// Release the current function's reference-typed parameters before a `return`. The scope-end drops
+/// are emitted after the function body and so land textually after the return, where they never run,
+/// so each return path must release the parameters itself. The value being returned is skipped, since
+/// returning transfers its ownership to the caller. This is the parameter slice of the full
+/// drop-on-all-exits story (locals on early-return paths still wait on the CFG-based pass).
+fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>, span: Span) {
+    let Some(fn_scope) = ctx.current_fn_scope else {
+        return;
+    };
+    let params: Vec<VariableInfo> = ctx.scopes.scopes[fn_scope]
+        .vars
+        .values()
+        .filter(|v| !v.moved && Some(v.id) != returned_id)
+        .cloned()
+        .collect();
+    for v in params {
+        let typ = ctx.get_type(v.id);
+        if matches!(typ, IntermediateType::Custom { .. } | IntermediateType::String) {
+            let var = IRVar::Var {
+                metadata: v.metadata(typ, span),
+            };
+            ctx.ir_output
+                .push(IRInstruction::drop(var, span, usize::MAX, fn_scope));
+        }
+    }
+}
+
 pub fn create_scopes_map_ast(
     ast: &[ASTNodeContainer],
     ctx: &mut AnalysisContext,
@@ -2445,8 +2624,10 @@ pub fn create_scopes_map_ast(
                 let fn_scope = create_new_scope(ctx, false);
                 let parent_scope = ctx.current_scope;
                 let saved_ret = ctx.current_fn_ret.take();
+                let saved_fn_scope = ctx.current_fn_scope.take();
                 ctx.current_scope = fn_scope;
                 ctx.current_fn_ret = ret.clone();
+                ctx.current_fn_scope = Some(fn_scope);
 
                 // Parameters are locals of the function scope, arriving in R1.. at runtime.
                 let mut ir_params = Vec::with_capacity(params.len());
@@ -2484,6 +2665,7 @@ pub fn create_scopes_map_ast(
 
                 ctx.current_scope = parent_scope;
                 ctx.current_fn_ret = saved_ret;
+                ctx.current_fn_scope = saved_fn_scope;
 
                 ctx.functions_lenient.push(IrFunction {
                     id: sig_id,
@@ -2510,6 +2692,7 @@ pub fn create_scopes_map_ast(
                     ) {
                         Ok((ret_var, mut instrs)) => {
                             ctx.ir_output.append(&mut instrs);
+                            emit_return_param_drops(ctx, Some(ret_var.id()), node_c.span);
                             ctx.ir_output.push(IRInstruction {
                                 kind: IRStmt::Return {
                                     value: Some(ret_var),
@@ -2523,6 +2706,7 @@ pub fn create_scopes_map_ast(
                     }
                 }
                 None => {
+                    emit_return_param_drops(ctx, None, node_c.span);
                     ctx.ir_output.push(IRInstruction {
                         kind: IRStmt::Return { value: None },
                         span: node_c.span,

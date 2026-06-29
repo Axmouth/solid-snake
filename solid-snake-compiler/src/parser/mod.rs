@@ -273,7 +273,7 @@ mod tests {
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert_eq!(ast.len(), 1);
         match &ast[0].node {
-            crate::ast::ASTNode::StructDef { name, fields } => {
+            crate::ast::ASTNode::StructDef { name, fields, .. } => {
                 assert_eq!(name, "Point");
                 // Declaration order is preserved.
                 assert_eq!(fields.len(), 2);

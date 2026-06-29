@@ -1242,6 +1242,50 @@ mod codegen_tests {
     }
 
     #[test]
+    fn method_reads_self_field() {
+        let (_, out) = run_src(
+            "type Circle:\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
+        );
+        assert_eq!(out, "9\n");
+    }
+
+    #[test]
+    fn method_calls_do_not_leak_self() {
+        // Calling a method passes the receiver as `self`; the call-site retain must be balanced by
+        // the callee dropping its `self` parameter, so the boxes are freed and the heap stays small.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\n    fn get(self) -> Int:\n        return self.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = b.get()\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected no leak, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn reference_parameter_is_released_by_callee() {
+        // A free function taking a struct must release it on the return path, balancing the
+        // call-site retain, so passing boxes in a loop does not leak.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\nfn first(b: Box) -> Int:\n    return b.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = first(b)\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected no leak, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn method_takes_extra_argument() {
+        let (_, out) = run_src(
+            "type Counter:\n    n: Int\n\n    fn add(self, k: Int) -> Int:\n        return self.n + k\n\nlet c = Counter(10)\nprint(c.add(5))\n",
+        );
+        assert_eq!(out, "15\n");
+    }
+
+    #[test]
     fn struct_holds_and_prints_string_field() {
         // A string lives behind the object header now, so it can be a struct field, retained on
         // construction and read back through the same PrintStr path.

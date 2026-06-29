@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::{error_reporting::CompileError, parser::lexer::token::Token};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ASTNodeContainer {
     pub node: ASTNode,
     pub span: Span,
@@ -471,7 +471,7 @@ impl ExprKind {
 
 pub enum ConstValue {}
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IfGroup {
     pub condition: Expr,
     pub body: Vec<ASTNodeContainer>,
@@ -479,7 +479,7 @@ pub struct IfGroup {
 }
 
 // TODO refactor to struct variants
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ASTNode {
     VarDecl(VarName, Option<Expr>),
     // TODO named
@@ -507,6 +507,9 @@ pub enum ASTNode {
     StructDef {
         name: String,
         fields: Vec<StructField>,
+        /// Methods written in the type body, each a `FunctionDef` with an explicit `self` first
+        /// parameter. They are hoisted to mangled top-level functions during analysis.
+        methods: Vec<ASTNodeContainer>,
     },
     FunctionDef {
         name: String,
@@ -637,12 +640,16 @@ impl ASTNode {
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),
-            ASTNode::StructDef { name, fields } => {
-                let body = fields
+            ASTNode::StructDef { name, fields, methods } => {
+                let mut body = fields
                     .iter()
                     .map(|f| format!("{}    {}: {}", indentation, f.name, f.ty))
                     .collect::<Vec<_>>()
                     .join("\n");
+                for m in methods {
+                    body.push('\n');
+                    body.push_str(&m.node.pretty(indent + 1));
+                }
                 format!("{}type {}:\n{}", indentation, name, body)
             }
             ASTNode::Comment(comment) => format!("#{}", comment),

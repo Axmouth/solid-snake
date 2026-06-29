@@ -1,5 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, Param, Span, StructField, VarName,
+    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, Param, Span, StructField,
+    VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -341,10 +342,10 @@ fn parse_typedef_stmt(
 
     let (name, _) = expect_identifier(stream, "type name")?;
 
-    // A colon starts a nominal struct block `type Point:` with indented `field: type` lines.
-    // Otherwise it is an alias `type Id = <type>`.
+    // A colon starts a nominal struct block `type Point:` with indented `field: type` lines and
+    // optional `fn` methods. Otherwise it is an alias `type Id = <type>`.
     if matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
-        let fields = parse_struct_fields(stream, ctx)?;
+        let (fields, methods) = parse_type_body(stream, ctx)?;
         let span = Span {
             start: start_span.start,
             end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
@@ -352,7 +353,7 @@ fn parse_typedef_stmt(
             column: start_span.column,
         };
         return Ok(ASTNodeContainer {
-            node: ASTNode::StructDef { name, fields },
+            node: ASTNode::StructDef { name, fields, methods },
             span,
             statement_id,
         });
@@ -375,23 +376,31 @@ fn parse_typedef_stmt(
     })
 }
 
-/// Parse a struct body: a colon, then an indented block of `field: type` lines, preserving
-/// declaration order.
-fn parse_struct_fields(
+/// Parse a type body: a colon, then an indented block of `field: type` lines and `fn` methods,
+/// preserving field declaration order. Methods are returned separately as `FunctionDef` nodes with
+/// an explicit `self` parameter, to be hoisted to mangled top-level functions during analysis.
+fn parse_type_body(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
-) -> ParseResult<Vec<StructField>> {
+) -> ParseResult<(Vec<StructField>, Vec<ASTNodeContainer>)> {
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
     stream.expect(&Token::Indent)?;
 
     let mut fields: Vec<StructField> = Vec::new();
+    let mut methods: Vec<ASTNodeContainer> = Vec::new();
     loop {
         while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
             stream.next();
         }
         if consume_if(stream, &Token::Dedent).is_some() || stream.at_end() {
             break;
+        }
+
+        // A `fn` line is a method; everything else is a `field: type` line.
+        if matches!(stream.peek().map(|t| t.node), Some(Token::Fn)) {
+            methods.push(parse_fn_def(stream, ctx)?);
+            continue;
         }
 
         let (field, field_span) = expect_identifier(stream, "field name")?;
@@ -412,7 +421,7 @@ fn parse_struct_fields(
         consume_if(stream, &Token::Newline);
     }
 
-    Ok(fields)
+    Ok((fields, methods))
 }
 
 fn parse_return_stmt(
@@ -494,8 +503,14 @@ fn parse_params(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseRe
 
     loop {
         let (name, name_span) = expect_identifier(stream, "parameter name")?;
-        stream.expect(&Token::Colon)?;
-        let ty = parse_type(stream, ctx);
+        // A method's first parameter may be a bare `self` with no annotation; its type is the
+        // enclosing type, filled in when the method is hoisted out of the type body.
+        let ty = if name == "self" && !matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
+            IntermediateType::Indeterminate
+        } else {
+            stream.expect(&Token::Colon)?;
+            parse_type(stream, ctx)
+        };
         params.push(Param {
             name,
             ty,

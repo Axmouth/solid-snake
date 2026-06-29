@@ -4,8 +4,12 @@ use crate::{
     define_instruction,
     executor::{
         ext::VmExecutionError,
-        interpreted::implimentation::{CallFrame, INITIAL_FRAMES_CAPACITY, VmInterpretedExecutor},
+        interpreted::{
+            builtins::dispatch_builtin,
+            implimentation::{CallFrame, INITIAL_FRAMES_CAPACITY, VmInterpretedExecutor},
+        },
     },
+    opcodes::{FUNC_BUILTIN_FLAG, NULL_FUNC_ID},
 };
 
 define_instruction!(
@@ -94,6 +98,16 @@ pub fn callfn(
     args: CallFnArgs,
 ) -> Result<(), VmExecutionError> {
     let (func_id,) = args;
+
+    // A builtin or host function rides this same opcode, selected by the top id bit. It runs in the
+    // caller's frame (no frame push), reading args from R1.. and writing R0. See plans/BUILTIN_FUNCS.
+    if func_id == NULL_FUNC_ID {
+        return Err(VmExecutionError::InvalidFunctionId);
+    }
+    if func_id & FUNC_BUILTIN_FLAG != 0 {
+        return dispatch_builtin(executor, func_id & !FUNC_BUILTIN_FLAG);
+    }
+
     let func_id = func_id as usize;
 
     let meta = executor

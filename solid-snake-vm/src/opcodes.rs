@@ -15,6 +15,41 @@ use crate::executor::interpreted::{
 use crate::{RegisterType, VmInterpretedExecutor};
 use crate::docs::InstructionDocsEntry;
 
+/// Builtin and host functions ride the ordinary `CallFn` opcode rather than getting dedicated
+/// opcodes (see `plans/BUILTIN_FUNCS.md`). The function id space is partitioned by its top bit: an
+/// id with `FUNC_BUILTIN_FLAG` set is a builtin, and the low bits index the builtin registry below.
+/// An id with the bit clear is a user or library function, looked up in the function table. This
+/// leaves 2^63 ids on each side, so neither side has a practical ceiling.
+pub const FUNC_BUILTIN_FLAG: u64 = 1 << 63;
+
+/// Reserved id for an absent or uninitialized call target. Distinct from any user function (which
+/// start at zero) and from any builtin (the registry is small), so a call through it is always an
+/// error rather than a wild jump.
+pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
+
+/// The builtin function registry: a stable ABI shared by the compiler and the VM, like syscall
+/// numbers. The compiler emits `CallFn(BuiltinFn::X.id())` and the VM dispatches on the same index.
+/// Values are deliberate and must not be renumbered, only appended to. Categories are banded so the
+/// set stays legible as it grows (io, then fs, net, time, and so on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+#[repr(u64)]
+pub enum BuiltinFn {
+    /// Write raw bytes to the output sink: R1 = heap section index, R2 = byte offset, R3 = length.
+    Write = 0,
+}
+
+impl BuiltinFn {
+    /// The full function id this builtin is called by, with the builtin flag set.
+    pub fn id(self) -> u64 {
+        FUNC_BUILTIN_FLAG | (self as u64)
+    }
+
+    /// Recover a builtin from the low (index) bits of a function id, if it names one.
+    pub fn from_index(index: u64) -> Option<Self> {
+        Self::try_from(index).ok()
+    }
+}
+
 // TODO: autogenerate docs?
 #[derive(Debug, DecodedInstructionEnum, TryFromPrimitive, EnumString, PartialEq, Clone, Copy)]
 #[repr(u16)]

@@ -1,4 +1,8 @@
-use crate::ast::{ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, Param, Span, VarName};
+use std::collections::BTreeMap;
+
+use crate::ast::{
+    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, Param, Span, VarName,
+};
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
 use crate::parser::expression::parse_expr;
@@ -333,9 +337,15 @@ fn parse_typedef_stmt(
     let start_span = stream.expect(&Token::TypeDef)?;
 
     let (name, _) = expect_identifier(stream, "type name")?;
-    consume_if(stream, &Token::Assign);
 
-    let ty = parse_type(stream, ctx);
+    // Two forms: a pythonic struct block `type Point:` with indented `field: type` lines, or an
+    // alias `type Id = <type>`.
+    let ty = if matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
+        parse_struct_body(stream, ctx)?
+    } else {
+        consume_if(stream, &Token::Assign);
+        parse_type(stream, ctx)
+    };
 
     let span = Span {
         start: start_span.start,
@@ -349,6 +359,41 @@ fn parse_typedef_stmt(
         span,
         statement_id,
     })
+}
+
+/// Parse a struct body: a colon, then an indented block of `field: type` lines. Produces an
+/// object type whose properties are the fields.
+fn parse_struct_body(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<IntermediateType> {
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    stream.expect(&Token::Indent)?;
+
+    let mut props = BTreeMap::new();
+    loop {
+        while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
+            stream.next();
+        }
+        if consume_if(stream, &Token::Dedent).is_some() || stream.at_end() {
+            break;
+        }
+
+        let (field, field_span) = expect_identifier(stream, "field name")?;
+        stream.expect(&Token::Colon)?;
+        let ty = parse_type(stream, ctx);
+        if props.insert(field.clone(), ty).is_some() {
+            return Err(ParseError::new(
+                field_span,
+                format!("duplicate field '{field}'"),
+            ));
+        }
+
+        consume_if(stream, &Token::Newline);
+    }
+
+    Ok(IntermediateType::Object { properties: props })
 }
 
 fn parse_return_stmt(

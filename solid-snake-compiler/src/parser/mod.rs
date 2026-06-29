@@ -260,6 +260,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_struct_declaration() {
+        let preprocessed =
+            preprocess_indentation("type Point:\n    x: Int\n    y: Int\n").unwrap();
+        let tokens: Vec<Spanned<Token>> = lex(&preprocessed.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, errors) = parse_program(&mut stream);
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(ast.len(), 1);
+        match &ast[0].node {
+            crate::ast::ASTNode::TypeDefinition {
+                name,
+                ty: crate::ast::IntermediateType::Object { properties },
+            } => {
+                assert_eq!(name, "Point");
+                assert_eq!(properties.get("x"), Some(&crate::ast::IntermediateType::Int));
+                assert_eq!(properties.get("y"), Some(&crate::ast::IntermediateType::Int));
+            }
+            other => panic!("expected a struct TypeDefinition, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_simple_var_decl() {
         let input = "let x = 42\n";
         let (actual, errors) = parse_and_pretty(input);

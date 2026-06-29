@@ -135,6 +135,12 @@ impl VmHeap {
             memory_sections: Vec::new(),
         }
     }
+
+    /// Number of allocated section slots, including freed-and-reusable ones. Stays flat when
+    /// allocations are freed and reused, so it is a proxy for whether memory is being reclaimed.
+    pub fn section_count(&self) -> usize {
+        self.memory_sections.len()
+    }
 }
 
 impl VmHeapExt for VmHeap {
@@ -462,6 +468,11 @@ impl VmInterpretedExecutor {
 
     pub fn heap(&self) -> &VmHeap {
         &self.heap
+    }
+
+    /// Number of heap section slots, for tests checking that memory is reclaimed.
+    pub fn heap_section_count(&self) -> usize {
+        self.heap.section_count()
     }
 
     pub fn heap_mut(&mut self) -> &mut VmHeap {

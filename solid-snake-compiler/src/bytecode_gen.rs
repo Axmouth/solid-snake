@@ -510,6 +510,33 @@ fn lower_expr_to_bytecode_stage_one(
     Ok(instructions)
 }
 
+/// Whether a value of this type is a reference-counted heap object. Only nominal structs for now:
+/// strings and arrays use a separate heap layout without a refcount header, so RCing them would
+/// corrupt their bytes. They leak until unified under the object header.
+fn is_rc(typ: &ProcessedType) -> bool {
+    matches!(typ, ProcessedType::Custom { .. })
+}
+
+/// The memory-management glue for a value of a given type, in the style of drop glue or a
+/// value-witness table: the type itself decides what retaining or releasing it requires, so every
+/// call site asks here rather than repeating the reference-vs-scalar decision. Scalars emit
+/// nothing; compound types (nested references, strings, arrays) extend these as they gain heap
+/// representation.
+///
+/// `emit_retain` is what to emit when a new reference to a value is created (a clone).
+fn emit_retain(typ: &ProcessedType, reg: u8, out: &mut Vec<UnprocessedInstruction>) {
+    if is_rc(typ) {
+        out.push(UnprocessedInstruction::IncRef((reg.into(),)));
+    }
+}
+
+/// What to emit when a reference to a value goes away (a cleanup).
+fn emit_release(typ: &ProcessedType, reg: u8, out: &mut Vec<UnprocessedInstruction>) {
+    if is_rc(typ) {
+        out.push(UnprocessedInstruction::DecRef((reg.into(),)));
+    }
+}
+
 /// Lower one flat IR body to stage-one bytecode, without a prologue or terminator. The caller
 /// supplies the register allocator (one per frame), the shared constant pool, and the
 /// name-to-id map used to resolve calls.
@@ -527,9 +554,18 @@ fn lower_body(
                 instructions.extend_from_slice(&instrs);
                 let instrs = lower_expr_to_bytecode_stage_one(value, reg, reg_alloc, constants)?;
                 instructions.extend_from_slice(&instrs);
+                // Aliasing (`q = p`) creates another reference to the same value.
+                if matches!(value, TypedIRExpr::Var(_)) {
+                    emit_retain(target.typ(), reg, &mut instructions);
+                }
             }
             TypedIRStmt::Drop { target } => {
-                // TODO logic to Deallocate heap types
+                // Releasing a reference at end of life, freeing the object at zero.
+                if is_rc(target.typ()) {
+                    let (reg, instrs) = get_var_register(target.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    emit_release(target.typ(), reg, &mut instructions);
+                }
                 reg_alloc.free(target.id());
             }
             TypedIRStmt::Jump { target } => {
@@ -575,6 +611,9 @@ fn lower_body(
                     let arg_reg = (i as u8) + 1;
                     instructions
                         .push(UnprocessedInstruction::MoveU64((arg_reg.into(), reg.into())));
+                    // The callee owns its parameters and drops them, so an argument gets an extra
+                    // reference here to balance that drop.
+                    emit_retain(arg.typ(), reg, &mut instructions);
                 }
                 instructions.push(UnprocessedInstruction::CallFn((func_id,)));
                 // The return value comes back in R0.
@@ -706,6 +745,8 @@ fn lower_body(
                     off_scratch.into(),
                 )));
                 reg_alloc.scratch_pool.give_back(off_scratch);
+                // Reading a field out into `dest` creates a new reference to it.
+                emit_retain(dest.typ(), dreg, &mut instructions);
             }
             TypedIRStmt::FieldSet {
                 base,
@@ -729,6 +770,9 @@ fn lower_body(
                     off_scratch.into(),
                 )));
                 reg_alloc.scratch_pool.give_back(off_scratch);
+                // Storing into a field makes the field hold a reference to the value. The old
+                // value is not released yet (no recursive free), so it leaks for now.
+                emit_retain(value.typ(), vreg, &mut instructions);
             }
             TypedIRStmt::Return { value } => {
                 if let Some(var) = value {
@@ -1037,6 +1081,19 @@ mod codegen_tests {
     fn unary_negation_and_not() {
         let (_, out) = run_src("let a = 5\nlet b = -a\nlet t = 1 < 2\nlet f = not t\nprint(b)\nprint(f)\n");
         assert_eq!(out, "-5\nfalse\n");
+    }
+
+    #[test]
+    fn rc_frees_dropped_structs() {
+        // Each iteration allocates a Box and lets it drop at the loop body's scope end. With RC
+        // the section is freed and reused, so the heap stays tiny rather than growing to 50.
+        let (vm, _) =
+            run_src("type Box:\n    v: Int\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    i = i + 1\n");
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected reuse, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

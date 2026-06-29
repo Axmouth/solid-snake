@@ -72,14 +72,15 @@ uses a recursive `fib`, a `while` loop, and `print`. Pieces that landed for it:
   Chosen over a channel because the WASM target is single-threaded; the `Forward` callback is the
   streaming hook for JS. The CLI uses `Stdout` (live), tests use `Buffer` and assert the text.
 
-### Known string-layout inconsistency (pre-existing, flag before relying on strings)
+### String heap layout (unified, `36d5d83`)
 
-`StoreConstantArray` wraps a constant in its own length prefix, so a string *literal*'s heap
-section is `[outer len u64][inner len u64][bytes]` (char length at offset 8, bytes at offset 16),
-which is what `PrintStr` reads. But `emit_string_concat` produces `[len u64][bytes]` (length at
-0, bytes at 8). So a concatenated string has a different layout than a literal, and `PrintStr`
-would misread a concat result. Unify the string representation before leaning on strings harder;
-this is part of the memory/descriptors work.
+Strings are `[byte length: u64][bytes]` on the heap, whatever their origin. The compiler no
+longer adds its own length prefix to string constants; `StoreConstantArray`'s byte-length header
+is the single prefix, matching what `emit_string_concat` already produces. `PrintStr` reads
+length at offset 0 and bytes at offset 8. This also fixed concatenation of string literals,
+which previously misread the old double prefix (test `prints_concatenated_string`). The stored
+length is byte length; char-count semantics are a separate higher-level concern for later. When
+heap objects get real descriptors, this header becomes part of that scheme.
 
 ## Next focus: web demo (WASM)
 

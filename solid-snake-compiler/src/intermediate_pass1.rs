@@ -194,12 +194,16 @@ impl IrInstruction<IntermediateType> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     Print,
+    ReadLine,
+    ReadInt,
 }
 
 impl Builtin {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "print" => Some(Builtin::Print),
+            "read_line" => Some(Builtin::ReadLine),
+            "read_int" => Some(Builtin::ReadInt),
             _ => None,
         }
     }
@@ -207,6 +211,8 @@ impl Builtin {
     pub fn name(&self) -> &'static str {
         match self {
             Builtin::Print => "print",
+            Builtin::ReadLine => "read_line",
+            Builtin::ReadInt => "read_int",
         }
     }
 
@@ -215,6 +221,17 @@ impl Builtin {
     pub fn arity(&self) -> Option<usize> {
         match self {
             Builtin::Print => None,
+            Builtin::ReadLine | Builtin::ReadInt => Some(0),
+        }
+    }
+
+    /// The value a builtin returns, or `None` if it is effect-only. A returning builtin can appear
+    /// in expression position (`let x = read_int()`), an effect-only one only as a statement.
+    pub fn ret_type(&self) -> Option<IntermediateType> {
+        match self {
+            Builtin::Print => None,
+            Builtin::ReadLine => Some(IntermediateType::String),
+            Builtin::ReadInt => Some(IntermediateType::Int),
         }
     }
 }
@@ -298,6 +315,9 @@ pub enum IrStmt<Ty> {
     CallBuiltin {
         builtin: Builtin,
         args: Vec<IrVar<Ty>>,
+        /// Where the builtin's return value goes, for a value-returning builtin in expression
+        /// position. `None` for effect-only builtins like `print` and for discarded results.
+        dest: Option<IrVar<Ty>>,
     },
     // Allocate a struct object and store its fields. Offsets and size are baked in at lowering so
     // codegen needs no type context.
@@ -353,7 +373,10 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
                 }
                 write!(f, ")")
             }
-            IrStmt::CallBuiltin { builtin, args } => {
+            IrStmt::CallBuiltin { builtin, args, dest } => {
+                if let Some(dest) = dest {
+                    write!(f, "{} = ", dest)?;
+                }
                 write!(f, "{}(", builtin.name())?;
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
@@ -437,12 +460,13 @@ impl IrStmt<IntermediateType> {
                     .collect::<Result<Vec<_>, _>>()?,
                 dest: dest.try_to_typed_ir_var(ctx)?,
             }),
-            IRStmt::CallBuiltin { builtin, args } => Ok(TypedIRStmt::CallBuiltin {
+            IRStmt::CallBuiltin { builtin, args, dest } => Ok(TypedIRStmt::CallBuiltin {
                 builtin: *builtin,
                 args: args
                     .iter()
                     .map(|a| a.try_to_typed_ir_var(ctx))
                     .collect::<Result<Vec<_>, _>>()?,
+                dest: dest.as_ref().map(|d| d.try_to_typed_ir_var(ctx)).transpose()?,
             }),
             IRStmt::StructNew {
                 dest,
@@ -1557,9 +1581,12 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
                 sync_irvar_type(dest, ctx);
             }
 
-            IRStmt::CallBuiltin { args, .. } => {
+            IRStmt::CallBuiltin { args, dest, .. } => {
                 for arg in args {
                     sync_irvar_type(arg, ctx);
+                }
+                if let Some(dest) = dest {
+                    sync_irvar_type(dest, ctx);
                 }
             }
 
@@ -2061,6 +2088,67 @@ pub fn flatten_expr_to_var(
                 }
             };
 
+            // A call to a value-returning builtin (for example `read_int()`) lowers to a
+            // `CallBuiltin` with a destination, typed from the builtin's return.
+            if let Some(builtin) = Builtin::from_name(&fn_name) {
+                let Some(ret) = builtin.ret_type() else {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "'{}' does not return a value and cannot be used in an expression",
+                            builtin.name()
+                        ),
+                        expr.span,
+                    ));
+                };
+                if let Some(arity) = builtin.arity() {
+                    if args.len() != arity {
+                        return Err(CompileError::unexpected_error(
+                            format!(
+                                "'{}' expects {} argument(s), got {}",
+                                builtin.name(),
+                                arity,
+                                args.len()
+                            ),
+                            expr.span,
+                        ));
+                    }
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::with_capacity(args.len());
+                let mut temp_args = Vec::new();
+                for arg in args {
+                    let (temp, _) = fresh_temp_var(arg, ctx, None);
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp.clone(), None, statement_id)?;
+                    all_instrs.extend(instrs);
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                ctx.set_type(target.id(), ret, expr.span);
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::CallBuiltin {
+                        builtin,
+                        args: arg_vars,
+                        dest: Some(target.clone()),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
             // A call whose callee names a type is struct construction, not a function call.
             if let Some(layout) = ctx.struct_layout(&fn_name).cloned() {
                 if args.len() != layout.fields.len() {
@@ -2279,6 +2367,7 @@ fn lower_builtin_call(
         kind: IRStmt::CallBuiltin {
             builtin,
             args: arg_vars,
+            dest: None,
         },
         span: call_expr.span,
         statement_id,

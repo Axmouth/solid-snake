@@ -17,7 +17,8 @@ use error_reporting::report_error;
 use runner::compile;
 
 use solid_snake_vm::executor::{
-    ext::VmExecutorExt, interpreted::implimentation::VmInterpretedExecutor,
+    ext::VmExecutorExt,
+    interpreted::implimentation::{InputSource, VmInterpretedExecutor},
 };
 
 const DEFAULT_SCRIPT: &str = "./test_data/test.ss";
@@ -99,6 +100,8 @@ fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
     vm.set_descriptors(compiled.descriptors);
+    // The read builtins draw from real stdin on the CLI.
+    vm.set_input(InputSource::Stdin);
 
     let processed = match vm.preprocess_bytecode(&compiled.bytecode) {
         Ok(p) => p,

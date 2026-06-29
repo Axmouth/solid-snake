@@ -631,7 +631,21 @@ fn lower_body(
                 instructions.extend_from_slice(&instrs);
                 instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
             }
-            TypedIRStmt::CallBuiltin { builtin, args } => match builtin {
+            TypedIRStmt::CallBuiltin { builtin, args, dest } => match builtin {
+                Builtin::ReadLine | Builtin::ReadInt => {
+                    // Value-returning, zero-argument builtins: dispatch and capture R0 into dest.
+                    let writer = match builtin {
+                        Builtin::ReadLine => BuiltinFn::ReadLine,
+                        Builtin::ReadInt => BuiltinFn::ReadInt,
+                        Builtin::Print => unreachable!(),
+                    };
+                    instructions.push(UnprocessedInstruction::CallFn((writer.id(),)));
+                    if let Some(dest) = dest {
+                        let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
+                        instructions.extend_from_slice(&instrs);
+                        instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
+                    }
+                }
                 Builtin::Print => {
                     // Variadic: each argument printed by type, separated by spaces, with one
                     // trailing newline (Python-style). Each piece is a builtin call: the value goes
@@ -1062,12 +1076,19 @@ mod codegen_tests {
     use crate::parser::statement::parse_program;
     use crate::preprocessor::preprocess_indentation;
     use solid_snake_vm::executor::ext::VmExecutorExt;
-    use solid_snake_vm::executor::interpreted::implimentation::{OutputSink, VmInterpretedExecutor};
+    use solid_snake_vm::executor::interpreted::implimentation::{
+        InputSource, OutputSink, VmInterpretedExecutor,
+    };
     use solid_snake_vm::opcodes::DecodedInstruction;
 
     /// Compile a source string through the full pipeline and run it with output captured into a
     /// buffer. Returns the VM (the call result lives in R0) and the captured output as text.
     fn run_src(src: &str) -> (VmInterpretedExecutor, String) {
+        run_src_with_input(src, "")
+    }
+
+    /// Like `run_src`, but with `input` fed to the read builtins through an input buffer.
+    fn run_src_with_input(src: &str, input: &str) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
             .into_iter()
@@ -1091,6 +1112,10 @@ mod codegen_tests {
 
         let mut vm = VmInterpretedExecutor::new(None);
         vm.set_output(OutputSink::Buffer(Vec::new()));
+        vm.set_input(InputSource::Buffer {
+            data: input.as_bytes().to_vec(),
+            pos: 0,
+        });
         vm.set_constants(constants);
         vm.set_functions(metas);
         vm.set_descriptors(ctx.descriptors());
@@ -1201,6 +1226,19 @@ mod codegen_tests {
             "type Point:\n    x: Int\n    y: Int\n\nlet p = Point(3, 4)\nprint(p.x)\nprint(p.y)\np.x = p.x + p.y\nprint(p.x)\n",
         );
         assert_eq!(out, "3\n4\n7\n");
+    }
+
+    #[test]
+    fn read_int_is_not_folded_and_drives_runtime_arithmetic() {
+        // read_int comes from input, so it cannot be constant folded: the addition runs at runtime.
+        let (_, out) = run_src_with_input("let x = read_int()\nprint(x + 1)\n", "41\n");
+        assert_eq!(out, "42\n");
+    }
+
+    #[test]
+    fn read_line_returns_a_printable_string() {
+        let (_, out) = run_src_with_input("let s = read_line()\nprint(s)\n", "hello\n");
+        assert_eq!(out, "hello\n");
     }
 
     #[test]

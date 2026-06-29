@@ -31,11 +31,17 @@ type Point:
     y: Int
 ```
 
-Construction with named fields (clearer than positional, and order-independent):
+Construction reuses call syntax rather than a brace literal, to stay close to Python and to reuse
+the existing call parser:
 
 ```text
-let p = Point { x: 1, y: 2 }
+let p = Point(1, 2)
 ```
+
+A call whose callee names a type is construction; a call whose callee names a function is an
+ordinary call. Lowering tells them apart by looking the name up in the type table versus the
+function table, so no new parser rule is needed for positional construction. Keyword arguments
+(`Point(x=1, y=2)`) are a later, more pythonic addition that requires named-argument parsing.
 
 Field read and write:
 
@@ -44,11 +50,11 @@ let a = p.x
 p.y = 5
 ```
 
-Field access and field assignment are the two new parser pieces. Access is a postfix `.field` in
-the expression parser, which currently handles only call postfix; this extends that loop. Field
-assignment extends the assignment statement so the left side can be a field path, not only a bare
-variable (the `parse_expr_or_assignment` split makes this natural: parse an expression, and if `=`
-follows, require the left to be an assignable place, a variable or a field access).
+Field access is a postfix `.field` in the expression parser, which currently handles only the call
+postfix, so this extends that loop. Field assignment extends the assignment statement so the left
+side can be an assignable place (a variable or a field access), not only a bare variable. The
+existing `parse_expr_or_assignment` structure makes this natural: parse an expression, and if `=`
+follows, require the left to be an assignable place.
 
 ### Value versus reference semantics
 
@@ -66,8 +72,8 @@ invisible optimization (see the memory section), not as a user-visible distincti
 
 ### Heap layout and the object header
 
-A struct instance is a heap section. Generalize the string layout (`[byte length: u64][bytes]`,
-see the string-layout note in HANDOFF) into a typed object header:
+A struct instance is a heap section. Generalize the string heap layout (`[byte length: u64][bytes]`)
+into a typed object header:
 
 ```text
 [ descriptor id: u32 | refcount: u32 ][ field 0 ][ field 1 ] ...
@@ -85,18 +91,18 @@ in RC.
 
 ## Descriptors
 
-Descriptors are the substrate that makes objects work for both the VM and the language (the idea
-reconstructed earlier: part VM-legible metadata, part language-defined meaning). A type descriptor
-carries, at minimum:
+Descriptors are the substrate that makes objects work for both the VM and the language: partly
+VM-legible metadata (layout, which fields are references) and partly metadata the language gives
+meaning to (finalizers, type identity). A type descriptor carries, at minimum:
 
 - Size and field layout (offsets and types), for construction and access.
 - Which fields are references, so the cycle collector can trace them and RC can release them.
 - A finalizer/destructor hook, run when the object is freed (the language gives it meaning, for
   example closing a handle), kept optional so most types pay nothing.
 
-This is the natural home for the string header too, and it ties into the function registry
-already built (`FuncId`, the VM function table): function descriptors and type descriptors are the
-same kind of registry, one for code and one for data.
+This is the natural home for the string header too. Type descriptors and the function registry
+(`FuncId`, the VM function table) are the same kind of construct: a table the runtime indexes by
+id, one for data and one for code.
 
 ## Interfaces
 
@@ -204,14 +210,14 @@ someone does want to be deliberate.
   a vtable indirection.
 - RC needs increment/decrement operations on reference values and a release path that consults the
   descriptor. The cycle collector is a larger runtime piece (its own plan under `plans/memory/`).
-- The fat-frame and arg-register limits (HANDOFF) interact here: passing `self` plus arguments
-  should fit the widened arg region planned for the function ABI.
+- Passing `self` plus arguments must fit the calling convention's argument registers. The
+  argument count is currently capped (see CODEGEN.md), so method arity interacts with that limit.
 
 ## Suggested phasing
 
 1. Structs only: declaration, construction, field read and write, lowering to heap objects with a
-   header and a descriptor id. Naive or no RC at first (leak, like early strings did), to keep the
-   step small and testable.
+   header and a descriptor id. Naive or no RC at first (accepting a leak), to keep the step small
+   and testable.
 2. Type descriptors: the descriptor table, field layout, reference-field marking, optional
    finalizer. Generalize the string header into this.
 3. RC on objects: inc/dec on share and drop, release via descriptor. Measure.
@@ -220,14 +226,15 @@ someone does want to be deliberate.
 6. Cycle collection.
 7. RC-elision and small-object value optimization (the Ante-inspired invisible optimizations).
 
-Each step is shippable and testable on its own, the way functions and print were.
+Each step is shippable and testable on its own.
 
 ## Open questions
 
 - Value versus reference structs: start reference-only (recommended), or allow value structs from
   the start. Affects the whole model.
-- Construction syntax: named fields `Point { x: 1, y: 2 }` versus positional `Point(1, 2)`.
-  Named recommended.
+- Construction syntax: positional `Point(1, 2)` reuses call syntax and is the starting point;
+  keyword arguments `Point(x=1, y=2)` are the more pythonic target and need named-argument
+  parsing. Declaration syntax (`type Point:`) is also open to revisiting for a more pythonic feel.
 - Interface dispatch default and when dynamic dispatch is worth its representation cost.
 - How much of generics to take on, and monomorphization versus dictionary passing.
 - Descriptor format and whether the refcount lives in the header or a side table.

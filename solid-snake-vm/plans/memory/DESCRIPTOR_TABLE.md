@@ -132,20 +132,29 @@ descriptor id is a reserved sentinel for strings (an id with no registered descr
 because release falls back to no reference fields and just frees, but a registered empty-ref
 descriptor is cleaner).
 
-Changes, staged so the risky concat rewrite is isolated and tested:
+Live paths are smaller than expected. Literal concatenation is constant-folded at compile time
+(even through variable const-propagation), so it becomes a single `StoreConstantArray`, and genuine
+runtime concatenation is currently unreachable. So `emit_string_concat` is dead on every reachable
+path and is not a rewrite risk. The only live string paths are `StoreConstantArray` (creation) and
+`PrintStr` (reading).
 
-1. Layout move (still leaking, RC-ready): rewrite `StoreConstantArray` (string literal creation)
-   and `PrintStr` to the headered offsets, and rewrite `emit_string_concat` to read inputs at
-   16/24, write the header, and copy bytes at 24. Test literal print and concatenation first.
+Changes:
+
+1. Layout move: `StoreConstantArray` writes the headered layout, `PrintStr` reads length at 16 and
+   bytes at 24. Strings get the sentinel descriptor id. `emit_string_concat` is dead, so update it
+   for consistency or leave it with a note until runtime concatenation is enabled.
 2. RC activation: include `ProcessedType::String` in the three `is_rc` checks (codegen retain and
    release, DCE drop retention, descriptor ref-field filter), so strings are retained, released,
-   and freed, and a struct holding a string releases it recursively. Test a string-in-a-loop and a
-   string field freeing.
+   and freed, and a struct holding a string releases it recursively.
 
-Open question to resolve first: `emit_string_concat`'s current length convention. It increments
-the total by eight before storing it and over-allocates, yet `"foo" + "bar"` prints exactly
-`foobar`. Understand that fully before changing the layout, or the rewrite risks silent corruption.
-This is why it is a focused pass, not an end-of-session change.
+Test targets, both working today: a string field in a struct (`type Box: s: String`,
+`print(b.s)` prints its value), for recursive free, and a string created in a loop, for the leak
+being closed.
+
+Note: the string type keyword is `String` (not `Str`, which parses as an unknown nominal type).
+Broader string support beyond literals, variables, fields, and printing (runtime concatenation,
+string parameters) has separate gaps to close, but they do not block bringing the working string
+paths under RC.
 
 ## First slice
 

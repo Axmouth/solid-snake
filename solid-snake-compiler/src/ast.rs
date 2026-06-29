@@ -293,6 +293,17 @@ impl Expr {
         }
     }
 
+    pub fn field_access(base: Expr, field: String, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::FieldAccess {
+                base: Box::new(base),
+                field,
+            },
+            span,
+            statement_id,
+        }
+    }
+
     pub fn invalid(span: Span, statement_id: usize) -> Self {
         Self {
             kind: ExprKind::Invalid,
@@ -334,6 +345,7 @@ impl Expr {
                 let args = args.iter().map(|a| a.pretty()).collect::<Vec<_>>().join(", ");
                 format!("{}({})", callee.pretty(), args)
             }
+            ExprKind::FieldAccess { base, field } => format!("{}.{}", base.pretty(), field),
             ExprKind::Invalid => "<error>".to_string(),
             ExprKind::Number(n) => n.clone(),
             ExprKind::UInt(u) => u.to_string(),
@@ -365,6 +377,10 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    FieldAccess {
+        base: Box<Expr>,
+        field: String,
+    },
     Invalid,
 }
 
@@ -386,6 +402,7 @@ impl ExprKind {
                 left.kind.is_const() && right.kind.is_const()
             }
             ExprKind::Call { .. } => false,
+            ExprKind::FieldAccess { .. } => false,
             Self::Invalid => false,
         }
     }
@@ -468,6 +485,12 @@ pub enum ASTNode {
     VarDecl(VarName, Option<Expr>),
     // TODO named
     Assignment(VarName, Expr), // assignment = name = expr (we keep expr simple for now)
+    // Assignment to a struct field: `object.field = value`.
+    FieldAssign {
+        object: Expr,
+        field: String,
+        value: Expr,
+    },
     // An expression evaluated for its effect, such as a call: `print(x)`.
     ExprStmt(Expr),
     IfStmt {
@@ -533,6 +556,17 @@ impl ASTNode {
             ASTNode::Assignment(name, expr) => {
                         format!("{}{} = {}", indentation, name.name, expr.pretty())
                     }
+            ASTNode::FieldAssign {
+                object,
+                field,
+                value,
+            } => format!(
+                "{}{}.{} = {}",
+                indentation,
+                object.pretty(),
+                field,
+                value.pretty()
+            ),
             ASTNode::ExprStmt(expr) => format!("{}{}", indentation, expr.pretty()),
             ASTNode::IfStmt {
                         if_block,
@@ -769,6 +803,10 @@ pub enum ProcessedType {
     Indirect {
         target: Box<ProcessedType>,
     },
+    // A nominal type (struct), referenced by name. A value of this type is a heap handle.
+    Custom {
+        name: String,
+    },
     Byte,
 }
 
@@ -787,6 +825,7 @@ impl std::fmt::Display for ProcessedType {
             ProcessedType::Tuple { inner: _ } => write!(f, "()"),
             ProcessedType::Indirect { target } => write!(f, "->{}", target),
             ProcessedType::Enum { variants } => write!(f, "|"),
+            ProcessedType::Custom { name } => write!(f, "{}", name),
             ProcessedType::Byte => write!(f, "b"),
         }
     }
@@ -805,8 +844,7 @@ impl IntermediateType {
             IntermediateType::Int => Ok(ProcessedType::Int),
             IntermediateType::UInt => Ok(ProcessedType::UInt),
             IntermediateType::Float => Ok(ProcessedType::Float),
-            // TODO
-            IntermediateType::Custom { name } => todo!(),
+            IntermediateType::Custom { name } => Ok(ProcessedType::Custom { name: name.clone() }),
             IntermediateType::Array { inner } => Ok(ProcessedType::Array {
                         inner: Box::new(inner.try_to_processed(span)?),
                     }),
@@ -954,6 +992,7 @@ impl IntermediateType {
                     .try_apply_type_hint(&(Self::type_from_expr(right)?), left.span)
             }
             ExprKind::Call { .. } => Ok(Self::Indeterminate),
+            ExprKind::FieldAccess { .. } => Ok(Self::Indeterminate),
             ExprKind::Invalid => Ok(Self::Indeterminate),
         }
     }

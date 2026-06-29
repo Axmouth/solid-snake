@@ -1,5 +1,5 @@
 use crate::ast::{BinaryOp, Expr, Span, UnaryOp};
-use crate::parser::combinator::{consume_if, sep_by1};
+use crate::parser::combinator::{consume_if, expect_identifier, sep_by1};
 use crate::parser::lexer::token::Token;
 use crate::parser::{ParseError, ParseResult, TokenStream};
 
@@ -192,23 +192,38 @@ fn parse_postfix(
     ctx: &mut ParseContext,
     mut expr: Expr,
 ) -> ParseResult<Expr> {
-    while matches!(stream.peek().map(|t| t.node), Some(Token::LParen)) {
-        stream.expect(&Token::LParen)?;
+    loop {
+        match stream.peek().map(|t| t.node) {
+            Some(Token::LParen) => {
+                stream.expect(&Token::LParen)?;
 
-        let (args, close_span) = if let Some(close) = consume_if(stream, &Token::RParen) {
-            (Vec::new(), close)
-        } else {
-            let args = sep_by1(&Token::Comma, parse_expr, stream, ctx)?;
-            let close = stream.expect(&Token::RParen)?;
-            (args, close)
-        };
+                let (args, close_span) = if let Some(close) = consume_if(stream, &Token::RParen) {
+                    (Vec::new(), close)
+                } else {
+                    let args = sep_by1(&Token::Comma, parse_expr, stream, ctx)?;
+                    let close = stream.expect(&Token::RParen)?;
+                    (args, close)
+                };
 
-        let span = Span {
-            start: expr.span.start,
-            end: close_span.end,
-            ..expr.span
-        };
-        expr = Expr::call(expr, args, span, ctx.statement_id);
+                let span = Span {
+                    start: expr.span.start,
+                    end: close_span.end,
+                    ..expr.span
+                };
+                expr = Expr::call(expr, args, span, ctx.statement_id);
+            }
+            Some(Token::Dot) => {
+                stream.expect(&Token::Dot)?;
+                let (field, field_span) = expect_identifier(stream, "field name")?;
+                let span = Span {
+                    start: expr.span.start,
+                    end: field_span.end,
+                    ..expr.span
+                };
+                expr = Expr::field_access(expr, field, span, ctx.statement_id);
+            }
+            _ => break,
+        }
     }
 
     Ok(expr)

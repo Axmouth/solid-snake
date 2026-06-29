@@ -53,6 +53,8 @@ impl BCType {
             ProcessedType::Tuple { inner } => todo!(),
             ProcessedType::Indirect { target } => todo!(),
             ProcessedType::Enum { variants } => todo!(),
+            // A struct value is a heap section index, carried in a u64 register.
+            ProcessedType::Custom { name: _ } => Self::U64,
         }
     }
 }
@@ -610,6 +612,112 @@ fn lower_body(
                     instructions.push(UnprocessedInstruction::PrintByte((b'\n',)));
                 }
             },
+            TypedIRStmt::StructNew {
+                dest,
+                descriptor,
+                size,
+                offsets,
+                args,
+            } => {
+                let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
+                instructions.extend_from_slice(&instrs);
+
+                let scratch = reg_alloc.scratch_pool.take_n(2).ok_or_else(|| {
+                    CompileError::internal_compiler_error(
+                        "not enough scratch registers for struct allocation",
+                    )
+                })?;
+                let [val_scratch, off_scratch] = match scratch.as_slice() {
+                    [a, b] => [*a, *b],
+                    _ => {
+                        return Err(CompileError::internal_compiler_error(
+                            "scratch pool returned the wrong number of registers",
+                        ));
+                    }
+                };
+
+                // Allocate `size` bytes for the object.
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                    val_scratch.into(),
+                    *size as u64,
+                )));
+                instructions.push(UnprocessedInstruction::Allocate((
+                    dreg.into(),
+                    val_scratch.into(),
+                )));
+
+                // Write the descriptor id into the header at offset 0.
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                    val_scratch.into(),
+                    *descriptor as u64,
+                )));
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((off_scratch.into(), 0)));
+                instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                    dreg.into(),
+                    val_scratch.into(),
+                    off_scratch.into(),
+                )));
+
+                // Store each field at its offset.
+                for (arg, off) in args.iter().zip(offsets.iter()) {
+                    let (areg, instrs) = get_var_register(arg.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                        off_scratch.into(),
+                        *off as u64,
+                    )));
+                    instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                        dreg.into(),
+                        areg.into(),
+                        off_scratch.into(),
+                    )));
+                }
+
+                reg_alloc.scratch_pool.give_back(val_scratch);
+                reg_alloc.scratch_pool.give_back(off_scratch);
+            }
+            TypedIRStmt::FieldGet { dest, base, offset } => {
+                let (dreg, di) = get_var_register(dest.id(), reg_alloc)?;
+                instructions.extend_from_slice(&di);
+                let (breg, bi) = get_var_register(base.id(), reg_alloc)?;
+                instructions.extend_from_slice(&bi);
+                let off_scratch = reg_alloc.scratch_pool.take().ok_or_else(|| {
+                    CompileError::internal_compiler_error("no scratch register for field load")
+                })?;
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                    off_scratch.into(),
+                    *offset as u64,
+                )));
+                instructions.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
+                    dreg.into(),
+                    breg.into(),
+                    off_scratch.into(),
+                )));
+                reg_alloc.scratch_pool.give_back(off_scratch);
+            }
+            TypedIRStmt::FieldSet {
+                base,
+                offset,
+                value,
+            } => {
+                let (breg, bi) = get_var_register(base.id(), reg_alloc)?;
+                instructions.extend_from_slice(&bi);
+                let (vreg, vi) = get_var_register(value.id(), reg_alloc)?;
+                instructions.extend_from_slice(&vi);
+                let off_scratch = reg_alloc.scratch_pool.take().ok_or_else(|| {
+                    CompileError::internal_compiler_error("no scratch register for field store")
+                })?;
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((
+                    off_scratch.into(),
+                    *offset as u64,
+                )));
+                instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                    breg.into(),
+                    vreg.into(),
+                    off_scratch.into(),
+                )));
+                reg_alloc.scratch_pool.give_back(off_scratch);
+            }
             TypedIRStmt::Return { value } => {
                 if let Some(var) = value {
                     let (reg, instrs) = get_var_register(var.id(), reg_alloc)?;
@@ -917,6 +1025,14 @@ mod codegen_tests {
     fn unary_negation_and_not() {
         let (_, out) = run_src("let a = 5\nlet b = -a\nlet t = 1 < 2\nlet f = not t\nprint(b)\nprint(f)\n");
         assert_eq!(out, "-5\nfalse\n");
+    }
+
+    #[test]
+    fn struct_construct_access_assign() {
+        let (_, out) = run_src(
+            "type Point:\n    x: Int\n    y: Int\n\nlet p = Point(3, 4)\nprint(p.x)\nprint(p.y)\np.x = p.x + p.y\nprint(p.x)\n",
+        );
+        assert_eq!(out, "3\n4\n7\n");
     }
 
     #[test]

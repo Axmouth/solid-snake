@@ -294,6 +294,27 @@ pub enum IrStmt<Ty> {
         builtin: Builtin,
         args: Vec<IrVar<Ty>>,
     },
+    // Allocate a struct object and store its fields. Offsets and size are baked in at lowering so
+    // codegen needs no type context.
+    StructNew {
+        dest: IrVar<Ty>,
+        descriptor: usize,
+        size: usize,
+        offsets: Vec<usize>,
+        args: Vec<IrVar<Ty>>,
+    },
+    // Load a field from an object into `dest`.
+    FieldGet {
+        dest: IrVar<Ty>,
+        base: IrVar<Ty>,
+        offset: usize,
+    },
+    // Store `value` into an object's field.
+    FieldSet {
+        base: IrVar<Ty>,
+        offset: usize,
+        value: IrVar<Ty>,
+    },
     Return {
         value: Option<IrVar<Ty>>,
     },
@@ -337,6 +358,27 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
                 }
                 write!(f, ")")
             }
+            IrStmt::StructNew {
+                dest,
+                descriptor,
+                args,
+                ..
+            } => {
+                write!(f, "{} = new #{}(", dest, descriptor)?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, ")")
+            }
+            IrStmt::FieldGet { dest, base, offset } => write!(f, "{} = {}@{}", dest, base, offset),
+            IrStmt::FieldSet {
+                base,
+                offset,
+                value,
+            } => write!(f, "{}@{} = {}", base, offset, value),
             IrStmt::Return { value } => match value {
                 Some(v) => write!(f, "return {}", v),
                 None => write!(f, "return"),
@@ -396,6 +438,36 @@ impl IrStmt<IntermediateType> {
                     .iter()
                     .map(|a| a.try_to_typed_ir_var(ctx))
                     .collect::<Result<Vec<_>, _>>()?,
+            }),
+            IRStmt::StructNew {
+                dest,
+                descriptor,
+                size,
+                offsets,
+                args,
+            } => Ok(TypedIRStmt::StructNew {
+                dest: dest.try_to_typed_ir_var(ctx)?,
+                descriptor: *descriptor,
+                size: *size,
+                offsets: offsets.clone(),
+                args: args
+                    .iter()
+                    .map(|a| a.try_to_typed_ir_var(ctx))
+                    .collect::<Result<Vec<_>, _>>()?,
+            }),
+            IRStmt::FieldGet { dest, base, offset } => Ok(TypedIRStmt::FieldGet {
+                dest: dest.try_to_typed_ir_var(ctx)?,
+                base: base.try_to_typed_ir_var(ctx)?,
+                offset: *offset,
+            }),
+            IRStmt::FieldSet {
+                base,
+                offset,
+                value,
+            } => Ok(TypedIRStmt::FieldSet {
+                base: base.try_to_typed_ir_var(ctx)?,
+                offset: *offset,
+                value: value.try_to_typed_ir_var(ctx)?,
             }),
             IRStmt::Return { value } => Ok(TypedIRStmt::Return {
                 value: value
@@ -1458,6 +1530,23 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
                 }
             }
 
+            IRStmt::StructNew { dest, args, .. } => {
+                sync_irvar_type(dest, ctx);
+                for arg in args {
+                    sync_irvar_type(arg, ctx);
+                }
+            }
+
+            IRStmt::FieldGet { dest, base, .. } => {
+                sync_irvar_type(dest, ctx);
+                sync_irvar_type(base, ctx);
+            }
+
+            IRStmt::FieldSet { base, value, .. } => {
+                sync_irvar_type(base, ctx);
+                sync_irvar_type(value, ctx);
+            }
+
             IRStmt::Return { value } => {
                 if let Some(var) = value {
                     sync_irvar_type(var, ctx);
@@ -1579,6 +1668,24 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
                 for arg in args {
                     live_vars.insert(arg.id());
                 }
+                true
+            }
+            // Struct and field operations touch the heap, so keep them and mark their inputs live.
+            TypedIRStmt::StructNew { dest, args, .. } => {
+                live_vars.insert(dest.id());
+                for arg in args {
+                    live_vars.insert(arg.id());
+                }
+                true
+            }
+            TypedIRStmt::FieldGet { dest, base, .. } => {
+                live_vars.insert(dest.id());
+                live_vars.insert(base.id());
+                true
+            }
+            TypedIRStmt::FieldSet { base, value, .. } => {
+                live_vars.insert(base.id());
+                live_vars.insert(value.id());
                 true
             }
             TypedIRStmt::Return { value: Some(var) } => {
@@ -1928,6 +2035,62 @@ pub fn flatten_expr_to_var(
                 }
             };
 
+            // A call whose callee names a type is struct construction, not a function call.
+            if let Some(layout) = ctx.struct_layout(&fn_name).cloned() {
+                if args.len() != layout.fields.len() {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "type '{fn_name}' has {} field(s), got {} argument(s)",
+                            layout.fields.len(),
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::with_capacity(args.len());
+                let mut temp_args = Vec::new();
+                for (arg, fl) in args.iter().zip(layout.fields.iter()) {
+                    let (temp, _) = fresh_temp_var(arg, ctx, Some(&fl.typ));
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp.clone(), Some(&fl.typ), statement_id)?;
+                    all_instrs.extend(instrs);
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::Custom {
+                        name: fn_name.clone(),
+                    },
+                    expr.span,
+                );
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::StructNew {
+                        dest: target.clone(),
+                        descriptor: layout.id,
+                        size: layout.size(),
+                        offsets: layout.fields.iter().map(|f| f.offset).collect(),
+                        args: arg_vars,
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
             let sig = match ctx.function_table.get(&fn_name) {
                 Some(s) => s.clone(),
                 None => {
@@ -1985,6 +2148,56 @@ pub fn flatten_expr_to_var(
             }
 
             Ok((target, all_instrs))
+        }
+        ExprKind::FieldAccess { base, field } => {
+            // Evaluate the base object into a temp, then load the field into `target`.
+            let (base_temp, _) = fresh_temp_var(base, ctx, None);
+            ctx.set_scope_id(base_temp.id(), ctx.current_scope);
+            let (base_var, mut instrs) =
+                flatten_expr_to_var(base, ctx, base_temp.clone(), None, statement_id)?;
+
+            let struct_name = match base_var.typ() {
+                IntermediateType::Custom { name } => name.clone(),
+                other => {
+                    return Err(CompileError::unexpected_error(
+                        format!("type {other} has no fields"),
+                        base.span,
+                    ));
+                }
+            };
+            let (offset, field_type) = match ctx
+                .struct_layout(&struct_name)
+                .and_then(|l| l.field(field).map(|f| (f.offset, f.typ.clone())))
+            {
+                Some(found) => found,
+                None => {
+                    return Err(CompileError::unexpected_error(
+                        format!("type '{struct_name}' has no field '{field}'"),
+                        expr.span,
+                    ));
+                }
+            };
+
+            ctx.set_type(target.id(), field_type, expr.span);
+            instrs.push(IRInstruction {
+                kind: IRStmt::FieldGet {
+                    dest: target.clone(),
+                    base: base_var.clone(),
+                    offset,
+                },
+                span: expr.span,
+                statement_id,
+                scope_id: ctx.current_scope,
+            });
+            if base_var.is_temp() {
+                instrs.push(IRInstruction::drop(
+                    base_var,
+                    expr.span,
+                    statement_id,
+                    ctx.current_scope,
+                ));
+            }
+            Ok((target, instrs))
         }
         ExprKind::Invalid => Ok((target, vec![])),
     }
@@ -2229,6 +2442,103 @@ pub fn create_scopes_map_ast(
                     // Other expression statements have no effect yet and emit no IR.
                     _ => {}
                 }
+            }
+            ASTNode::FieldAssign {
+                object,
+                field,
+                value,
+            } => {
+                create_scopes_map_expr(object, ctx, node_c.statement_id);
+                create_scopes_map_expr(value, ctx, node_c.statement_id);
+
+                let (obj_temp, _) = fresh_temp_var(object, ctx, None);
+                ctx.set_scope_id(obj_temp.id(), ctx.current_scope);
+                let (obj_var, mut instrs) = match flatten_expr_to_var(
+                    object,
+                    ctx,
+                    obj_temp.clone(),
+                    None,
+                    node_c.statement_id,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        ctx.errors.push_error(e);
+                        continue;
+                    }
+                };
+
+                let struct_name = match obj_var.typ() {
+                    IntermediateType::Custom { name } => name.clone(),
+                    other => {
+                        ctx.errors.push_error(CompileError::unexpected_error(
+                            format!("type {other} has no fields"),
+                            object.span,
+                        ));
+                        continue;
+                    }
+                };
+                let (offset, field_type) = match ctx
+                    .struct_layout(&struct_name)
+                    .and_then(|l| l.field(field).map(|f| (f.offset, f.typ.clone())))
+                {
+                    Some(found) => found,
+                    None => {
+                        ctx.errors.push_error(CompileError::unexpected_error(
+                            format!("type '{struct_name}' has no field '{field}'"),
+                            node_c.span,
+                        ));
+                        continue;
+                    }
+                };
+
+                let (val_temp, _) = fresh_temp_var(value, ctx, Some(&field_type));
+                ctx.set_scope_id(val_temp.id(), ctx.current_scope);
+                let (val_var, val_instrs) = match flatten_expr_to_var(
+                    value,
+                    ctx,
+                    val_temp.clone(),
+                    Some(&field_type),
+                    node_c.statement_id,
+                ) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        ctx.errors.push_error(e);
+                        continue;
+                    }
+                };
+                instrs.extend(val_instrs);
+
+                let obj_is_temp = obj_var.is_temp();
+                let val_is_temp = val_var.is_temp();
+                let obj_for_drop = obj_var.clone();
+                let val_for_drop = val_var.clone();
+                instrs.push(IRInstruction {
+                    kind: IRStmt::FieldSet {
+                        base: obj_var,
+                        offset,
+                        value: val_var,
+                    },
+                    span: node_c.span,
+                    statement_id: node_c.statement_id,
+                    scope_id: ctx.current_scope,
+                });
+                if obj_is_temp {
+                    instrs.push(IRInstruction::drop(
+                        obj_for_drop,
+                        node_c.span,
+                        node_c.statement_id,
+                        ctx.current_scope,
+                    ));
+                }
+                if val_is_temp {
+                    instrs.push(IRInstruction::drop(
+                        val_for_drop,
+                        node_c.span,
+                        node_c.statement_id,
+                        ctx.current_scope,
+                    ));
+                }
+                ctx.ir_output.extend(instrs);
             }
             ASTNode::VarDecl(varname, expr) => {
                                 if let Some(decl_expr) = expr {
@@ -2639,6 +2949,9 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
             for arg in args {
                 create_scopes_map_expr(arg, ctx, statement_id);
             }
+        }
+        ExprKind::FieldAccess { base, field: _ } => {
+            create_scopes_map_expr(base, ctx, statement_id);
         }
         ExprKind::Invalid => {}
     }

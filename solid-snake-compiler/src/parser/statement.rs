@@ -130,15 +130,6 @@ fn parse_expr_or_assignment(
     let expr = parse_expr(stream, ctx)?;
 
     if consume_if(stream, &Token::Assign).is_some() {
-        let target = match &expr.kind {
-            ExprKind::Variable(name) => name.clone(),
-            _ => {
-                return Err(ParseError::new(
-                    expr.span,
-                    "the left side of '=' must be a variable",
-                ));
-            }
-        };
         let value = parse_expr(stream, ctx)?;
         let span = Span {
             start: expr.span.start,
@@ -146,8 +137,22 @@ fn parse_expr_or_assignment(
             line: expr.span.line,
             column: expr.span.column,
         };
+        let node = match expr.kind {
+            ExprKind::Variable(name) => ASTNode::Assignment(name, value),
+            ExprKind::FieldAccess { base, field } => ASTNode::FieldAssign {
+                object: *base,
+                field,
+                value,
+            },
+            _ => {
+                return Err(ParseError::new(
+                    expr.span,
+                    "the left side of '=' must be a variable or a field",
+                ));
+            }
+        };
         return Ok(ASTNodeContainer {
-            node: ASTNode::Assignment(target, value),
+            node,
             span,
             statement_id: id,
         });

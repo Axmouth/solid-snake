@@ -55,16 +55,19 @@ Move out of the ISA:
   removes several opcodes and their decoder arms and generated docs at once, and it generalizes:
   adding read, time, or random later never touches the ISA.
 - The debug print family (`DebugPrintU64`, `DebugPrintI64`, `DebugPrintF64`, `DebugPrintRaw`). A
-  diagnostics channel is a host function, not part of the ISA.
+  diagnostics channel is a host function, not part of the ISA. Caveat: these are emitted only by the
+  text assembler (the VM demos), not the compiler, so moving them shares `CallFunction`'s
+  entanglement and waits on the text-assembly format being able to emit builtin calls.
 
-Reclassify, not a quick deletion:
+Keep, reclassified (was slated to retire):
 
-- `CallFunction` is the text assembler's address-based call (`CallFunction(target_offset)`), still
-  used by the bytecode text parser, the VM demos, and opcode tests. It is not dead code, and it is a
-  different mechanism from the registry-based `CallFn(func_id)` the compiler emits. Folding the
-  assembler onto `CallFn` plus the function registry is a worthwhile cleanup but a separate
-  assembler migration, and it does not block the reserved-id work, which lives in the `callfn`
-  handler.
+- `CallFunction` is the text assembler's address-based call (`CallFunction(target_offset)`), used by
+  the bytecode text parser, the VM demos, and opcode tests. On closer look it is not legacy: it is
+  the call-to-address primitive, and it is arguably more primitive than the registry-based
+  `CallFn(func_id)` the compiler emits, which adds a function-table lookup (and now the builtin
+  dispatch) on top. So it stays as the lower-level call primitive rather than being retired. Merging
+  the assembler onto `CallFn` would mean giving the text-assembly format a function registry, which
+  is real work on a separate subsystem for no real gain, since the compiler already uses `CallFn`.
 
 Keep, with a caveat:
 
@@ -92,5 +95,7 @@ Keep, with a caveat:
    test, a native-builtin table on the executor, and the NULL sentinel.
 2. Move the byte `write` behind a reserved id and migrate `print` onto it, formatting in the
    lowering, retiring the typed print opcodes.
-3. Move the debug channel behind a reserved id.
-4. Separately, fold the assembler's `CallFunction` onto `CallFn` and retire it.
+3. Move the debug channel behind a reserved id, once the text assembler can emit builtin calls.
+
+`CallFunction` is kept as the address-level call primitive (see above), not retired. The debug
+channel is deferred for the same assembler reason.

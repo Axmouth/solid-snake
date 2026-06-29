@@ -108,4 +108,6 @@ are reserved ids reached through the same `CallFn` dispatch.
    mask, and the shared id registry, plus a native-builtin table on the executor.
 2. Move the byte `write` behind a reserved id and migrate `print` onto it.
 3. Add the byte `read` and `read_line` behind reserved ids, with `InputSource` on the executor.
-4. Separately, fold the assembler's address-based `CallFunction` onto `CallFn` and retire it.
+
+The address-based `CallFunction` is kept as a distinct lower-level call primitive (see
+INSTRUCTION_SET_DOCTRINE.md), not folded onto `CallFn`.

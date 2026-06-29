@@ -419,7 +419,7 @@ fn lower_expr_to_bytecode_stage_one(
             instructions.extend(instrs);
 
             if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
-                let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc);
+                let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc)?;
                 instructions.extend(instrs);
             } else {
                 let maybe_instr = impl_op_match!(
@@ -726,20 +726,21 @@ pub fn emit_string_concat(
     lhs_reg: u8,
     rhs_reg: u8,
     reg_alloc: &mut RegisterAllocator,
-) -> Vec<UnprocessedInstruction> {
-    assert!(
-        reg_alloc.scratch_pool.pool.len() >= 5,
-        "Not enough scratch registers for string concat"
-    );
+) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+    // String concat needs five scratch registers at once.
+    let scratch = reg_alloc.scratch_pool.take_n(5).ok_or_else(|| {
+        CompileError::internal_compiler_error("not enough scratch registers for string concat")
+    })?;
+    let [len1, len2, total_len, alloc_size, offset_tmp] = match scratch.as_slice() {
+        [a, b, c, d, e] => [*a, *b, *c, *d, *e],
+        _ => {
+            return Err(CompileError::internal_compiler_error(
+                "scratch pool returned the wrong number of registers",
+            ));
+        }
+    };
 
     let mut instrs = vec![];
-
-    // Allocate scratch regs
-    let len1 = reg_alloc.scratch_pool.take().unwrap(); // load lhs len
-    let len2 = reg_alloc.scratch_pool.take().unwrap(); // load rhs len
-    let total_len = reg_alloc.scratch_pool.take().unwrap();
-    let alloc_size = reg_alloc.scratch_pool.take().unwrap();
-    let offset_tmp = reg_alloc.scratch_pool.take().unwrap(); // for offset handling
 
     // Load lengths
     instrs.push(UnprocessedInstruction::LoadImmediateU64((
@@ -835,7 +836,7 @@ pub fn emit_string_concat(
     reg_alloc.scratch_pool.give_back(alloc_size);
     reg_alloc.scratch_pool.give_back(offset_tmp);
 
-    instrs
+    Ok(instrs)
 }
 
 pub fn builtin_prin(section_idx_reg: RegisterType) {}

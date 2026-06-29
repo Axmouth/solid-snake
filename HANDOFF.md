@@ -159,12 +159,21 @@ RC chose dedicated opcodes over compiler-emitted load/add/store: fewer interpret
 matches Swift/ObjC ARC precedent, keeps the header layout in one place, and keeps inc/dec
 elidable for the later escape-analysis optimization.
 
+Descriptor table works (`005c4e8`). A `Descriptor { size, ref_field_offsets, finalizer }` table is
+registered with the VM (`set_descriptors`, built from `StructLayout`, indexed by the descriptor id
+in the object header). `DecRef`-to-zero now does worklist-based recursive release: it reads the
+descriptor, releases the object's reference fields, then frees, cascading. Struct args stored into
+fields are retained so they survive. Verified: nested `Outer(Inner(..))` in a loop frees both, heap
+stays bounded (`rc_recursively_frees_nested_structs`). One fix along the way: DCE used to elide a
+dead temp's `Drop`, which is now a `DecRef`, so it must keep reference-typed drops.
+
 RC gaps (all safe leaks, not unsafety): only structs are RC'd (strings/arrays use a headerless
-heap layout and still leak); no recursive field release on free (objects reachable only through a
-freed object's fields leak) until the descriptor table lands; reassignment does not release the
-overwritten value; early `return` skips the function-end drops of still-live locals; reference
-cycles leak (needs the cycle collector). Escape-analysis elision (drop instead of RC for
-non-escaping single-owner objects) is the planned optimization on top.
+heap layout and still leak); reassignment does not release the overwritten value; early `return`
+skips the function-end drops of still-live locals; reference cycles leak (needs the cycle
+collector). Finalizers (`Delete` interface -> `descriptor.finalizer`) are wired in the descriptor
+but `finalizer` is `None` until interfaces exist. Escape-analysis elision (drop instead of RC for
+non-escaping single-owner objects) is the planned optimization on top. See
+`plans/memory/DESCRIPTOR_TABLE.md` and `solid-snake-compiler/plans/INTERFACES.md`.
 
 Codegen gotcha worth remembering: `StoreIndirectWithOffsetU64` operand order is
 `(section_ptr, value, offset)` and `LoadIndirectWithOffsetU64` is `(dest, section, offset)`. The

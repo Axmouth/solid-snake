@@ -30,22 +30,39 @@ Implement function codegen, but rework the lowering first, per
    enters through `lower_function_to_bytecode_stage_one(&TypedIrFunction)` (main.rs routes
    through it). Behavior identical, 161 tests green. Also removed two stray `dbg!`s (the
    `can_fold_var` const-fold path and `main.rs` constants dump).
-3. NEXT. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower).
-   Its main payoff is enabling clean step 4 (per-function lowering buffers), so it can be folded
-   into step 4 rather than done standalone.
-4. Then function codegen. The pieces:
-   - Lowering: handle `ASTNode::FunctionDef` (currently a no-op at `intermediate_pass1.rs`
-     ~1731) by lowering each function body into its own IR buffer (swap `ctx.ir_output`, or give
-     each `IrFunction` its own), binding params as locals. Handle `ASTNode::Return` (~1734,
-     currently scope-map only) into `IrStmt::Return`. Handle `ExprKind::Call` in
-     `flatten_expr_to_var` (currently errors) into `IrStmt::Call { function_name, args, dest }`.
-   - Resolution: a forward-declaration pass collects function decls so calls resolve
-     `function_name` to a `FuncId` (the `Call` field is still a name; convert here).
-   - Codegen: emit each `IrFunction`, calling convention R0 return / R1.. args, using
-     `CallFn(func_id)` and populating the VM function registry (`FunctionMeta`,
-     `set_functions`); these VM pieces already exist. Mind the register window: allocator uses
-     r11+, args live in R1.., return in R0.
-   - Test: source with a function and a call, compiled and run, asserting the result.
+3. Split the mega-pass `create_scopes_map_ast` into named passes (scopes, types, lower). NOT
+   done. Its payoff was enabling step 4, which landed without it via per-function IR buffers
+   (`split_off` on `ctx.ir_output`). Still worth doing for clarity, but no longer blocking.
+4. DONE (`93c4e9a`). Function codegen works end to end. Recursive `fib(10)` compiled from
+   source runs on the VM and yields 55.
+   - Lowering: `collect_function_decls` (forward-decl pass) fills `ctx.function_table`.
+     `FunctionDef` lowers each body into its own buffer with params bound as locals; `Return`
+     and `Call` lower into `IrStmt`. `resolve_types` resolves main plus each function buffer
+     (`resolve_ir_buffer`), producing `ctx.functions()`.
+   - Codegen: `bytecode_gen::lower_program(main, functions)` lays out main (offset 0, ends in
+     `Halt`) then each function behind an entry label, moving R1.. args into local registers and
+     ending in `Return`. It returns decoded instructions, merged constants, and a `FunctionMeta`
+     table indexed by `FuncId`. The macro now exposes
+     `UnprocessedInstruction::process_instructions_with_labels` so entry byte offsets can fill
+     the table.
+   - Calls: args in R1.. (max 3 for now, `RESERVED_REGS - 1`), `CallFn(func_id)`, result from
+     R0. Each frame has its own register file, so caller registers survive a call. Tests:
+     `bytecode_gen::codegen_tests` (add, recursive fib), `intermediate_pass1` lowering tests.
+   - Caveats: `MoveU64` is used for arg/return/param moves, correct for scalars but not yet for
+     pointer-bank (heap) values; spilling across calls is the pre-existing untested path; legacy
+     `CallFunction` still exists alongside `CallFn`.
+
+## Next focus: web demo (WASM)
+
+Wants a browser demo printing `fibonacci(n)` for n in a loop. Prereqs, in order: (1) output
+sink on the executor so `print` writes to a buffer instead of stdout (also makes output
+testable), (2) confirm/lower the fat frame pre-allocation (audit F4: `INITIAL_FRAMES_CAPACITY`
+= 65536 frames x 2 KiB = ~128 MiB up front, heavy for a browser tab), (3) a `wasm-bindgen`
+cdylib exposing `compile_and_run(src) -> String` plus a minimal page. The VM and compiler
+libraries are otherwise wasm-clean (the only `std::time`/`fs`/`env_logger` uses are in binary
+`main.rs`/`docs.rs`). See `solid-snake-compiler/plans/NATIVE_BACKEND.md` for the backend seam
+discussion. A loop-fibonacci demo also needs a loop printing each result; confirm the surface
+loop syntax (`while` exists in lowering) for "1 to 15".
 
 ## What is done in this work stream
 

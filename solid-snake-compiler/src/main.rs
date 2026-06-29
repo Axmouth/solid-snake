@@ -11,6 +11,7 @@ use std::io::Write;
 use std::process::exit;
 
 use bytecode_gen::lower_program;
+use clap::Parser;
 use colored::Colorize;
 use error_reporting::report_error;
 use intermediate_pass1::analyze_ast;
@@ -25,17 +26,41 @@ use crate::parser::{lexer::{error::LexingError, token::{Spanned, Token}}, statem
 
 const DEFAULT_SCRIPT: &str = "./test_data/test.ss";
 
+/// Run a Solid Snake program, then optionally stay in an interactive session.
+#[derive(Parser)]
+#[command(name = "solid-snake", version, about)]
+struct Cli {
+    /// Script to run
+    #[arg(default_value = DEFAULT_SCRIPT)]
+    file: String,
+
+    /// Run inline code instead of a file
+    #[arg(short, long, conflicts_with = "file")]
+    code: Option<String>,
+
+    /// Keep an interactive session open after running
+    #[arg(short, long)]
+    interactive: bool,
+
+    /// Print the lowered IR and decoded bytecode
+    #[arg(short, long)]
+    verbose: bool,
+}
+
 fn main() {
     env_logger::init();
 
-    let args = CliArgs::parse(std::env::args().skip(1));
+    let cli = Cli::parse();
 
-    let (source, label) = match &args.source {
-        SourceArg::Inline(code) => (code.clone(), "<arg>".to_string()),
-        SourceArg::File(path) => match std::fs::read_to_string(path) {
-            Ok(s) => (s, path.clone()),
+    let (source, label) = match &cli.code {
+        Some(code) => (code.clone(), "<arg>".to_string()),
+        None => match std::fs::read_to_string(&cli.file) {
+            Ok(s) => (s, cli.file.clone()),
             Err(e) => {
-                eprintln!("{}", format!("Could not read '{path}': {e}").red().bold());
+                eprintln!(
+                    "{}",
+                    format!("Could not read '{}': {e}", cli.file).red().bold()
+                );
                 exit(1);
             }
         },
@@ -43,10 +68,10 @@ fn main() {
 
     // Run the injected program first, then optionally stay in an interactive session, so the
     // session continues from a process that has already executed the given code.
-    compile_and_run(&source, &label, args.verbose);
+    compile_and_run(&source, &label, cli.verbose);
 
-    if args.interactive {
-        repl(args.verbose);
+    if cli.interactive {
+        repl(cli.verbose);
     }
 }
 
@@ -169,68 +194,3 @@ fn repl(verbose: bool) {
     }
 }
 
-struct CliArgs {
-    source: SourceArg,
-    interactive: bool,
-    verbose: bool,
-}
-
-enum SourceArg {
-    Inline(String),
-    File(String),
-}
-
-impl CliArgs {
-    fn parse(args: impl Iterator<Item = String>) -> Self {
-        let mut interactive = false;
-        let mut verbose = false;
-        let mut inline: Option<String> = None;
-        let mut file: Option<String> = None;
-
-        let mut args = args;
-        while let Some(arg) = args.next() {
-            match arg.as_str() {
-                "-i" | "--interactive" => interactive = true,
-                "-v" | "--verbose" => verbose = true,
-                "-c" | "--code" => match args.next() {
-                    Some(code) => inline = Some(code),
-                    None => {
-                        eprintln!("{}", "-c/--code requires an argument".red().bold());
-                        exit(2);
-                    }
-                },
-                "-h" | "--help" => {
-                    print_usage();
-                    exit(0);
-                }
-                other => file = Some(other.to_string()),
-            }
-        }
-
-        let source = match inline {
-            Some(code) => SourceArg::Inline(code),
-            None => SourceArg::File(file.unwrap_or_else(|| DEFAULT_SCRIPT.to_string())),
-        };
-
-        CliArgs {
-            source,
-            interactive,
-            verbose,
-        }
-    }
-}
-
-fn print_usage() {
-    println!("Usage: solid-snake-compiler [OPTIONS] [FILE]");
-    println!();
-    println!("Run a Solid Snake program, then optionally stay in an interactive session.");
-    println!();
-    println!("Arguments:");
-    println!("  FILE                 Script to run (default: {DEFAULT_SCRIPT})");
-    println!();
-    println!("Options:");
-    println!("  -c, --code <CODE>    Run inline code instead of a file");
-    println!("  -i, --interactive    Keep an interactive session open after running");
-    println!("  -v, --verbose        Print the lowered IR and decoded bytecode");
-    println!("  -h, --help           Show this help");
-}

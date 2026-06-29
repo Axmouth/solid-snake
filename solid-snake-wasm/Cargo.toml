@@ -1,0 +1,11 @@
+[package]
+name = "solid-snake-wasm"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+solid-snake-compiler = { path = "../solid-snake-compiler" }
+wasm-bindgen = "0.2"

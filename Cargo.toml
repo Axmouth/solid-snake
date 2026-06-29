@@ -5,4 +5,5 @@ members = [
     "solid-snake-compiler",
     "solid-snake-vm",
     "solid-snake-vm-macros",
+    "solid-snake-wasm",
 ]

@@ -46,8 +46,8 @@ Mirrors `collect_function_decls` and `set_functions`:
 
 - The compiler already assigns each struct a descriptor id in `collect_struct_decls`. Build a
   `Descriptor` from its `StructLayout`: `size` from the layout, `ref_field_offsets` from the
-  offsets of fields whose type is reference-counted, `finalizer` from the type's drop method if it
-  has one (see below).
+  offsets of fields whose type is reference-counted, `finalizer` from the type's `delete` method if
+  it implements the `Delete` interface (see below).
 - Emit a descriptor table in program order (descriptor id is the index) and install it on the VM
   with a `set_descriptors(Vec<Descriptor>)`, like `set_functions`. The ids must line up with the
   ids written into object headers.
@@ -85,25 +85,30 @@ Mirrors `collect_function_decls` and `set_functions`:
    trial-deletion cycle collector needs. The descriptor table is the GC's type information too, so
    building it now pays off twice.
 
-## Recursive release versus finalizers and a Drop interface
+## Recursive release versus the Delete interface
 
-A clarification on the idea that a drop or dispose method could handle recursive release: keep the
-two jobs separate.
+A clarification on the idea that a cleanup method could handle recursive release: keep the two
+jobs separate.
 
 - Releasing an object's reference fields should be mechanical, driven by `ref_field_offsets`, done
-  by the runtime. It must not be a user-written method. Requiring each type's dispose to remember
+  by the runtime. It must not be a user-written method. Requiring each type's cleanup to remember
   to release every reference field is the same forget-a-branch hazard the type-directed
   retain/release glue avoids, and it cannot express generic containers. So recursive memory
   release is automatic from the descriptor, with no user code.
-- A finalizer (or a `Drop`/`Dispose` interface with a `dispose(self)` method) is for cleanup that
-  is not memory: closing a file, releasing a handle. A type that implements the interface has its
-  method registered as the descriptor's `finalizer`, run when the object is freed. This is opt-in
-  and rare, and RUNTIME_DESCRIPTORS.md's destructor-versus-finalizer caution applies (treat
-  finalizers as a safety net, prefer explicit resource scopes).
+- The `Delete` interface (method `delete(self)`) is for cleanup that is not memory: closing a
+  file, releasing a handle. A type that implements `Delete` has its `delete` method registered as
+  the descriptor's `finalizer`, run when the object is freed. This is opt-in and rare, and
+  RUNTIME_DESCRIPTORS.md's destructor-versus-finalizer caution applies (treat finalizers as a
+  safety net, prefer explicit resource scopes). It is a well-known interface the compiler
+  recognizes, runtime-invoked only (never called directly, to avoid double cleanup).
 
 So the descriptor carries both: the offsets for automatic recursive release, and an optional
 finalizer for custom cleanup. The interface is how a type supplies the finalizer, not how fields
 get released.
+
+Note: `delete` (the `Delete` interface method) runs when an object is reclaimed. The bare keyword
+`del` is reserved for a separate future statement, an explicit early unbind/release of a binding
+(Python's `del`), which lowers to a `Drop`/`DecRef` of that reference rather than to a finalizer.
 
 ## Header note for later
 
@@ -116,7 +121,7 @@ does not block the RC use of the descriptor table.
 1. `Descriptor` type and a `set_descriptors` registry on the VM, plus the descriptor id already in
    the header (done).
 2. Compiler builds and registers the table from `StructLayout` (ref-field offsets, size; finalizer
-   left `None` until a `Drop` interface exists).
+   left `None` until the `Delete` interface exists).
 3. `DecRef`-to-zero does worklist-based recursive release using `ref_field_offsets`.
 4. Test a struct holding a struct: freeing the outer releases the inner (heap returns to baseline).
 

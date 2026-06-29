@@ -210,13 +210,17 @@ while i < 16:
         stopButton.disabled = !state;
     }
 
-    function finish(error) {
+    function finish(result) {
         if (!running) {
             return;
         }
         const ms = (performance.now() - startedAt).toFixed(1);
-        if (error) {
-            appendNode("\n" + error + "\n", "err");
+        if (result && result.startsWith("error:")) {
+            appendNode("\n" + result + "\n", "err");
+        } else if (result) {
+            // Output returned as a value rather than streamed (e.g. a stale cached binding):
+            // show it as plain output, not an error.
+            output.appendChild(document.createTextNode(result));
         }
         appendNode("\n[" + ms + " ms]", "status");
         setRunning(false);

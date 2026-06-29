@@ -22,6 +22,9 @@ cargo install wasm-bindgen-cli --version 0.2.126   # match the wasm-bindgen crat
 `build.sh` compiles the cdylib and runs `wasm-bindgen --target web` into `web/pkg/` (gitignored).
 A static server is required because ES module imports and wasm fetch do not work over `file://`.
 
+After rebuilding, hard-refresh the page (Shift+Reload). Browsers cache the generated `.js`/`.wasm`
+aggressively, so a plain reload can keep running a stale binding.
+
 ## How it works
 
 `src/lib.rs` is one wasm-bindgen function, `run(src) -> String`, calling

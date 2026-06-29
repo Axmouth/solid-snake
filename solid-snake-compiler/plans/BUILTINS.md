@@ -54,6 +54,18 @@ pattern: a signature in the intrinsic table, a lowering to an IR builtin node, a
 emitting the relevant opcode or sequence. Builtins that return values need the value form of the
 builtin node and a destination, lowered like a call result.
 
+## Evolution: host functions over a single call path
+
+The dedicated print opcodes above were the first cut. The settled direction is to stop adding typed
+I/O opcodes and instead reach outside-world capabilities through the ordinary call path using
+reserved function ids, so the front end still sees them as builtins but they dispatch to native
+handlers rather than to bespoke opcodes. The admission rules for opcode versus builtin versus std
+function versus host function are in `solid-snake-vm/plans/INSTRUCTION_SET_DOCTRINE.md`, and the id
+partitioning and calling convention are in `solid-snake-vm/plans/BUILTIN_FUNCS.md`. Under that
+direction `print` lowers to formatting (a std function or inlined sequence) followed by a native
+byte `write`, and the typed print opcodes are retired. The intrinsic-resolution and
+expression-statement machinery in this doc stays as is.
+
 ## Why not runtime builtins (functions with prewritten bytecode)
 
 An alternative is to register builtins as ordinary functions whose bodies are prewritten

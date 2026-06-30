@@ -127,12 +127,22 @@ and the separation between automatic field release and custom cleanup.
 
 ## Build order
 
-1. Methods in the type body (inherent), reusing functions plus `self`, static dispatch.
-2. `protocol` declarations and conformance, header form first.
-3. `extend` blocks (inherent and conformance), with the ownership gate.
+1. Methods in the type body (inherent), reusing functions plus `self`, static dispatch. Done.
+2. `protocol` declarations and conformance, header form first. Done.
+3. `extend` blocks (inherent and conformance), with the ownership gate. Done, except the full
+   ownership gate, which waits on modules (a single program owns everything locally). The extend
+   target must be a known type today.
 4. `Delete` wired to `descriptor.finalizer`.
 5. Bounded generics with uniform representation and witnesses.
 6. Dynamic dispatch (vtables) when heterogeneous collections need it.
 
-Open: exact `extend` keyword (versus `impl` or `extension`), and how witnesses are represented and
-passed for generics.
+Decided: the keyword is `extend` (over `impl` or `extension`).
+
+Implementation notes for what is done: a method is hoisted to a top-level function named
+`Type.method` (the dot cannot appear in a user identifier, so there is no collision) with `self`
+typed as the owning type, and `receiver.method(args)` resolves statically to that function with the
+receiver passed as `self`. Reference-typed parameters, including `self`, are released on every
+return path. Conformance is checked by matching each protocol method's name, explicit parameter
+types, and return type against the type's provided method.
+
+Open: how witnesses are represented and passed for generics.

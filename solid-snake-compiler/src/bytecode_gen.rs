@@ -1242,6 +1242,24 @@ mod codegen_tests {
     }
 
     #[test]
+    fn if_on_bare_bool_variable() {
+        // A bare boolean condition (variable or parameter) must branch on its own value, not on an
+        // unassigned temporary.
+        let (_, out) = run_src(
+            "let flag = 1 < 2\nif flag:\n    print(1)\nlet f2 = 2 < 1\nif f2:\n    print(2)\nprint(3)\n",
+        );
+        assert_eq!(out, "1\n3\n");
+    }
+
+    #[test]
+    fn if_on_bool_parameter() {
+        let (_, out) = run_src(
+            "fn pick(flag: Bool) -> Int:\n    if flag:\n        return 1\n    return 0\n\nprint(pick(1 < 2))\nprint(pick(2 < 1))\n",
+        );
+        assert_eq!(out, "1\n0\n");
+    }
+
+    #[test]
     fn generic_identity_over_two_types() {
         // One template, two monomorphized instances inferred from the argument types.
         let (_, out) = run_src(

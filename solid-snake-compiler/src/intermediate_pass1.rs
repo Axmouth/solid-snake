@@ -3845,9 +3845,12 @@ fn lower_conditional_branch(
     }
 
     let block_label = ctx.label_allocator.fresh_label(kind);
+    // Jump on the value the condition actually produced. For an expression this is `temp_cond`, but
+    // for a bare variable (`if flag`) `flatten_expr_to_var` returns the variable itself and leaves
+    // `temp_cond` unassigned, so jumping on `temp_cond` would read an empty register.
     let jump = IRInstruction::jump_if(
         block_label.clone(),
-        temp_cond.clone(),
+        result_var.clone(),
         cond.span,
         statement_id,
         ctx.current_scope,

@@ -60,12 +60,13 @@ and reference counting including reference elements (the VM `Descriptor` gained 
 growable lists are not built yet. `for` over an array is deferred (it needs an array-iterable design
 or a special-case); `while` with `len`/indexing works today.
 
+Overloading covers free functions and methods, by parameter types, with concrete overloads
+specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
+
 Open work, in priority order:
 
-1. Overload methods by parameter types (free-function overloading is done; route method-call
-   resolution and conformance through the overload table keyed by `Type.method`).
-2. Growable lists, then `for` over arrays/lists.
-3. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
+1. Growable lists, then `for` over arrays/lists.
+2. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
    representation and collections to dispatch over.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by

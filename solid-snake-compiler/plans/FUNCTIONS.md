@@ -75,7 +75,10 @@ Resolution is exact match only: there are no implicit conversions, so there is n
 ranking and no ambiguity among concrete overloads. Monomorphization makes argument types concrete at
 every call site, including inside generic instances, so resolution always sees concrete types.
 
-Scope and evolution: overloading applies to free functions; methods stay single dispatch (a clean
-follow-on through the same table). Specialization is the simple concrete-then-generic rule, not yet a
-full specificity lattice over overlapping generic bounds. These are deliberately lax so they can be
-refined later by disambiguating cases that are errors today, which loosens rather than tightens.
+Methods overload too, through the same table: a method is keyed by its mangled `Type.method` name,
+and a call matches on the full argument types including `self` (the receiver type is prepended).
+Protocol conformance finds the matching overload by the explicit parameter types and return type.
+
+Scope and evolution: specialization is the simple concrete-then-generic rule, not yet a full
+specificity lattice over overlapping generic bounds. This is deliberately lax so it can be refined
+later by disambiguating cases that are errors today, which loosens rather than tightens.

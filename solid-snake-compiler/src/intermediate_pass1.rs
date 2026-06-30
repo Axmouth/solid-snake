@@ -2115,30 +2115,23 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
         };
 
         for m in &methods {
-            let key = method_fn_name(&type_name, &m.name);
-            match ctx.function_table.get(&key) {
-                Some(sig) => {
-                    let explicit: Vec<IntermediateType> =
-                        sig.params.iter().skip(1).cloned().collect();
-                    if explicit != m.params || sig.ret != m.ret {
-                        ctx.errors.push_error(CompileError::unexpected_error(
-                            format!(
-                                "type '{type_name}' method '{}' does not match protocol '{proto_name}'",
-                                m.name
-                            ),
-                            span,
-                        ));
-                    }
-                }
-                None => {
-                    ctx.errors.push_error(CompileError::unexpected_error(
-                        format!(
-                            "type '{type_name}' does not conform to protocol '{proto_name}': missing method '{}'",
-                            m.name
-                        ),
-                        span,
-                    ));
-                }
+            // Some overload of `Type.method` must match the protocol method: same explicit
+            // parameter types (after `self`) and the same return type.
+            let base = method_fn_name(&type_name, &m.name);
+            let entries = ctx.overloads.get(&base).cloned().unwrap_or_default();
+            let satisfied = entries.iter().any(|e| {
+                let explicit: Vec<IntermediateType> = e.params.iter().skip(1).cloned().collect();
+                explicit == m.params
+                    && ctx.function_table.get(&e.link).is_some_and(|s| s.ret == m.ret)
+            });
+            if !satisfied {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "type '{type_name}' does not conform to protocol '{proto_name}': no method '{}' matching the protocol signature",
+                        m.name
+                    ),
+                    span,
+                ));
             }
         }
 
@@ -2259,16 +2252,14 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 continue;
             }
 
-            // A concrete function. Free-function names may be overloaded by parameter types; methods
-            // and generic instances (mangled with '.') stay single dispatch.
+            // A concrete function or method (methods arrive here mangled as `Type.method`). Both may
+            // be overloaded by parameter types; a duplicate is one with the exact same types.
             let param_types: Vec<IntermediateType> = params.iter().map(|p| p.ty.clone()).collect();
-            let is_method = name.contains('.');
 
             if let Some(existing) = ctx.overloads.get(name) {
-                let duplicate = is_method || existing.iter().any(|e| e.params == param_types);
-                if duplicate {
+                if existing.iter().any(|e| e.params == param_types) {
                     ctx.errors.push_error(CompileError::unexpected_error(
-                        format!("function '{name}' is already defined"),
+                        format!("function '{name}' is already defined with these parameter types"),
                         node_c.span,
                     ));
                     continue;
@@ -2685,54 +2676,63 @@ pub fn flatten_expr_to_var(
                     }
                 };
 
-                let mangled = method_fn_name(&type_name, field);
-                let sig = match ctx.function_table.get(&mangled) {
-                    Some(s) => s.clone(),
-                    None => {
-                        return Err(CompileError::unexpected_error(
-                            format!("type '{type_name}' has no method '{field}'"),
-                            callee.span,
-                        ));
-                    }
-                };
-
-                // The signature includes `self`, so the explicit-argument count is one fewer.
-                let explicit = sig.params.len().saturating_sub(1);
-                if args.len() != explicit {
+                let base = method_fn_name(&type_name, field);
+                if !ctx.overloads.contains_key(&base) {
                     return Err(CompileError::unexpected_error(
-                        format!(
-                            "method '{type_name}.{field}' expects {explicit} argument(s), got {}",
-                            args.len()
-                        ),
-                        expr.span,
+                        format!("type '{type_name}' has no method '{field}'"),
+                        callee.span,
                     ));
                 }
 
+                // `self` is the first argument; flatten it then the explicit arguments, learning
+                // each type so the right overload can be selected.
                 let mut arg_vars = Vec::with_capacity(args.len() + 1);
                 let mut temp_args = Vec::new();
+                let mut arg_types = vec![IntermediateType::Custom {
+                    name: type_name.clone(),
+                }];
                 if recv_var.is_temp() {
                     temp_args.push(recv_var.clone());
                 }
                 arg_vars.push(recv_var);
-                for (arg, p_ty) in args.iter().zip(sig.params.iter().skip(1)) {
-                    let (temp, _) = fresh_temp_var(arg, ctx, Some(p_ty));
+                for arg in args {
+                    let (temp, _) = fresh_temp_var(arg, ctx, None);
                     ctx.set_scope_id(temp.id(), ctx.current_scope);
                     let (arg_var, instrs) =
-                        flatten_expr_to_var(arg, ctx, temp.clone(), Some(p_ty), statement_id)?;
+                        flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
                     all_instrs.extend(instrs);
+                    arg_types.push(ctx.get_type(arg_var.id()));
                     if arg_var.is_temp() {
                         temp_args.push(arg_var.clone());
                     }
                     arg_vars.push(arg_var);
                 }
 
-                if let Some(ret) = &sig.ret {
-                    ctx.set_type(target.id(), ret.clone(), expr.span);
+                let link = match ctx
+                    .overloads
+                    .get(&base)
+                    .and_then(|es| es.iter().find(|e| e.params == arg_types))
+                {
+                    Some(entry) => entry.link.clone(),
+                    None => {
+                        return Err(CompileError::unexpected_error(
+                            format!(
+                                "type '{type_name}' has no method '{field}' matching the argument types"
+                            ),
+                            expr.span,
+                        ));
+                    }
+                };
+
+                if let Some(sig) = ctx.function_table.get(&link) {
+                    if let Some(ret) = sig.ret.clone() {
+                        ctx.set_type(target.id(), ret, expr.span);
+                    }
                 }
 
                 all_instrs.push(IRInstruction {
                     kind: IRStmt::Call {
-                        function_name: mangled,
+                        function_name: link,
                         args: arg_vars,
                         dest: target.clone(),
                     },

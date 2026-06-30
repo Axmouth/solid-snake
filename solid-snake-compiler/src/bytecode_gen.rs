@@ -1516,6 +1516,22 @@ mod codegen_tests {
     }
 
     #[test]
+    fn method_overload_by_arity() {
+        let (_, out) = run_src(
+            "type Calc:\n    base: Int\n\n    fn add(self, x: Int) -> Int:\n        return self.base + x\n\n    fn add(self, x: Int, y: Int) -> Int:\n        return self.base + x + y\n\nlet c = Calc(100)\nprint(c.add(5))\nprint(c.add(5, 10))\n",
+        );
+        assert_eq!(out, "105\n115\n");
+    }
+
+    #[test]
+    fn method_overload_by_argument_type() {
+        let (_, out) = run_src(
+            "type Tag:\n    n: Int\n\n    fn of(self, x: Int) -> String:\n        return \"int\"\n\n    fn of(self, x: Bool) -> String:\n        return \"bool\"\n\nlet t = Tag(0)\nprint(t.of(1))\nprint(t.of(1 < 2))\n",
+        );
+        assert_eq!(out, "int\nbool\n");
+    }
+
+    #[test]
     fn method_reads_self_field() {
         let (_, out) = run_src(
             "type Circle:\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",

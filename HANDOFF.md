@@ -15,10 +15,17 @@ or remove sections as they stop being true.
 
 The language now runs real programs (see `examples/`): variables and reassignment, Int/Float/Bool
 arithmetic and unary `-`/`not`, comparisons, `if`/`elif`/`else`, `while`, functions with recursion,
-nominal structs (construction, nested field read and assign), variadic `print` (Int/Float/Bool/
-String), `read_int()` / `read_line()` from input, and reference counting for structs and strings
-(construction, recursive free, field- and variable-overwrite release). Detailed milestone sections
-are below.
+nominal structs (construction, nested field read and assign), methods in the type body with static
+dispatch, `protocol` declarations with nominal conformance, `extend` blocks (inherent methods and
+retroactive conformance), variadic `print` (Int/Float/Bool/String), `read_int()` / `read_line()`
+from input, and reference counting for structs and strings (construction, recursive free, field- and
+variable-overwrite release). Detailed milestone sections are below.
+
+Methods, protocols, and extend (`solid-snake-compiler/plans/INTERFACES.md`): a method is hoisted to
+a top-level function `Type.method` with `self` typed as the owning type, reusing the whole function
+pipeline; `receiver.method(args)` resolves statically. Conformance is checked by matching name,
+explicit parameter types, and return type. The ownership gate is trivial in a single program (the
+extend target must be a known type) and is fully enforced once modules land.
 
 I/O runs through a builtin/host-function layer, not opcodes. Builtins ride `CallFn` with the top id
 bit set (`FUNC_BUILTIN_FLAG`, `BuiltinFn` registry in `solid-snake-vm/src/opcodes.rs`), dispatched
@@ -29,12 +36,13 @@ write R0. `print` lowers to `Write*` builtins and the typed print opcodes are re
 and the parse in `ReadInt` are documented native intermediates, meant to become language std
 functions over the raw `Write`/`ReadLine` once formatting is expressible.
 
-Open work, in priority order:
+Open work, in priority order (continuing `INTERFACES.md` build order, steps 1-3 done):
 
-1. Interfaces and methods (`solid-snake-compiler/plans/INTERFACES.md`, fully designed): nominal
-   `protocol`, methods in the type body with explicit `self`, `extend` blocks for retroactive
-   conformance (ownership-gated), `Delete`/`delete` finalizer wired to `descriptor.finalizer`,
-   then generics (uniform representation), then dynamic dispatch.
+1. `Delete`/`delete` finalizer: recognize the well-known `Delete` protocol and record a conforming
+   type's `delete` method as its `descriptor.finalizer`, run by the VM at refcount zero before field
+   release (runtime-invoked only). See `solid-snake-vm/plans/memory/DESCRIPTOR_TABLE.md`.
+2. Bounded generics with a uniform representation and witnesses (open: how witnesses are passed).
+3. Dynamic dispatch (vtables) when heterogeneous collections need it.
 
 Deferred with reasons (in the sections below): early-return drops for non-parameter locals (needs
 CFG-based drop insertion, risk of dropping the returned value). Reference parameters are already

@@ -43,12 +43,27 @@ refcount zero (the executor owns the decoded program so it can invoke the finali
 substituted and lowered via a worklist. See `examples/` for working programs (shapes, generics,
 methods, resources, input).
 
+Iteration is done. There is a prelude (`solid-snake-compiler/src/prelude.ss`, embedded and prepended
+to every program) holding an `Iterator` protocol, a `Range` type, and `range(n)`. `for x in e:` is
+pure parser/desugar sugar to `let it = e.iter(); while it.has_next(): let x = it.next(); body`, so
+iteration behavior is library code and any type providing `iter`/`has_next`/`next` is iterable
+(see `examples/iteration.ss`, including a user `Countdown`). The `for` desugar lowers in its own
+scope so the iterator is dropped exactly once.
+
+Error handling was hardened: the front end skips semantic analysis when parsing failed (no more
+misleading follow-on errors), parse recovery skips to the next statement boundary, and the reporter
+no longer panics on end-of-input spans.
+
 Open work, in priority order:
 
-1. Dynamic dispatch (vtables) when heterogeneous collections need it (the only remaining interface
-   step). Needs a fat-pointer representation (value + vtable) and something heterogeneous to dispatch
-   over (collections), so it waits on those.
-2. Iteration: `for`/`range`, then arrays and lists (the leaky type still to bring under RC).
+1. Arrays and lists (the remaining leaky type to bring under RC), then richer iteration over them.
+2. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
+   representation and collections to dispatch over.
+
+Open design question (raised, not decided): function overloading, so `range(n)` and
+`range(start, stop)` can coexist. Arity-based overloading (key the function table by name and
+argument count) is the tractable option; full type-based overloading is more than needed. The
+prelude `Range`/`range` are single-form until this is settled.
 
 Deferred with reasons (in the sections below): early-return drops for non-parameter locals (needs
 CFG-based drop insertion, risk of dropping the returned value). Reference parameters are already

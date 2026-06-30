@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let fib_n = 80;
     let iter_n = 1000;
-    bench_vm_fib(fib_n, iter_n);
+    bench_vm_fib(fib_n, iter_n)?;
     bench_native_fib(fib_n, iter_n);
     for n in 0..20 {
         println!("{}", n);
@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for n in 0..20 {
         println!("{}", n);
-        bench_vm_fib_recursive(n, 200);
+        bench_vm_fib_recursive(n, 200)?;
     }
 
     let mut system = System::new();
@@ -79,12 +79,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!();
 
     let mut stdin = std::io::stdin();
-    let _ = std::io::Read::read(&mut stdin, &mut [0u8]).unwrap();
+    std::io::Read::read(&mut stdin, &mut [0u8])?;
 
     Ok(())
 }
 
-fn bench_vm_fib(fib_n: i64, n_iter: usize) {
+fn bench_vm_fib(fib_n: i64, n_iter: usize) -> Result<(), Box<dyn Error>> {
     use std::time::Instant;
 
     let code = format!(
@@ -112,23 +112,24 @@ Halt 0                        ; R10 = F(80)
     let mut vm = VmInterpretedExecutor::new(None);
 
     let mut total = 0u128;
-    vm.preprocess_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bc)?;
     for _ in 0..n_iter {
         let start = Instant::now();
-        vm.execute_processeded_bytecode().unwrap();
+        vm.execute_processeded_bytecode()?;
         let duration: std::time::Duration = start.elapsed();
         total += duration.as_nanos();
     }
 
-    let res: i64 = vm.registers().get_value(11_u8).unwrap();
+    let res: i64 = vm.registers().get_value(11_u8)?;
     println!(
         "VM avg over {n_iter} runs: {} ns ({})",
         total / (n_iter as u128),
         res
     );
+    Ok(())
 }
 
-fn bench_vm_fib_recursive(fib_n: i64, n_iter: usize) {
+fn bench_vm_fib_recursive(fib_n: i64, n_iter: usize) -> Result<(), Box<dyn Error>> {
     use std::time::Instant;
 
     let code = format!(
@@ -180,7 +181,7 @@ fib_base_case:
     let mut total1 = 0u128;
     for _ in 0..n_iter {
         let start = Instant::now();
-        vm.preprocess_bytecode(&bc).unwrap();
+        vm.preprocess_bytecode(&bc)?;
         let duration: std::time::Duration = start.elapsed();
         total1 += duration.as_nanos();
     }
@@ -190,20 +191,21 @@ fib_base_case:
     );
 
     let mut total = 0u128;
-    vm.preprocess_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bc)?;
     for _ in 0..n_iter {
         let start = Instant::now();
-        vm.execute_processeded_bytecode().unwrap();
+        vm.execute_processeded_bytecode()?;
         let duration: std::time::Duration = start.elapsed();
         total += duration.as_nanos();
     }
 
-    let res: i64 = vm.registers().get_value(0_u8).unwrap();
+    let res: i64 = vm.registers().get_value(0_u8)?;
     println!(
         "VM recursive avg over {n_iter} runs: {} ns ({})",
         total / (n_iter as u128),
         res
     );
+    Ok(())
 }
 
 fn bench_native_fib(fib_n: i64, n_iter: usize) {
@@ -257,7 +259,7 @@ fn bench_native_fib_recursive(fib_n: i64, n_iter: usize) {
     );
 }
 
-fn vm_tests() {
+fn vm_tests() -> Result<(), Box<dyn Error>> {
     let code = "
 LoadImmediateU64 R1 8
 Allocate R2 R1       ; R2 = dest
@@ -290,8 +292,8 @@ Halt 0
         Halt, 0;
     };
 
-    vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode().unwrap();
+    vm.preprocess_bytecode(&bytecode)?;
+    vm.execute_processeded_bytecode()?;
 
     let bytecode = asm!(
         LoadImmediateI64, R1, (-42);
@@ -300,8 +302,8 @@ Halt 0
         DebugPrintI64, R3;
         Halt, 0;
     );
-    vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode().unwrap();
+    vm.preprocess_bytecode(&bytecode)?;
+    vm.execute_processeded_bytecode()?;
 
     let bytecode = asm!(
         LoadImmediateI64, R1, (-123);
@@ -311,8 +313,8 @@ Halt 0
         Halt, 0;
     );
 
-    vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode().unwrap();
+    vm.preprocess_bytecode(&bytecode)?;
+    vm.execute_processeded_bytecode()?;
 
     let bytecode = asm_!(LoadImmediateI64 R1, -123);
 
@@ -320,8 +322,8 @@ Halt 0
         .iter()
         .for_each(|(line, idx)| println!("{idx:0>3} : {line}",));
 
-    vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode().unwrap();
+    vm.preprocess_bytecode(&bytecode)?;
+    vm.execute_processeded_bytecode()?;
 
     std::process::exit(0);
 }

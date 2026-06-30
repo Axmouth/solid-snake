@@ -63,11 +63,20 @@ or a special-case); `while` with `len`/indexing works today.
 Overloading covers free functions and methods, by parameter types, with concrete overloads
 specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
 
+Growable lists are done: `list(array)` builds a `List` (a small `{len, cap, backing-array}` object
+reusing `StructNew` and one universal list descriptor whose backing field is traced), `push(xs, x)`
+appends with amortized doubling, `xs[i]` and `len` work, and freeing releases the backing and its
+elements. Arrays back the list storage; the backing's length field tracks valid elements so RC
+tracing is correct.
+
 Open work, in priority order:
 
-1. Growable lists, then `for` over arrays/lists.
+1. `for` over arrays/lists. Both expose `len` and indexing; the desugar needs to branch on the
+   iterable type (array/list vs protocol iterator), which needs the type at desugar time.
 2. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
-   representation and collections to dispatch over.
+   representation.
+3. Polish: `list()` empty constructor (blocked on element-type inference), list `pop`/`set`,
+   `for`-over-collection.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
 parameter types, resolved by exact match (no conversions), with a concrete overload specializing a

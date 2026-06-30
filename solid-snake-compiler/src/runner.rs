@@ -62,9 +62,20 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
     let (ast, parse_errors) = parse_program(&mut stream);
     let parse_errors: Vec<CompileError> = parse_errors.into_iter().map(|e| e.into()).collect();
 
+    // Don't run semantic analysis on a syntactically broken program: it produces misleading
+    // follow-on errors (an undefined variable where the real fault was a missing keyword). Report
+    // the lex and parse diagnostics on their own.
+    if !lex_errors.is_empty() || !parse_errors.is_empty() {
+        let mut errors = CompileErrorList::new();
+        errors.extend(lex_errors);
+        errors.extend(parse_errors);
+        return Err(CompileFailure {
+            errors,
+            preprocessed,
+        });
+    }
+
     let mut ctx = analyze_ast(&ast);
-    ctx.errors_mut().extend(lex_errors);
-    ctx.errors_mut().extend(parse_errors);
 
     let main = ctx.main_function();
     let funcs = ctx.functions().to_vec();

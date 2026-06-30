@@ -329,7 +329,19 @@ fn emit_report(
 // TODO infra for reporting warnings too
 pub fn report_error(error: &CompileError, source_file: &str, preprocessed: &PreprocessResult) {
     let span = error.span;
-    let span_range = map_span(span, span.end - span.start, preprocessed).unwrap(); // TODO ..
+    // A span that does not map into the source (notably an end-of-input error, whose span can sit
+    // past the last byte) must not crash the reporter. Use a saturating length and fall back to a
+    // plain, span-free line.
+    let span_len = span.end.saturating_sub(span.start);
+    let Some(span_range) = map_span(span, span_len, preprocessed) else {
+        let msg = match &error.kind {
+            CompileErrorKind::SyntaxError(m) => m.clone(),
+            CompileErrorKind::UnexpectedEndOfInput => "unexpected end of input".to_string(),
+            other => format!("{other:?}"),
+        };
+        eprintln!("Error [{}:{}]: {}", span.line, span.column, msg);
+        return;
+    };
     match &error.kind {
         CompileErrorKind::ReadUndefinedVariable { name }
         | CompileErrorKind::AssignUndefinedVariable { name } => {

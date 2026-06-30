@@ -21,8 +21,15 @@ pub fn parse_program(stream: &mut TokenStream<'_>) -> (Vec<ASTNodeContainer>, Co
             Ok(None) => {}
             Err(err) => {
                 ctx.record(err);
-                // basic recovery: skip one token
-                stream.next();
+                // Recover to the next statement boundary so one mistake does not cascade into a
+                // string of misleading follow-on errors. Skip to (and past) the next newline.
+                while let Some(tok) = stream.peek() {
+                    if tok.node == Token::Newline {
+                        stream.next();
+                        break;
+                    }
+                    stream.next();
+                }
             }
         }
     }

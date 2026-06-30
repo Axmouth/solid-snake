@@ -259,6 +259,50 @@ mod tests {
         (output, errors)
     }
 
+    fn error_messages(input: &str) -> Vec<String> {
+        let (_out, errors) = parse_and_pretty(input);
+        errors
+            .err_iter()
+            .map(crate::runner::plain_message)
+            .collect()
+    }
+
+    #[test]
+    fn for_without_in_reports_clear_error() {
+        let msgs = error_messages("for i range(5):\n    print(i)\n");
+        assert!(
+            msgs.iter().any(|m| m.contains("'in'")),
+            "expected an error naming 'in', got: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn for_without_colon_reports_clear_error() {
+        let msgs = error_messages("for i in range(5)\n    print(i)\n");
+        assert!(
+            msgs.iter().any(|m| m.contains("':'")),
+            "expected an error naming ':', got: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn protocol_without_colon_reports_error() {
+        let msgs = error_messages("protocol P\n    fn a(self) -> Int\n");
+        assert!(!msgs.is_empty(), "expected a parse error for a protocol with no body");
+    }
+
+    #[test]
+    fn malformed_generic_params_report_error() {
+        let msgs = error_messages("fn f[T(x: T) -> T:\n    return x\n");
+        assert!(!msgs.is_empty(), "expected a parse error for malformed generic params");
+    }
+
+    #[test]
+    fn valid_for_loop_parses_cleanly() {
+        let (_out, errors) = parse_and_pretty("for i in range(5):\n    print(i)\n");
+        assert!(!errors.is_fatal(), "unexpected errors: {errors:?}");
+    }
+
     #[test]
     fn parses_struct_declaration() {
         let preprocessed =

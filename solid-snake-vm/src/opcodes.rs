@@ -32,10 +32,10 @@ pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
 /// Values are deliberate and must not be renumbered, only appended to. Categories are banded so the
 /// set stays legible as it grows (io, then fs, net, time, and so on).
 ///
-/// `Write` is the raw byte floor and the keeper. The typed formatters (`WriteInt` through
-/// `WriteByte`) format in native code for now, a documented intermediate: they are meant to become
-/// language std functions that format into a buffer and call `Write`, once the language can express
-/// that formatting. See `plans/INSTRUCTION_SET_DOCTRINE.md`.
+/// `Write` is the permanent raw-byte primitive. The typed formatters (`WriteInt` through
+/// `WriteByte`) format in native code for now, an intermediate: they are meant to become language
+/// std functions that format into a buffer and call `Write`, once the language can express that
+/// formatting. See `plans/INSTRUCTION_SET_DOCTRINE.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 #[repr(u64)]
 pub enum BuiltinFn {

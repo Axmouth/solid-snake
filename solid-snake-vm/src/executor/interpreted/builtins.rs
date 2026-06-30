@@ -28,7 +28,7 @@ pub fn dispatch_builtin(
 }
 
 /// `write`: copy raw bytes to the output sink. R1 = heap section index, R2 = byte offset, R3 = byte
-/// length. This is the byte floor under all output, including `print`.
+/// length. All output, including `print`, is built on this primitive.
 fn builtin_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     let section_id = executor.registers().raw[1];
     let offset = executor.registers().raw[2];

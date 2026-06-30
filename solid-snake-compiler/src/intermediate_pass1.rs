@@ -1923,9 +1923,9 @@ fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
 
 /// Check declared conformances (from `type` headers and `extend` blocks): every protocol must
 /// exist, every required method must be provided by the type with a matching signature, and the
-/// conformance is recorded. Nominal, by name. The ownership gate (you may add a conformance only if
-/// you own the type or the protocol) is trivially satisfied in a single program where everything is
-/// local, and is enforced for real once modules exist.
+/// conformance is recorded. Nominal, by name. The ownership gate (a conformance requires local
+/// ownership of the type or the protocol) is trivially satisfied in a single program where
+/// everything is local, and is enforced once modules exist.
 fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     let mut requests: Vec<(String, String, Span)> = Vec::new();
     for node_c in ast {
@@ -1937,7 +1937,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             }
             ASTNode::ExtendDef { type_name, conformances, .. } => {
                 // The extend target must be a known type. The full ownership gate (inherent methods
-                // only on a type you own, conformance only if you own the type or the protocol) is
+                // require owning the type, conformance requires owning the type or the protocol) is
                 // trivial in a single program where everything is local, and is enforced once
                 // modules give types a qualified identity.
                 if !ctx.struct_table.contains_key(type_name) {

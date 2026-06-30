@@ -36,13 +36,19 @@ write R0. `print` lowers to `Write*` builtins and the typed print opcodes are re
 and the parse in `ReadInt` are documented native intermediates, meant to become language std
 functions over the raw `Write`/`ReadLine` once formatting is expressible.
 
-Open work, in priority order (continuing `INTERFACES.md` build order, steps 1-3 done):
+Interfaces build order (`INTERFACES.md`): methods, protocols, `extend`, the `Delete` finalizer, and
+generics are all done. `Delete` runs a conforming type's `delete` as its `descriptor.finalizer` at
+refcount zero (the executor owns the decoded program so it can invoke the finalizer re-entrantly from
+`DecRef`). Generics use monomorphization: type args inferred from arguments, bounds checked, instances
+substituted and lowered via a worklist. See `examples/` for working programs (shapes, generics,
+methods, resources, input).
 
-1. `Delete`/`delete` finalizer: recognize the well-known `Delete` protocol and record a conforming
-   type's `delete` method as its `descriptor.finalizer`, run by the VM at refcount zero before field
-   release (runtime-invoked only). See `solid-snake-vm/plans/memory/DESCRIPTOR_TABLE.md`.
-2. Bounded generics with a uniform representation and witnesses (open: how witnesses are passed).
-3. Dynamic dispatch (vtables) when heterogeneous collections need it.
+Open work, in priority order:
+
+1. Dynamic dispatch (vtables) when heterogeneous collections need it (the only remaining interface
+   step). Needs a fat-pointer representation (value + vtable) and something heterogeneous to dispatch
+   over (collections), so it waits on those.
+2. Iteration: `for`/`range`, then arrays and lists (the leaky type still to bring under RC).
 
 Deferred with reasons (in the sections below): early-return drops for non-parameter locals (needs
 CFG-based drop insertion, risk of dropping the returned value). Reference parameters are already

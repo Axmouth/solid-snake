@@ -7,8 +7,8 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 
 use crate::{
     ast::{
-        ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, ProcessedType, Span,
-        StructField, UnaryOp,
+        ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, Param, ProcessedType,
+        Span, StructField, TypeParam, UnaryOp,
     },
     error_reporting::{CompileError, CompileErrorList},
 };
@@ -1260,6 +1260,33 @@ pub struct AnalysisContext {
     protocol_table: HashMap<String, Vec<ProtocolMethod>>,
     /// Which protocols each type conforms to, by type name. Populated and checked during analysis.
     conformances: HashMap<String, HashSet<String>>,
+    /// Generic function templates, keyed by name. Instantiated per concrete type at call sites.
+    generic_templates: HashMap<String, GenericTemplate>,
+    /// Mangled names of generic instances already registered, so each is monomorphized once.
+    instantiated: HashSet<String>,
+    /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
+    /// body calls further generics).
+    pending_instances: Vec<PendingInstance>,
+}
+
+/// A generic function awaiting instantiation: its type parameters, signature, and body.
+#[derive(Debug, Clone)]
+struct GenericTemplate {
+    type_params: Vec<TypeParam>,
+    params: Vec<Param>,
+    ret: Option<IntermediateType>,
+    body: Vec<ASTNodeContainer>,
+    statement_id: usize,
+}
+
+/// A concrete instance of a generic function, with type parameters substituted, queued for lowering.
+#[derive(Debug, Clone)]
+struct PendingInstance {
+    mangled: String,
+    params: Vec<Param>,
+    ret: Option<IntermediateType>,
+    body: Vec<ASTNodeContainer>,
+    statement_id: usize,
 }
 
 /// One method a protocol requires: its name, the explicit parameter types (not counting `self`),
@@ -1305,6 +1332,9 @@ impl AnalysisContext {
             current_fn_is_finalizer: false,
             protocol_table: HashMap::new(),
             conformances: HashMap::new(),
+            generic_templates: HashMap::new(),
+            instantiated: HashSet::new(),
+            pending_instances: Vec::new(),
             struct_table: HashMap::new(),
         }
     }
@@ -1840,6 +1870,7 @@ fn hoist_one_method(
         params,
         ret,
         body,
+        ..
     } = &m.node
     else {
         return None;
@@ -1865,6 +1896,7 @@ fn hoist_one_method(
     Some(ASTNodeContainer {
         node: ASTNode::FunctionDef {
             name: method_fn_name(type_name, method_name),
+            type_params: Vec::new(),
             params,
             ret: ret.clone(),
             body: body.clone(),
@@ -2020,6 +2052,19 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
 
     create_scopes_map_ast(ast, &mut ctx, None);
 
+    // Lower the generic instances discovered during the main pass. Lowering an instance can call
+    // further generics, which queue more instances, so drain until the worklist is empty.
+    while let Some(inst) = ctx.pending_instances.pop() {
+        lower_function_unit(
+            &mut ctx,
+            &inst.mangled,
+            &inst.params,
+            &inst.ret,
+            &inst.body,
+            inst.statement_id,
+        );
+    }
+
     resolve_types(&mut ctx);
 
     ctx
@@ -2065,10 +2110,37 @@ fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
 fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     for node_c in ast {
         if let ASTNode::FunctionDef {
-            name, params, ret, ..
+            name,
+            type_params,
+            params,
+            ret,
+            body,
         } = &node_c.node
         {
-            if ctx.function_table.contains_key(name) {
+            // Generic functions are templates, not concrete signatures: store them for
+            // instantiation rather than registering and lowering them directly.
+            if !type_params.is_empty() {
+                if ctx.generic_templates.contains_key(name) || ctx.function_table.contains_key(name) {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!("function '{name}' is already defined"),
+                        node_c.span,
+                    ));
+                    continue;
+                }
+                ctx.generic_templates.insert(
+                    name.clone(),
+                    GenericTemplate {
+                        type_params: type_params.clone(),
+                        params: params.clone(),
+                        ret: ret.clone(),
+                        body: body.clone(),
+                        statement_id: node_c.statement_id,
+                    },
+                );
+                continue;
+            }
+
+            if ctx.function_table.contains_key(name) || ctx.generic_templates.contains_key(name) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("function '{name}' is already defined"),
                     node_c.span,
@@ -2086,6 +2158,107 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             );
         }
     }
+}
+
+/// Register a concrete signature for a monomorphized instance and queue its body for lowering, once
+/// per instance. Returns the mangled instance name to call.
+fn instantiate_generic(
+    ctx: &mut AnalysisContext,
+    template_name: &str,
+    bindings: &HashMap<String, IntermediateType>,
+    span: Span,
+) -> Option<String> {
+    let template = ctx.generic_templates.get(template_name)?.clone();
+
+    // Check each type parameter satisfies its bounds against the concrete type.
+    for tp in &template.type_params {
+        let Some(concrete) = bindings.get(&tp.name) else {
+            continue;
+        };
+        for bound in &tp.bounds {
+            let conforms = match concrete {
+                IntermediateType::Custom { name } => ctx
+                    .conformances
+                    .get(name)
+                    .is_some_and(|s| s.contains(bound)),
+                _ => false,
+            };
+            if !conforms {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "type '{concrete}' does not satisfy bound '{bound}' on '{}'",
+                        tp.name
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+
+    let mangled = mangle_instance(template_name, &template.type_params, bindings);
+    if ctx.instantiated.contains(&mangled) {
+        return Some(mangled);
+    }
+    ctx.instantiated.insert(mangled.clone());
+
+    let params: Vec<Param> = template
+        .params
+        .iter()
+        .map(|p| Param {
+            name: p.name.clone(),
+            ty: substitute_type(&p.ty, bindings),
+            span: p.span,
+        })
+        .collect();
+    let ret = template.ret.as_ref().map(|t| substitute_type(t, bindings));
+
+    let id = FuncId::new(ctx.function_table.len() + 1);
+    ctx.function_table.insert(
+        mangled.clone(),
+        FuncSig {
+            id,
+            params: params.iter().map(|p| p.ty.clone()).collect(),
+            ret: ret.clone(),
+        },
+    );
+
+    ctx.pending_instances.push(PendingInstance {
+        mangled: mangled.clone(),
+        params,
+        ret,
+        body: template.body.clone(),
+        statement_id: template.statement_id,
+    });
+
+    Some(mangled)
+}
+
+/// Substitute bound type parameters within a type. Type parameters appear as `Custom { name }` where
+/// the name is a parameter, so substitution swaps those for the concrete type.
+fn substitute_type(ty: &IntermediateType, bindings: &HashMap<String, IntermediateType>) -> IntermediateType {
+    match ty {
+        IntermediateType::Custom { name } => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        other => other.clone(),
+    }
+}
+
+/// The function-table key for a generic instance, the template name with each type argument appended
+/// in parameter order.
+fn mangle_instance(
+    template_name: &str,
+    type_params: &[TypeParam],
+    bindings: &HashMap<String, IntermediateType>,
+) -> String {
+    let mut out = template_name.to_string();
+    for tp in type_params {
+        let arg = bindings
+            .get(&tp.name)
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "?".to_string());
+        out.push('$');
+        out.push_str(&arg);
+    }
+    out
 }
 
 fn fresh_temp_var(
@@ -2541,6 +2714,98 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
+            // A call to a generic function infers its type arguments from the argument types,
+            // monomorphizes an instance, and calls that instance.
+            if let Some(template) = ctx.generic_templates.get(&fn_name).cloned() {
+                if args.len() != template.params.len() {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "function '{fn_name}' expects {} argument(s), got {}",
+                            template.params.len(),
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::new();
+                let mut temp_args = Vec::new();
+                let mut arg_types = Vec::new();
+                for arg in args {
+                    let (temp, _) = fresh_temp_var(arg, ctx, None);
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
+                    all_instrs.extend(instrs);
+                    arg_types.push(ctx.get_type(arg_var.id()));
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                let type_param_names: HashSet<String> =
+                    template.type_params.iter().map(|tp| tp.name.clone()).collect();
+                let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
+                for (param, arg_ty) in template.params.iter().zip(arg_types.iter()) {
+                    if let IntermediateType::Custom { name } = &param.ty {
+                        if type_param_names.contains(name) {
+                            match bindings.get(name) {
+                                Some(existing) if existing != arg_ty => {
+                                    return Err(CompileError::unexpected_error(
+                                        format!(
+                                            "conflicting types for '{name}': {existing} and {arg_ty}"
+                                        ),
+                                        expr.span,
+                                    ));
+                                }
+                                _ => {
+                                    bindings.insert(name.clone(), arg_ty.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                for tp in &template.type_params {
+                    if !bindings.contains_key(&tp.name) {
+                        return Err(CompileError::unexpected_error(
+                            format!("could not infer type parameter '{}' of '{fn_name}'", tp.name),
+                            expr.span,
+                        ));
+                    }
+                }
+
+                let Some(mangled) = instantiate_generic(ctx, &fn_name, &bindings, expr.span) else {
+                    return Err(CompileError::internal_compiler_error(
+                        "generic template vanished during instantiation",
+                    ));
+                };
+
+                if let Some(sig) = ctx.function_table.get(&mangled) {
+                    if let Some(ret) = sig.ret.clone() {
+                        ctx.set_type(target.id(), ret, expr.span);
+                    }
+                }
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Call {
+                        function_name: mangled,
+                        args: arg_vars,
+                        dest: target.clone(),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
             let sig = match ctx.function_table.get(&fn_name) {
                 Some(s) => s.clone(),
                 None => {
@@ -2786,6 +3051,89 @@ fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>
     }
 }
 
+/// Lower one function definition into an IR function unit: bind its parameters as locals of a fresh
+/// scope, lower its body, and record the unit. Shared by ordinary function lowering and by
+/// monomorphized generic instances.
+fn lower_function_unit(
+    ctx: &mut AnalysisContext,
+    name: &str,
+    params: &[Param],
+    ret: &Option<IntermediateType>,
+    body: &[ASTNodeContainer],
+    statement_id: usize,
+) {
+    let sig_id = match ctx.function_table.get(name) {
+        Some(sig) => sig.id,
+        // The signature is registered before lowering, so a missing entry is an ICE.
+        None => {
+            ctx.errors.push_error(CompileError::internal_compiler_error(
+                "function not registered before lowering",
+            ));
+            return;
+        }
+    };
+
+    let fn_scope = create_new_scope(ctx, false);
+    let parent_scope = ctx.current_scope;
+    let saved_ret = ctx.current_fn_ret.take();
+    let saved_fn_scope = ctx.current_fn_scope.take();
+    let saved_finalizer = ctx.current_fn_is_finalizer;
+    // A `Type.delete` on a Delete-conforming type is the finalizer; its `self` is borrowed.
+    ctx.current_fn_is_finalizer = name
+        .strip_suffix(".delete")
+        .is_some_and(|t| ctx.conformances.get(t).is_some_and(|s| s.contains(DELETE_PROTOCOL)));
+    ctx.current_scope = fn_scope;
+    ctx.current_fn_ret = ret.clone();
+    ctx.current_fn_scope = Some(fn_scope);
+
+    // Parameters are locals of the function scope, arriving in R1.. at runtime.
+    let mut ir_params = Vec::with_capacity(params.len());
+    for p in params {
+        let id = ctx.var_counter;
+        ctx.var_counter += 1;
+        let vinfo = VariableInfo {
+            name: p.name.clone(),
+            id,
+            declared_span: p.span,
+            declared_at: statement_id,
+            last_used: None,
+            last_mutated: Some(statement_id),
+            moved: false,
+            scope_id: fn_scope,
+            is_init_scope: true,
+            shadowed: false,
+        };
+        ctx.set_type(id, p.ty.clone(), p.span);
+        ctx.set_scope_id(id, fn_scope);
+        ctx.scopes.scopes[fn_scope].vars.insert(p.name.clone(), vinfo);
+        ir_params.push(IrParam {
+            name: p.name.clone(),
+            id,
+            typ: p.ty.clone(),
+            span: p.span,
+        });
+    }
+
+    let body_start = ctx.ir_output.len();
+    create_scopes_map_ast(body, ctx, None);
+    let body_ir = ctx.ir_output.split_off(body_start);
+
+    ctx.current_scope = parent_scope;
+    ctx.current_fn_ret = saved_ret;
+    ctx.current_fn_scope = saved_fn_scope;
+    ctx.current_fn_is_finalizer = saved_finalizer;
+
+    ctx.functions_lenient.push(IrFunction {
+        id: sig_id,
+        name: name.to_string(),
+        params: ir_params,
+        ret: ret.clone(),
+        body: body_ir,
+        // Filled in by resolve_types once the global var count is known.
+        var_count: 0,
+    });
+}
+
 pub fn create_scopes_map_ast(
     ast: &[ASTNodeContainer],
     ctx: &mut AnalysisContext,
@@ -2795,82 +3143,17 @@ pub fn create_scopes_map_ast(
         match &node_c.node {
             ASTNode::FunctionDef {
                 name,
+                type_params,
                 params,
                 ret,
                 body,
             } => {
-                let sig_id = match ctx.function_table.get(name) {
-                    Some(sig) => sig.id,
-                    // collect_function_decls runs first, so a missing entry is an ICE.
-                    None => {
-                        ctx.errors.push_error(CompileError::internal_compiler_error(
-                            "function not registered before lowering",
-                        ));
-                        continue;
-                    }
-                };
-
-                let fn_scope = create_new_scope(ctx, false);
-                let parent_scope = ctx.current_scope;
-                let saved_ret = ctx.current_fn_ret.take();
-                let saved_fn_scope = ctx.current_fn_scope.take();
-                let saved_finalizer = ctx.current_fn_is_finalizer;
-                // A `Type.delete` on a Delete-conforming type is the finalizer; its `self` is borrowed.
-                ctx.current_fn_is_finalizer = name
-                    .strip_suffix(".delete")
-                    .is_some_and(|t| ctx.conformances.get(t).is_some_and(|s| s.contains(DELETE_PROTOCOL)));
-                ctx.current_scope = fn_scope;
-                ctx.current_fn_ret = ret.clone();
-                ctx.current_fn_scope = Some(fn_scope);
-
-                // Parameters are locals of the function scope, arriving in R1.. at runtime.
-                let mut ir_params = Vec::with_capacity(params.len());
-                for p in params {
-                    let id = ctx.var_counter;
-                    ctx.var_counter += 1;
-                    let vinfo = VariableInfo {
-                        name: p.name.clone(),
-                        id,
-                        declared_span: p.span,
-                        declared_at: node_c.statement_id,
-                        last_used: None,
-                        last_mutated: Some(node_c.statement_id),
-                        moved: false,
-                        scope_id: fn_scope,
-                        is_init_scope: true,
-                        shadowed: false,
-                    };
-                    ctx.set_type(id, p.ty.clone(), p.span);
-                    ctx.set_scope_id(id, fn_scope);
-                    ctx.scopes.scopes[fn_scope]
-                        .vars
-                        .insert(p.name.clone(), vinfo);
-                    ir_params.push(IrParam {
-                        name: p.name.clone(),
-                        id,
-                        typ: p.ty.clone(),
-                        span: p.span,
-                    });
+                // Generic functions are templates: instantiated per concrete type at call sites
+                // (monomorphization), not lowered at their definition.
+                if !type_params.is_empty() {
+                    continue;
                 }
-
-                let body_start = ctx.ir_output.len();
-                create_scopes_map_ast(body, ctx, None);
-                let body_ir = ctx.ir_output.split_off(body_start);
-
-                ctx.current_scope = parent_scope;
-                ctx.current_fn_ret = saved_ret;
-                ctx.current_fn_scope = saved_fn_scope;
-                ctx.current_fn_is_finalizer = saved_finalizer;
-
-                ctx.functions_lenient.push(IrFunction {
-                    id: sig_id,
-                    name: name.clone(),
-                    params: ir_params,
-                    ret: ret.clone(),
-                    body: body_ir,
-                    // Filled in by resolve_types once the global var count is known.
-                    var_count: 0,
-                });
+                lower_function_unit(ctx, name, params, ret, body, node_c.statement_id);
             }
             ASTNode::Return(value) => match value {
                 Some(expr) => {
@@ -3631,6 +3914,17 @@ mod function_lowering_tests {
         assert!(
             ctx.errors().is_fatal(),
             "expected a conformance error for the missing method"
+        );
+    }
+
+    #[test]
+    fn generic_bound_not_satisfied_errors() {
+        let ctx = analyze_src(
+            "protocol Named:\n    fn name(self) -> String\n\ntype Cat:\n    id: Int\n\nfn announce[T: Named](x: T) -> String:\n    return x.name()\n\nlet c = Cat(1)\nlet s = announce(c)\n",
+        );
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected an unsatisfied-bound error"
         );
     }
 

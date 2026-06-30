@@ -133,10 +133,25 @@ and the separation between automatic field release and custom cleanup.
    ownership gate, which waits on modules (a single program owns everything locally). The extend
    target must be a known type today.
 4. `Delete` wired to `descriptor.finalizer`.
-5. Bounded generics with uniform representation and witnesses.
+5. Bounded generics. Done, via monomorphization (see below) rather than uniform representation.
 6. Dynamic dispatch (vtables) when heterogeneous collections need it.
 
-Decided: the keyword is `extend` (over `impl` or `extension`).
+Decided: the keyword is `extend` (over `impl` or `extension`). Generics use monomorphization for now
+(uniform representation plus witnesses remains the documented long-term option, mainly for separate
+compilation of generics across modules; it is not required for whole-program compilation).
+
+## Generics (monomorphization)
+
+A generic function `fn name[T: Bound](...)` is a template, not compiled at its definition. At each
+call site the type arguments are inferred from the argument types, each bound is checked (the
+concrete type must conform to the bound protocols), and a specialized instance is produced by
+substituting the type parameters, mangled `name$Type`, registered, and lowered once (deduplicated).
+A worklist drains instances after the main pass, so an instance body that calls further generics
+pulls in their instances too. Because each instance has concrete types, reference counting, method
+resolution, and bounds all resolve statically with the existing machinery, and there is no runtime
+witness or representation change. Type parameters appear in the AST as `Custom { name }` whose name
+is a parameter; substitution swaps those for the concrete type. Explicit type arguments at the call
+site and type parameters in nested positions (containers) are not parsed yet.
 
 Implementation notes for what is done: a method is hoisted to a top-level function named
 `Type.method` (the dot cannot appear in a user identifier, so there is no collision) with `self`

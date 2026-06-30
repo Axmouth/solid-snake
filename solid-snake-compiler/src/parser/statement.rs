@@ -1,6 +1,6 @@
 use crate::ast::{
     ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, MethodSig, Param, Span,
-    StructField, VarName,
+    StructField, TypeParam, VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -590,6 +590,8 @@ fn parse_fn_def(
     let fn_span = stream.expect(&Token::Fn)?;
     let (name, _) = expect_identifier(stream, "function name")?;
 
+    let type_params = parse_type_params(stream, ctx)?;
+
     stream.expect(&Token::LParen)?;
     let params = parse_params(stream, ctx)?;
     stream.expect(&Token::RParen)?;
@@ -613,6 +615,7 @@ fn parse_fn_def(
     Ok(ASTNodeContainer {
         node: ASTNode::FunctionDef {
             name,
+            type_params,
             params,
             ret,
             body,
@@ -620,6 +623,37 @@ fn parse_fn_def(
         span,
         statement_id: id,
     })
+}
+
+/// Parse an optional generic parameter list, `[T, U: Ord]`. Each parameter is a name with an
+/// optional `: Bound1 + Bound2` protocol bound list. Returns an empty list when there is no bracket.
+fn parse_type_params(
+    stream: &mut TokenStream<'_>,
+    _ctx: &mut ParseContext,
+) -> ParseResult<Vec<TypeParam>> {
+    let mut params = Vec::new();
+    if consume_if(stream, &Token::LBracket).is_none() {
+        return Ok(params);
+    }
+    loop {
+        let (name, span) = expect_identifier(stream, "type parameter name")?;
+        let mut bounds = Vec::new();
+        if consume_if(stream, &Token::Colon).is_some() {
+            loop {
+                let (bound, _) = expect_identifier(stream, "protocol bound")?;
+                bounds.push(bound);
+                if consume_if(stream, &Token::Plus).is_none() {
+                    break;
+                }
+            }
+        }
+        params.push(TypeParam { name, bounds, span });
+        if consume_if(stream, &Token::Comma).is_none() {
+            break;
+        }
+    }
+    stream.expect(&Token::RBracket)?;
+    Ok(params)
 }
 
 /// Comma-separated `name: Type` parameters. Stops at the closing paren without consuming

@@ -528,6 +528,10 @@ pub enum ASTNode {
     },
     FunctionDef {
         name: String,
+        /// Generic type parameters, `fn largest[T: Ord](...)`. Empty for ordinary functions. A
+        /// generic function is a template: it is instantiated (monomorphized) per concrete type
+        /// argument rather than compiled directly.
+        type_params: Vec<TypeParam>,
         params: Vec<Param>,
         ret: Option<IntermediateType>,
         body: Vec<ASTNodeContainer>,
@@ -559,6 +563,15 @@ pub struct MethodSig {
 pub struct Param {
     pub name: String,
     pub ty: IntermediateType,
+    pub span: Span,
+}
+
+/// A generic type parameter and the protocols it is bounded by, `T: Ord` (or just `T`). Each bound
+/// must be satisfied by the concrete type at every instantiation.
+#[derive(Debug, Clone)]
+pub struct TypeParam {
+    pub name: String,
+    pub bounds: Vec<String>,
     pub span: Span,
 }
 
@@ -638,10 +651,27 @@ impl ASTNode {
                     ),
             ASTNode::FunctionDef {
                 name,
+                type_params,
                 params,
                 ret,
                 body,
             } => {
+                let generics = if type_params.is_empty() {
+                    String::new()
+                } else {
+                    let ps = type_params
+                        .iter()
+                        .map(|tp| {
+                            if tp.bounds.is_empty() {
+                                tp.name.clone()
+                            } else {
+                                format!("{}: {}", tp.name, tp.bounds.join(" + "))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("[{ps}]")
+                };
                 let params = params
                     .iter()
                     .map(|p| format!("{}: {}", p.name, p.ty))
@@ -652,9 +682,10 @@ impl ASTNode {
                     None => String::new(),
                 };
                 format!(
-                    "{}fn {}({}){}:\n{}",
+                    "{}fn {}{}({}){}:\n{}",
                     indentation,
                     name,
+                    generics,
                     params,
                     ret,
                     pretty_print_block(body, indent)

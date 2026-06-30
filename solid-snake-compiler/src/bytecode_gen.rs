@@ -1242,6 +1242,45 @@ mod codegen_tests {
     }
 
     #[test]
+    fn generic_identity_over_two_types() {
+        // One template, two monomorphized instances inferred from the argument types.
+        let (_, out) = run_src(
+            "fn id[T](x: T) -> T:\n    return x\n\nprint(id(5))\nprint(id(1 < 2))\n",
+        );
+        assert_eq!(out, "5\ntrue\n");
+    }
+
+    #[test]
+    fn generic_selects_second_argument() {
+        let (_, out) = run_src(
+            "fn second[T](a: T, b: T) -> T:\n    return b\n\nprint(second(10, 20))\n",
+        );
+        assert_eq!(out, "20\n");
+    }
+
+    #[test]
+    fn generic_bounded_calls_protocol_method() {
+        let (_, out) = run_src(
+            "protocol Named:\n    fn name(self) -> String\n\ntype Dog(Named):\n    id: Int\n\n    fn name(self) -> String:\n        return \"dog\"\n\nfn announce[T: Named](x: T) -> String:\n    return x.name()\n\nprint(announce(Dog(7)))\n",
+        );
+        assert_eq!(out, "dog\n");
+    }
+
+    #[test]
+    fn generic_over_struct_does_not_leak() {
+        // The Box instance of `ignore` drops its reference parameter on return (it is not returned),
+        // balancing the call-site retain, so the boxes are freed.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\nfn ignore[T](x: T) -> Int:\n    return 0\n\nlet i = 0\nwhile i < 50:\n    let r = ignore(Box(i))\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected no leak, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn delete_finalizer_runs_on_free() {
         // Each File is dropped at the loop body's scope end; conforming to Delete runs `delete` as
         // the finalizer before the object is reclaimed, and the heap still returns to baseline.

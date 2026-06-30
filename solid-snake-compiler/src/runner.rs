@@ -128,10 +128,9 @@ pub fn run_to_string(src: &str) -> Result<String, Vec<String>> {
     vm.set_functions(compiled.functions);
     vm.set_descriptors(compiled.descriptors);
 
-    let processed = vm
-        .preprocess_bytecode(&compiled.bytecode)
+    vm.preprocess_bytecode(&compiled.bytecode)
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
-    vm.execute_processeded_bytecode(&processed)
+    vm.execute_processeded_bytecode()
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
 
     Ok(String::from_utf8_lossy(&vm.take_output()).into_owned())
@@ -158,10 +157,9 @@ pub fn run_streaming(
     vm.set_functions(compiled.functions);
     vm.set_descriptors(compiled.descriptors);
 
-    let processed = vm
-        .preprocess_bytecode(&compiled.bytecode)
+    vm.preprocess_bytecode(&compiled.bytecode)
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
-    vm.execute_processeded_bytecode(&processed)
+    vm.execute_processeded_bytecode()
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
 
     Ok(())

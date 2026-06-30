@@ -66,11 +66,12 @@ fib_base_case:
 fn bench_exec(c: &mut Criterion, name: &str, src: &str) {
     let (bc, _) = parse_byte_code_from_txt(src);
     let mut vm = VmInterpretedExecutor::new(None);
-    let pbc = vm.preprocess_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bc).unwrap();
+    let pbc = vm.build_boxed_program();
 
     let mut g = c.benchmark_group(name);
     g.bench_function("direct_match", |b| {
-        b.iter(|| vm.execute_processeded_bytecode(black_box(&pbc)).unwrap())
+        b.iter(|| vm.execute_processeded_bytecode().unwrap())
     });
     g.bench_function("boxed_dyn", |b| {
         b.iter(|| vm.execute_processeded_bytecode_boxed(black_box(&pbc)).unwrap())

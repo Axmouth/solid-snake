@@ -103,14 +103,11 @@ fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
     // The read builtins draw from real stdin on the CLI.
     vm.set_input(InputSource::Stdin);
 
-    let processed = match vm.preprocess_bytecode(&compiled.bytecode) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{}", format!("VM error: {e:?}").red().bold());
-            return false;
-        }
-    };
-    if let Err(e) = vm.execute_processeded_bytecode(&processed) {
+    if let Err(e) = vm.preprocess_bytecode(&compiled.bytecode) {
+        eprintln!("{}", format!("VM error: {e:?}").red().bold());
+        return false;
+    }
+    if let Err(e) = vm.execute_processeded_bytecode() {
         eprintln!("{}", format!("VM error: {e:?}").red().bold());
         return false;
     }

@@ -112,10 +112,10 @@ Halt 0                        ; R10 = F(80)
     let mut vm = VmInterpretedExecutor::new(None);
 
     let mut total = 0u128;
-    let bc = vm.preprocess_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bc).unwrap();
     for _ in 0..n_iter {
         let start = Instant::now();
-        vm.execute_processeded_bytecode(&bc).unwrap();
+        vm.execute_processeded_bytecode().unwrap();
         let duration: std::time::Duration = start.elapsed();
         total += duration.as_nanos();
     }
@@ -190,10 +190,10 @@ fib_base_case:
     );
 
     let mut total = 0u128;
-    let pbc = vm.preprocess_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bc).unwrap();
     for _ in 0..n_iter {
         let start = Instant::now();
-        vm.execute_processeded_bytecode(&pbc).unwrap();
+        vm.execute_processeded_bytecode().unwrap();
         let duration: std::time::Duration = start.elapsed();
         total += duration.as_nanos();
     }
@@ -290,8 +290,8 @@ Halt 0
         Halt, 0;
     };
 
-    let bc = vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bytecode).unwrap();
+    vm.execute_processeded_bytecode().unwrap();
 
     let bytecode = asm!(
         LoadImmediateI64, R1, (-42);
@@ -300,8 +300,8 @@ Halt 0
         DebugPrintI64, R3;
         Halt, 0;
     );
-    let bc = vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bytecode).unwrap();
+    vm.execute_processeded_bytecode().unwrap();
 
     let bytecode = asm!(
         LoadImmediateI64, R1, (-123);
@@ -311,8 +311,8 @@ Halt 0
         Halt, 0;
     );
 
-    let bc = vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bytecode).unwrap();
+    vm.execute_processeded_bytecode().unwrap();
 
     let bytecode = asm_!(LoadImmediateI64 R1, -123);
 
@@ -320,8 +320,8 @@ Halt 0
         .iter()
         .for_each(|(line, idx)| println!("{idx:0>3} : {line}",));
 
-    let bc = vm.preprocess_bytecode(&bytecode).unwrap();
-    vm.execute_processeded_bytecode(&bc).unwrap();
+    vm.preprocess_bytecode(&bytecode).unwrap();
+    vm.execute_processeded_bytecode().unwrap();
 
     std::process::exit(0);
 }

@@ -161,8 +161,8 @@ impl VmTest {
     }
 
     pub fn run(mut self, bytecode: Vec<u8>) {
-        let bc = self.vm.preprocess_bytecode(&bytecode).unwrap();
-        let _ = self.vm.execute_processeded_bytecode(&bc);
+        self.vm.preprocess_bytecode(&bytecode).unwrap();
+        let _ = self.vm.execute_processeded_bytecode();
         for check in self.expectations {
             check(&self.vm);
         }
@@ -245,8 +245,8 @@ impl VmProgramTest {
     }
 
     pub fn run(mut self) -> Result<(), VmExecutionError> {
-        let bc = self.vm.preprocess_bytecode(&self.program)?;
-        self.vm.execute_processeded_bytecode(&bc)?;
+        self.vm.preprocess_bytecode(&self.program)?;
+        self.vm.execute_processeded_bytecode()?;
 
         for check in self.expectations {
             check(&self.vm);

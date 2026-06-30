@@ -1119,8 +1119,8 @@ mod codegen_tests {
         vm.set_constants(constants);
         vm.set_functions(metas);
         vm.set_descriptors(ctx.descriptors());
-        let processed = vm.preprocess_bytecode(&bytes).unwrap();
-        vm.execute_processeded_bytecode(&processed).unwrap();
+        vm.preprocess_bytecode(&bytes).unwrap();
+        vm.execute_processeded_bytecode().unwrap();
         let output = String::from_utf8(vm.take_output()).expect("utf8 output");
         (vm, output)
     }

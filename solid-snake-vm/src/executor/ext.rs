@@ -36,22 +36,12 @@ impl fmt::Display for VmExecutionError {
 }
 
 pub trait VmExecutorExt {
-    fn preprocess_bytecode(
-        &mut self,
-        bytecode: &[u8],
-    ) -> Result<
-        Vec<(
-            DecodedInstruction,
-            Box<dyn Fn(&mut VmInterpretedExecutor) -> Result<(), VmExecutionError>>,
-        )>,
-        VmExecutionError,
-    >;
-    fn execute_processeded_bytecode(
-        &mut self,
-        processed_bytecode: &[(
-            DecodedInstruction,
-            Box<dyn Fn(&mut VmInterpretedExecutor) -> Result<(), VmExecutionError>>,
-        )],
-    ) -> Result<i64, VmExecutionError>;
+    /// Decode and link the bytecode into the executor's own program (resolving jump and function
+    /// targets to instruction indices). The executor owns the decoded program afterwards, so it can
+    /// run it and re-enter it (a `Delete` finalizer during `DecRef`) without the program being
+    /// passed back in.
+    fn preprocess_bytecode(&mut self, bytecode: &[u8]) -> Result<(), VmExecutionError>;
+    /// Run the program loaded by `preprocess_bytecode` from the start. May be called again to re-run.
+    fn execute_processeded_bytecode(&mut self) -> Result<i64, VmExecutionError>;
     fn set_error(&mut self, error_code: i64);
 }

@@ -60,10 +60,11 @@ Open work, in priority order:
 2. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
    representation and collections to dispatch over.
 
-Open design question (raised, not decided): function overloading, so `range(n)` and
-`range(start, stop)` can coexist. Arity-based overloading (key the function table by name and
-argument count) is the tractable option; full type-based overloading is more than needed. The
-prelude `Range`/`range` are single-form until this is settled.
+Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
+parameter types, resolved by exact match (no conversions), with a concrete overload specializing a
+generic of the same name (concrete-then-generic). The prelude now has `range(n)` and
+`range(start, stop)` (a `start > stop` range is empty). Methods stay single dispatch for now, and
+specialization is the simple concrete-then-generic rule rather than a full specificity lattice.
 
 Deferred with reasons (in the sections below): early-return drops for non-parameter locals (needs
 CFG-based drop insertion, risk of dropping the returned value). Reference parameters are already

@@ -58,3 +58,24 @@ address-based `CallFunction` + label resolution that the bytecode preprocessor a
 - Indexing (`[]`) and member access (`.`) share the postfix machinery but need container/struct
   types in the type system; sequence them after calls.
 - Keep `MAX_NESTING_DEPTH`-style guards in mind if call/lowering adds recursion.
+
+## Overloading (implemented)
+
+Function names may be overloaded by parameter types. The function table is keyed by a unique link
+name (a non-overloaded name is its own link name; later overloads mangle in their parameter types),
+and an overload table maps each source name to its concrete overloads. A call flattens its arguments
+once, learns their concrete types, and resolves:
+
+1. An exact concrete overload (parameter types equal the argument types) is preferred.
+2. Otherwise a generic template of the same name is instantiated. So a concrete overload specializes
+   a generic, for example `kind(x: Int)` winning over `kind[T](x: T)` for an `Int` argument.
+3. Otherwise it is an error naming the argument types.
+
+Resolution is exact match only: there are no implicit conversions, so there is no best-candidate
+ranking and no ambiguity among concrete overloads. Monomorphization makes argument types concrete at
+every call site, including inside generic instances, so resolution always sees concrete types.
+
+Scope and evolution: overloading applies to free functions; methods stay single dispatch (a clean
+follow-on through the same table). Specialization is the simple concrete-then-generic rule, not yet a
+full specificity lattice over overlapping generic bounds. These are deliberately lax so they can be
+refined later by disambiguating cases that are errors today, which loosens rather than tightens.

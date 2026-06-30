@@ -149,11 +149,21 @@ fn release_cascade(
 
         // Gather the reference children (named by the descriptor) before freeing the parent.
         let desc_id = read_u64_at(executor, idx, DESCRIPTOR_OFFSET)? as usize;
-        let offsets: Vec<usize> = executor
+        let (offsets, finalizer): (Vec<usize>, Option<u64>) = executor
             .descriptor(desc_id)
-            .map(|d| d.ref_field_offsets.iter().map(|o| *o as usize).collect())
+            .map(|d| {
+                (
+                    d.ref_field_offsets.iter().map(|o| *o as usize).collect(),
+                    d.finalizer,
+                )
+            })
             .unwrap_or_default();
-        // A finalizer call (the Delete interface) would run here, before field release.
+
+        // The Delete finalizer runs while the object is still alive, before any field release.
+        if let Some(func_id) = finalizer {
+            executor.invoke_finalizer(func_id, idx)?;
+        }
+
         let mut children = Vec::with_capacity(offsets.len());
         for off in offsets {
             children.push(read_u64_at(executor, idx, off)? as usize);

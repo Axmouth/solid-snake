@@ -1242,6 +1242,21 @@ mod codegen_tests {
     }
 
     #[test]
+    fn delete_finalizer_runs_on_free() {
+        // Each File is dropped at the loop body's scope end; conforming to Delete runs `delete` as
+        // the finalizer before the object is reclaimed, and the heap still returns to baseline.
+        let (vm, out) = run_src(
+            "type File(Delete):\n    id: Int\n\n    fn delete(self):\n        print(\"closing\")\n\nlet i = 0\nwhile i < 3:\n    let f = File(i)\n    i = i + 1\n",
+        );
+        assert_eq!(out, "closing\nclosing\nclosing\n");
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected no leak, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn protocol_conformance_and_method_call() {
         let (_, out) = run_src(
             "protocol Shape:\n    fn area(self) -> Int\n\ntype Circle(Shape):\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",

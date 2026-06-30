@@ -1249,6 +1249,10 @@ pub struct AnalysisContext {
     /// Scope id of the function currently being lowered, whose parameters must be released on every
     /// `return` path (the scope-end drops land after the return and never run). `None` at top level.
     current_fn_scope: Option<usize>,
+    /// Whether the function currently being lowered is a `Delete` finalizer. Its `self` must not be
+    /// released on return: the runtime calls it on an already-dying object without retaining it, so a
+    /// drop would underflow the count.
+    current_fn_is_finalizer: bool,
     /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
     /// access can resolve forward references.
     struct_table: HashMap<String, StructLayout>,
@@ -1298,6 +1302,7 @@ impl AnalysisContext {
             functions: Vec::new(),
             current_fn_ret: None,
             current_fn_scope: None,
+            current_fn_is_finalizer: false,
             protocol_table: HashMap::new(),
             conformances: HashMap::new(),
             struct_table: HashMap::new(),
@@ -1320,7 +1325,21 @@ impl AnalysisContext {
             };
             self.struct_table.len()
         ];
-        for layout in self.struct_table.values() {
+        for (name, layout) in self.struct_table.iter() {
+            // A type conforming to the well-known Delete protocol has its `delete` method run as the
+            // finalizer when the object is reclaimed.
+            let finalizer = if self
+                .conformances
+                .get(name)
+                .is_some_and(|s| s.contains(DELETE_PROTOCOL))
+            {
+                self.function_table
+                    .get(&method_fn_name(name, "delete"))
+                    .map(|sig| sig.id.raw() as u64)
+            } else {
+                None
+            };
+
             descriptors[layout.id] = Descriptor {
                 size: layout.size() as u32,
                 ref_field_offsets: layout
@@ -1331,7 +1350,7 @@ impl AnalysisContext {
                     })
                     .map(|f| f.offset as u32)
                     .collect(),
-                finalizer: None,
+                finalizer,
             };
         }
         descriptors
@@ -1855,9 +1874,25 @@ fn hoist_one_method(
     })
 }
 
+/// The well-known finalizer protocol. A conforming type's `delete(self)` is recorded as its
+/// descriptor's finalizer and run by the runtime when the object is reclaimed, never called directly.
+pub const DELETE_PROTOCOL: &str = "Delete";
+
 /// Record protocol declarations: each protocol's required methods, with the explicit parameter
 /// types (dropping `self`) and the return type. A conforming type must provide a matching method.
 fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    // Seed the built-in Delete protocol so `type T(Delete):` resolves. Reserved: a user protocol
+    // named Delete then reports a redefinition.
+    ctx.protocol_table.insert(
+        DELETE_PROTOCOL.to_string(),
+        vec![ProtocolMethod {
+            name: "delete".to_string(),
+            params: Vec::new(),
+            ret: None,
+            span: Span::default(),
+        }],
+    );
+
     for node_c in ast {
         if let ASTNode::ProtocolDef { name, methods } = &node_c.node {
             if ctx.protocol_table.contains_key(name) {
@@ -2725,6 +2760,11 @@ fn emit_assign_var(
 /// returning transfers its ownership to the caller. This is the parameter slice of the full
 /// drop-on-all-exits story (locals on early-return paths still wait on the CFG-based pass).
 fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>, span: Span) {
+    // A finalizer borrows its dying object: the runtime invokes it without a retain, so releasing
+    // `self` here would underflow the count and re-enter collection.
+    if ctx.current_fn_is_finalizer {
+        return;
+    }
     let Some(fn_scope) = ctx.current_fn_scope else {
         return;
     };
@@ -2774,6 +2814,11 @@ pub fn create_scopes_map_ast(
                 let parent_scope = ctx.current_scope;
                 let saved_ret = ctx.current_fn_ret.take();
                 let saved_fn_scope = ctx.current_fn_scope.take();
+                let saved_finalizer = ctx.current_fn_is_finalizer;
+                // A `Type.delete` on a Delete-conforming type is the finalizer; its `self` is borrowed.
+                ctx.current_fn_is_finalizer = name
+                    .strip_suffix(".delete")
+                    .is_some_and(|t| ctx.conformances.get(t).is_some_and(|s| s.contains(DELETE_PROTOCOL)));
                 ctx.current_scope = fn_scope;
                 ctx.current_fn_ret = ret.clone();
                 ctx.current_fn_scope = Some(fn_scope);
@@ -2815,6 +2860,7 @@ pub fn create_scopes_map_ast(
                 ctx.current_scope = parent_scope;
                 ctx.current_fn_ret = saved_ret;
                 ctx.current_fn_scope = saved_fn_scope;
+                ctx.current_fn_is_finalizer = saved_finalizer;
 
                 ctx.functions_lenient.push(IrFunction {
                     id: sig_id,
@@ -3385,9 +3431,15 @@ pub fn create_scopes_map_ast(
 
     // TODO evaluate if shadowing needs extra handling. Properly setting moved should theoratically resolve it
     if let Some(current_scope) = current_scope_opt {
+        // A finalizer borrows its dying object, so `self` is never released (see
+        // emit_return_param_drops). This is the fall-through counterpart of that return-path skip.
+        let skip_self = ctx.current_fn_is_finalizer && ctx.current_fn_scope == Some(drop_scope);
         let mut drop_instructions = Vec::new();
         for varinfo in current_scope.vars.values() {
             if varinfo.moved {
+                continue;
+            }
+            if skip_self && varinfo.name == "self" {
                 continue;
             }
             if varinfo.scope_id == current_scope.id {

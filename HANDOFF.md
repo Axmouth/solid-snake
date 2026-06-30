@@ -54,10 +54,18 @@ Error handling was hardened: the front end skips semantic analysis when parsing 
 misleading follow-on errors), parse recovery skips to the next statement boundary, and the reporter
 no longer panics on end-of-input spans.
 
+Arrays are done: literal `[a, b, c]`, indexing `arr[i]` (bounds-checked, out-of-range traps), `len`,
+and reference counting including reference elements (the VM `Descriptor` gained `array_elem_ref` so
+`release_cascade` traces inline elements). Arrays are fixed-size (inline elements after the header);
+growable lists are not built yet. `for` over an array is deferred (it needs an array-iterable design
+or a special-case); `while` with `len`/indexing works today.
+
 Open work, in priority order:
 
-1. Arrays and lists (the remaining leaky type to bring under RC), then richer iteration over them.
-2. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
+1. Overload methods by parameter types (free-function overloading is done; route method-call
+   resolution and conformance through the overload table keyed by `Type.method`).
+2. Growable lists, then `for` over arrays/lists.
+3. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
    representation and collections to dispatch over.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by

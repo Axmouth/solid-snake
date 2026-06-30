@@ -3,6 +3,7 @@ pub mod bytecode_gen;
 pub mod error_reporting;
 pub mod intermediate_pass1;
 pub mod parser;
+pub mod prelude;
 pub mod preprocessor;
 pub mod runner;
 #[cfg(test)]

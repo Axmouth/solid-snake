@@ -1,7 +1,5 @@
 use std::{error::Error, fmt};
 
-use crate::opcodes::DecodedInstruction;
-
 use super::interpreted::implimentation::VmInterpretedExecutor;
 
 #[derive(Debug)]

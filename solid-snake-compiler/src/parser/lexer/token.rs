@@ -24,6 +24,8 @@ pub enum Token<'source> {
     TypeDef,
     Protocol,
     Extend,
+    For,
+    In,
 
     // Types
     IntType,
@@ -146,6 +148,8 @@ impl Token<'_> {
             Token::TypeDef => "'type'".into(),
             Token::Protocol => "keyword 'protocol'".into(),
             Token::Extend => "keyword 'extend'".into(),
+            Token::For => "keyword 'for'".into(),
+            Token::In => "keyword 'in'".into(),
                     }
     }
 }

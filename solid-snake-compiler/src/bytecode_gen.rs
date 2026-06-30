@@ -1242,6 +1242,36 @@ mod codegen_tests {
     }
 
     #[test]
+    fn for_loop_over_range() {
+        let (_, out) = run_src("for i in range(4):\n    print(i)\n");
+        assert_eq!(out, "0\n1\n2\n3\n");
+    }
+
+    #[test]
+    fn for_loop_accumulates_and_continues() {
+        // A for-loop followed by more code: the iterator is freed once (no double-free), and the
+        // accumulator from the surrounding scope is correct.
+        let (_, out) = run_src(
+            "let total = 0\nfor j in range(5):\n    total = total + j\nprint(total)\nprint(\"done\")\n",
+        );
+        assert_eq!(out, "10\ndone\n");
+    }
+
+    #[test]
+    fn for_loops_do_not_leak_iterators() {
+        // Each loop allocates a Range iterator that must be freed at the loop's end, so repeating in
+        // an outer loop keeps the heap flat.
+        let (vm, _) = run_src(
+            "let n = 0\nwhile n < 30:\n    for i in range(3):\n        n = n + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 6,
+            "expected iterators freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn if_on_bare_bool_variable() {
         // A bare boolean condition (variable or parameter) must branch on its own value, not on an
         // unassigned temporary.

@@ -45,6 +45,7 @@ fn parse_statement(
             Token::Identifier(_) => parse_expr_or_assignment(stream, ctx).map(Some),
             Token::If => parse_if_stmt(stream, ctx).map(Some),
             Token::While => parse_while_stmt(stream, ctx).map(Some),
+            Token::For => parse_for_stmt(stream, ctx).map(Some),
             Token::Break => {
                 let span = stream.expect(&Token::Break)?;
                 if !stream.at_end() {
@@ -548,6 +549,36 @@ fn parse_extend_def(
             type_name,
             conformances,
             methods,
+        },
+        span,
+        statement_id,
+    })
+}
+
+/// Parse `for <var> in <iterable>:` followed by an indented block.
+fn parse_for_stmt(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let statement_id = ctx.next_id();
+    let start_span = stream.expect(&Token::For)?;
+    let (var, _) = expect_identifier(stream, "loop variable")?;
+    stream.expect(&Token::In)?;
+    let iterable = parse_expr(stream, ctx)?;
+    let body = parse_colon_block(stream, ctx)?;
+
+    let end = body.last().map(|n| n.span.end).unwrap_or(start_span.end);
+    let span = Span {
+        start: start_span.start,
+        end,
+        line: start_span.line,
+        column: start_span.column,
+    };
+    Ok(ASTNodeContainer {
+        node: ASTNode::ForStmt {
+            var,
+            iterable,
+            body,
         },
         span,
         statement_id,

@@ -501,6 +501,13 @@ pub enum ASTNode {
         condition: Expr,
         body: Vec<ASTNodeContainer>,
     },
+    /// `for var in iterable:` over any value whose type provides `iter`/`has_next`/`next`. Desugars
+    /// during analysis to an iterator binding plus a `while`, so iteration behavior is library code.
+    ForStmt {
+        var: String,
+        iterable: Expr,
+        body: Vec<ASTNodeContainer>,
+    },
     TypeDefinition { name: String, ty: IntermediateType },
     // A nominal struct: `type Name:` with an indented block of fields. Fields keep declaration
     // order, which positional construction relies on, so this is not a sorted `Object` type.
@@ -647,6 +654,13 @@ impl ASTNode {
                         "{}while {}:\n{}",
                         indentation,
                         condition.pretty(),
+                        pretty_print_block(body, indent)
+                    ),
+            ASTNode::ForStmt { var, iterable, body } => format!(
+                        "{}for {} in {}:\n{}",
+                        indentation,
+                        var,
+                        iterable.pretty(),
                         pretty_print_block(body, indent)
                     ),
             ASTNode::FunctionDef {

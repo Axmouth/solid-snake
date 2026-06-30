@@ -8,7 +8,7 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 use crate::{
     ast::{
         ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, Param, ProcessedType,
-        Span, StructField, TypeParam, UnaryOp,
+        Span, StructField, TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
 };
@@ -2040,9 +2040,14 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
 
+    // Prepend the prelude (library types and functions, such as `Range`/`range`) so it is analyzed
+    // and compiled with the program. Iteration syntax desugars to calls into it.
+    let mut combined = crate::prelude::prelude_ast();
+    combined.extend_from_slice(ast);
+
     // Methods in type bodies and `extend` blocks become mangled top-level functions before any pass
     // runs, so the rest of the pipeline treats them as ordinary functions taking `self`.
-    let expanded = hoist_methods(ast, &mut ctx);
+    let expanded = hoist_methods(&combined, &mut ctx);
     let ast = &expanded;
 
     collect_struct_decls(ast, &mut ctx);
@@ -3582,6 +3587,72 @@ pub fn create_scopes_map_ast(
                                     ctx.current_scope,
                                 ));
                             }
+            ASTNode::ForStmt { var, iterable, body } => {
+                // Desugar `for x in e:` to an iterator binding plus a `while`, then lower that. The
+                // iteration behavior is ordinary method calls (`iter`/`has_next`/`next`) resolved on
+                // the iterable's type, which the prelude `Range` and any user type can provide.
+                let span = node_c.span;
+                let sid = node_c.statement_id;
+                // A `$`-prefixed name cannot collide with a user identifier.
+                let it_name = format!("$it_{sid}");
+
+                let iter_call = Expr::call(
+                    Expr::field_access(iterable.clone(), "iter".to_string(), span, sid),
+                    Vec::new(),
+                    span,
+                    sid,
+                );
+                let let_it = ASTNodeContainer {
+                    node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_call)),
+                    span,
+                    statement_id: sid,
+                };
+
+                let condition = Expr::call(
+                    Expr::field_access(
+                        Expr::variable(it_name.clone(), span, sid),
+                        "has_next".to_string(),
+                        span,
+                        sid,
+                    ),
+                    Vec::new(),
+                    span,
+                    sid,
+                );
+                let next_call = Expr::call(
+                    Expr::field_access(
+                        Expr::variable(it_name.clone(), span, sid),
+                        "next".to_string(),
+                        span,
+                        sid,
+                    ),
+                    Vec::new(),
+                    span,
+                    sid,
+                );
+                let mut while_body = vec![ASTNodeContainer {
+                    node: ASTNode::VarDecl(VarName::new(var.clone(), span), Some(next_call)),
+                    span,
+                    statement_id: sid,
+                }];
+                while_body.extend(body.clone());
+                let while_node = ASTNodeContainer {
+                    node: ASTNode::WhileStmt {
+                        condition,
+                        body: while_body,
+                    },
+                    span,
+                    statement_id: sid,
+                };
+
+                // Lower the desugared nodes in their own scope so the iterator binding is dropped
+                // exactly once (by this scope's end), not also by the enclosing scope.
+                let for_scope = create_new_scope(ctx, repeated.is_some());
+                let parent_scope = ctx.current_scope;
+                ctx.current_scope = for_scope;
+                create_scopes_map_ast(&[let_it, while_node], ctx, repeated);
+                ctx.current_scope = parent_scope;
+            }
             ASTNode::WhileStmt { condition, body } => {
                                 let cond_span = condition.span;
                                 let start_label = ctx.label_allocator.fresh_label(LabelKind::Loop);
@@ -3962,12 +4033,12 @@ mod function_lowering_tests {
             ctx.errors()
         );
 
-        // One user function, named add, two params, returns Int.
+        // The user function `add` is present (alongside prelude functions), two params, returns Int.
         let funcs = ctx.functions();
-        assert_eq!(funcs.len(), 1);
-        let add = &funcs[0];
-        assert_eq!(add.name, "add");
-        assert_eq!(add.id, FuncId::new(1));
+        let add = funcs
+            .iter()
+            .find(|f| f.name == "add")
+            .expect("add function not lowered");
         assert_eq!(add.params.len(), 2);
         assert_eq!(add.ret, Some(ProcessedType::Int));
 

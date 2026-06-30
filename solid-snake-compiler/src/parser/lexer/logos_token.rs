@@ -101,6 +101,10 @@ pub enum LogosToken<'source> {
     Elif,
     #[token("else", word_callback)]
     Else,
+    #[token("for", word_callback)]
+    For,
+    #[token("in", word_callback)]
+    In,
     #[token("while", word_callback)]
     While,
     #[token("break", word_callback)]

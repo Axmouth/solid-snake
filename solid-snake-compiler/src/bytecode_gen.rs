@@ -642,8 +642,10 @@ fn lower_body(
                 Builtin::ReadLine
                 | Builtin::ReadInt
                 | Builtin::Len
-                | Builtin::ArrayGet => {
-                    // Value-returning builtins: move arguments into R1.., dispatch, capture R0.
+                | Builtin::ArrayGet
+                | Builtin::ListGet
+                | Builtin::Push => {
+                    // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
                         instructions.extend_from_slice(&instrs);
@@ -655,6 +657,8 @@ fn lower_body(
                         Builtin::ReadInt => BuiltinFn::ReadInt,
                         Builtin::Len => BuiltinFn::ArrayLen,
                         Builtin::ArrayGet => BuiltinFn::ArrayGet,
+                        Builtin::ListGet => BuiltinFn::ListGet,
+                        Builtin::Push => BuiltinFn::ListPush,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -664,7 +668,7 @@ fn lower_body(
                         instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
                         // An indexed element is a borrowed reference, so retain it. (read_line returns
                         // a fresh string already owning its one reference, so it is not retained.)
-                        if matches!(builtin, Builtin::ArrayGet) {
+                        if matches!(builtin, Builtin::ArrayGet | Builtin::ListGet) {
                             emit_retain(dest.typ(), dreg, &mut instructions);
                         }
                     }
@@ -1325,6 +1329,36 @@ mod codegen_tests {
     fn read_line_returns_a_printable_string() {
         let (_, out) = run_src_with_input("let s = read_line()\nprint(s)\n", "hello\n");
         assert_eq!(out, "hello\n");
+    }
+
+    #[test]
+    fn list_build_push_index_len() {
+        let (_, out) = run_src(
+            "let xs = list([1, 2, 3])\nprint(len(xs))\npush(xs, 4)\npush(xs, 5)\nprint(len(xs))\nprint(xs[0])\nprint(xs[4])\n",
+        );
+        assert_eq!(out, "3\n5\n1\n5\n");
+    }
+
+    #[test]
+    fn list_of_strings_grows() {
+        let (_, out) = run_src(
+            "let xs = list([\"a\"])\npush(xs, \"b\")\npush(xs, \"c\")\nprint(xs[0])\nprint(xs[2])\nprint(len(xs))\n",
+        );
+        assert_eq!(out, "a\nc\n3\n");
+    }
+
+    #[test]
+    fn list_of_references_does_not_leak() {
+        // Each iteration builds a list of boxes and pushes more (forcing the backing to grow), then
+        // drops the list. Freeing must release the backing and its elements, keeping the heap small.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\nlet i = 0\nwhile i < 50:\n    let xs = list([Box(i)])\n    push(xs, Box(i))\n    push(xs, Box(i))\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 10,
+            "expected list and elements freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

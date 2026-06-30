@@ -196,11 +196,15 @@ pub enum Builtin {
     Print,
     ReadLine,
     ReadInt,
-    /// `len(x)`, the element count of an array (later strings and other sequences).
+    /// `len(x)`, the element count of an array or list (later strings and other sequences).
     Len,
     /// Array indexing `a[i]`. Not callable by name; produced by lowering an index expression. Its
     /// result type is the element type, set at the lowering site rather than by `ret_type`.
     ArrayGet,
+    /// List indexing `xs[i]`, like `ArrayGet` but reading a growable list's backing array.
+    ListGet,
+    /// `push(xs, x)`, appending to a growable list. Effect-only.
+    Push,
 }
 
 impl Builtin {
@@ -210,6 +214,7 @@ impl Builtin {
             "read_line" => Some(Builtin::ReadLine),
             "read_int" => Some(Builtin::ReadInt),
             "len" => Some(Builtin::Len),
+            "push" => Some(Builtin::Push),
             _ => None,
         }
     }
@@ -221,6 +226,8 @@ impl Builtin {
             Builtin::ReadInt => "read_int",
             Builtin::Len => "len",
             Builtin::ArrayGet => "<index>",
+            Builtin::ListGet => "<index>",
+            Builtin::Push => "push",
         }
     }
 
@@ -231,7 +238,8 @@ impl Builtin {
             Builtin::Print => None,
             Builtin::ReadLine | Builtin::ReadInt => Some(0),
             Builtin::Len => Some(1),
-            Builtin::ArrayGet => Some(2),
+            Builtin::ArrayGet | Builtin::ListGet => Some(2),
+            Builtin::Push => Some(2),
         }
     }
 
@@ -244,7 +252,8 @@ impl Builtin {
             Builtin::ReadLine => Some(IntermediateType::String),
             Builtin::ReadInt => Some(IntermediateType::Int),
             Builtin::Len => Some(IntermediateType::Int),
-            Builtin::ArrayGet => None,
+            Builtin::ArrayGet | Builtin::ListGet => None,
+            Builtin::Push => None,
         }
     }
 }
@@ -1409,12 +1418,20 @@ impl AnalysisContext {
         self.struct_table.get(name)
     }
 
+    /// The reserved descriptor id for growable lists. One universal descriptor serves every element
+    /// type: a list's only reference field is its backing array, whose own descriptor traces the
+    /// elements. It sits right after the struct descriptors, before the array descriptors.
+    fn list_descriptor_id(&self) -> usize {
+        self.struct_table.len()
+    }
+
     /// Descriptor id for an array with the given element type, creating one on first use. Array
-    /// descriptor ids follow the struct descriptors. Whether elements are references determines
-    /// whether the runtime traces them on free.
+    /// descriptor ids follow the struct descriptors and the one list descriptor. Whether elements
+    /// are references determines whether the runtime traces them on free.
     fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
+        let base = self.struct_table.len() + 1;
         if let Some(pos) = self.array_inner_types.iter().position(|t| t == inner) {
-            return self.struct_table.len() + pos;
+            return base + pos;
         }
         let pos = self.array_inner_types.len();
         self.array_inner_types.push(inner.clone());
@@ -1425,7 +1442,7 @@ impl AnalysisContext {
                 | IntermediateType::Array { .. }
                 | IntermediateType::List { .. }
         ));
-        self.struct_table.len() + pos
+        base + pos
     }
 
     /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
@@ -1472,8 +1489,20 @@ impl AnalysisContext {
                 array_elem_ref: None,
             };
         }
-        // Array descriptors follow the struct descriptors, in the order they were assigned. Each
-        // records whether its elements are references so the runtime traces them on free.
+        // The one list descriptor sits right after the struct descriptors. A list's only reference
+        // field is its backing array (at LIST_BACKING_OFFSET), traced on free.
+        descriptors.push(Descriptor {
+            size: solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_SIZE as u32,
+            ref_field_offsets: vec![
+                solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET
+                    as u32,
+            ],
+            finalizer: None,
+            array_elem_ref: None,
+        });
+
+        // Array descriptors follow, in the order they were assigned. Each records whether its
+        // elements are references so the runtime traces them on free.
         for &elem_is_ref in &self.array_elem_refs {
             descriptors.push(Descriptor {
                 size: OBJECT_HEADER_SIZE as u32 + std::mem::size_of::<u64>() as u32,
@@ -2413,6 +2442,23 @@ fn mangle_instance(
     out
 }
 
+/// A fresh temporary of an exact type, for synthesized values (such as a list's length field) that
+/// have no source expression to infer from.
+fn fresh_temp_of_type(ctx: &mut AnalysisContext, typ: IntermediateType, span: Span) -> IRVar {
+    let id = ctx.var_counter;
+    ctx.var_counter += 1;
+    let metadata = TempVariableMetadata {
+        declared_at: ctx.stmt_counter,
+        span,
+        id,
+        scope_id: ctx.current_scope,
+        typ: typ.clone(),
+    };
+    ctx.set_type(id, typ, span);
+    ctx.set_scope_id(id, ctx.current_scope);
+    IRVar::Temp { metadata }
+}
+
 fn fresh_temp_var(
     expr: &Expr,
     ctx: &mut AnalysisContext,
@@ -2757,6 +2803,72 @@ pub fn flatten_expr_to_var(
                     ));
                 }
             };
+
+            // `list(arr)` builds a growable list backed by the given array. The list is a small
+            // object {len, cap, backing}; the backing array stores the elements and traces them.
+            if fn_name == "list" {
+                use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
+                    LIST_BACKING_OFFSET, LIST_CAP_OFFSET, LIST_LEN_OFFSET, LIST_SIZE,
+                };
+                if args.len() != 1 {
+                    return Err(CompileError::unexpected_error(
+                        format!("'list' expects 1 argument (an array), got {}", args.len()),
+                        expr.span,
+                    ));
+                }
+                let (arr_temp, _) = fresh_temp_var(&args[0], ctx, None);
+                ctx.set_scope_id(arr_temp.id(), ctx.current_scope);
+                let (arr_var, mut all_instrs) =
+                    flatten_expr_to_var(&args[0], ctx, arr_temp, None, statement_id)?;
+                let inner = match ctx.get_type(arr_var.id()) {
+                    IntermediateType::Array { inner } => *inner,
+                    other => {
+                        return Err(CompileError::unexpected_error(
+                            format!("'list' expects an array, got {other}"),
+                            args[0].span,
+                        ));
+                    }
+                };
+
+                // Initial length and capacity both equal the source array's length.
+                let n = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::CallBuiltin {
+                        builtin: Builtin::Len,
+                        args: vec![arr_var.clone()],
+                        dest: Some(n.clone()),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::List {
+                        inner: Box::new(inner),
+                    },
+                    expr.span,
+                );
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::StructNew {
+                        dest: target.clone(),
+                        descriptor: ctx.list_descriptor_id(),
+                        size: LIST_SIZE,
+                        offsets: vec![LIST_LEN_OFFSET, LIST_CAP_OFFSET, LIST_BACKING_OFFSET],
+                        args: vec![n.clone(), n.clone(), arr_var.clone()],
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                // StructNew retained the backing array; drop the source temp to balance.
+                if arr_var.is_temp() {
+                    all_instrs.push(IRInstruction::drop(arr_var, expr.span, statement_id, ctx.current_scope));
+                }
+                return Ok((target, all_instrs));
+            }
 
             // A call to a value-returning builtin (for example `read_int()`) lowers to a
             // `CallBuiltin` with a destination, typed from the builtin's return.
@@ -3125,8 +3237,9 @@ pub fn flatten_expr_to_var(
             let (base_var, mut instrs) =
                 flatten_expr_to_var(base, ctx, base_temp, None, statement_id)?;
 
-            let elem_ty = match ctx.get_type(base_var.id()) {
-                IntermediateType::Array { inner } | IntermediateType::List { inner } => *inner,
+            let (elem_ty, getter) = match ctx.get_type(base_var.id()) {
+                IntermediateType::Array { inner } => (*inner, Builtin::ArrayGet),
+                IntermediateType::List { inner } => (*inner, Builtin::ListGet),
                 other => {
                     return Err(CompileError::unexpected_error(
                         format!("cannot index a value of type {other}"),
@@ -3151,7 +3264,7 @@ pub fn flatten_expr_to_var(
             }
             instrs.push(IRInstruction {
                 kind: IRStmt::CallBuiltin {
-                    builtin: Builtin::ArrayGet,
+                    builtin: getter,
                     args: vec![base_var, idx_var],
                     dest: Some(target.clone()),
                 },

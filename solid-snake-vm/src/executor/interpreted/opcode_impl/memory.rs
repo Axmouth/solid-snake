@@ -48,6 +48,15 @@ pub const STRING_BYTES_OFFSET: usize = 24;
 pub const ARRAY_LENGTH_OFFSET: usize = 16;
 pub const ARRAY_DATA_OFFSET: usize = 24;
 
+/// Growable list layout, following the object header: logical length, capacity, then the backing
+/// array's section index. The backing array stores the elements; its own length field holds the
+/// logical count (so element tracing on free visits only valid slots), while the list's capacity
+/// records the allocated room. The backing is a traced reference field of the list.
+pub const LIST_LEN_OFFSET: usize = 16;
+pub const LIST_CAP_OFFSET: usize = 24;
+pub const LIST_BACKING_OFFSET: usize = 32;
+pub const LIST_SIZE: usize = 40;
+
 /// Allocate a reference-counted string section holding `bytes`, with the shared object header
 /// (`[descriptor id][refcount][byte length][bytes]`) and a refcount of 1. Returns the section index.
 /// Shared by string-literal materialization (`StoreConstantArray`) and the read builtins.
@@ -104,7 +113,7 @@ define_instruction!(
     decref_handler
 );
 
-fn adjust_refcount(
+pub(crate) fn adjust_refcount(
     executor: &mut VmInterpretedExecutor,
     section_idx: usize,
     delta: i64,

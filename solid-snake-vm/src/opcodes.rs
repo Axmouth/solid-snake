@@ -63,6 +63,11 @@ pub enum BuiltinFn {
     /// Return the element of the array in R1 at the index in R2, in R0. An out-of-range index is a
     /// trapped error rather than an out-of-bounds read.
     ArrayGet = 9,
+    /// Return the element of the growable list in R1 at the index in R2, in R0, bounds-checked
+    /// against the list's logical length and read from its backing array.
+    ListGet = 10,
+    /// Append the value in R2 to the growable list in R1, growing the backing array when full.
+    ListPush = 11,
 }
 
 impl BuiltinFn {

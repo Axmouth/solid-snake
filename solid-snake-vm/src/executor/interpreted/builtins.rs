@@ -25,8 +25,92 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::ReadInt) => builtin_read_int(executor),
         Some(BuiltinFn::ArrayLen) => builtin_array_len(executor),
         Some(BuiltinFn::ArrayGet) => builtin_array_get(executor),
+        Some(BuiltinFn::ListGet) => builtin_list_get(executor),
+        Some(BuiltinFn::ListPush) => builtin_list_push(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
+}
+
+/// `list_get`: return the element at R2 of the list in R1, in R0. The index is bounds-checked
+/// against the list's logical length and read from its backing array.
+fn builtin_list_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+    };
+    let list = executor.registers().raw[1] as usize;
+    let index = executor.registers().raw[2];
+    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)?;
+    if index >= len {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let elem = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + index as usize * 8)?;
+    executor.registers_mut().raw[0] = elem;
+    Ok(())
+}
+
+/// `list_push`: append the value in R2 to the list in R1, growing the backing array (doubling its
+/// capacity) when it is full. A reference element is retained, since the list now holds it.
+fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        adjust_refcount, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET,
+        LIST_BACKING_OFFSET, LIST_CAP_OFFSET, LIST_LEN_OFFSET, REFCOUNT_OFFSET,
+    };
+    let list = executor.registers().raw[1] as usize;
+    let value = executor.registers().raw[2];
+
+    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)? as usize;
+    let cap = read_header_u64(executor, list, LIST_CAP_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing_desc = read_header_u64(executor, backing, DESCRIPTOR_OFFSET)?;
+    let elem_is_ref = executor
+        .descriptor(backing_desc as usize)
+        .and_then(|d| d.array_elem_ref)
+        .unwrap_or(false);
+
+    if len < cap {
+        write_header_u64(executor, backing, ARRAY_DATA_OFFSET + len * 8, value)?;
+        // The backing array's length tracks valid elements so element tracing stays correct.
+        write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
+    } else {
+        let new_cap = if cap == 0 { 4 } else { cap * 2 };
+        let new = executor
+            .heap_mut()
+            .alloc(ARRAY_DATA_OFFSET + new_cap * 8)?;
+        write_header_u64(executor, new, DESCRIPTOR_OFFSET, backing_desc)?;
+        write_header_u64(executor, new, REFCOUNT_OFFSET, 1)?;
+        write_header_u64(executor, new, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
+        for j in 0..len {
+            let e = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + j * 8)?;
+            write_header_u64(executor, new, ARRAY_DATA_OFFSET + j * 8, e)?;
+        }
+        write_header_u64(executor, new, ARRAY_DATA_OFFSET + len * 8, value)?;
+        // The elements moved to the new backing, so free the old section without releasing them.
+        executor.heap_mut().free(backing)?;
+        write_header_u64(executor, list, LIST_BACKING_OFFSET, new as u64)?;
+        write_header_u64(executor, list, LIST_CAP_OFFSET, new_cap as u64)?;
+    }
+
+    if elem_is_ref {
+        adjust_refcount(executor, value as usize, 1)?;
+    }
+    write_header_u64(executor, list, LIST_LEN_OFFSET, (len + 1) as u64)?;
+    Ok(())
+}
+
+/// Write a u64 into a heap section at a byte offset.
+fn write_header_u64(
+    executor: &mut VmInterpretedExecutor,
+    section: usize,
+    offset: usize,
+    value: u64,
+) -> Result<(), VmExecutionError> {
+    executor
+        .heap_mut()
+        .section_mut(section)?
+        .bytes_n_with_offset_mut(size_of::<u64>(), offset)?
+        .copy_from_slice(&value.to_be_bytes());
+    Ok(())
 }
 
 /// `array_len`: return the element count from the array header (R1 = array section index) in R0.

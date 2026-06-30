@@ -43,6 +43,11 @@ pub const STRING_DESCRIPTOR_ID: u64 = u64::MAX;
 pub const STRING_LENGTH_OFFSET: usize = 16;
 pub const STRING_BYTES_OFFSET: usize = 24;
 
+/// Array layout, the same shape as a string: element count after the header, then the elements
+/// (one u64 register value each).
+pub const ARRAY_LENGTH_OFFSET: usize = 16;
+pub const ARRAY_DATA_OFFSET: usize = 24;
+
 /// Allocate a reference-counted string section holding `bytes`, with the shared object header
 /// (`[descriptor id][refcount][byte length][bytes]`) and a refcount of 1. Returns the section index.
 /// Shared by string-literal materialization (`StoreConstantArray`) and the read builtins.
@@ -149,12 +154,13 @@ fn release_cascade(
 
         // Gather the reference children (named by the descriptor) before freeing the parent.
         let desc_id = read_u64_at(executor, idx, DESCRIPTOR_OFFSET)? as usize;
-        let (offsets, finalizer): (Vec<usize>, Option<u64>) = executor
+        let (offsets, finalizer, array_elem_ref): (Vec<usize>, Option<u64>, Option<bool>) = executor
             .descriptor(desc_id)
             .map(|d| {
                 (
                     d.ref_field_offsets.iter().map(|o| *o as usize).collect(),
                     d.finalizer,
+                    d.array_elem_ref,
                 )
             })
             .unwrap_or_default();
@@ -164,9 +170,22 @@ fn release_cascade(
             executor.invoke_finalizer(func_id, idx)?;
         }
 
-        let mut children = Vec::with_capacity(offsets.len());
-        for off in offsets {
-            children.push(read_u64_at(executor, idx, off)? as usize);
+        // Collect the reference children to release: an array traces its inline elements (when they
+        // are references), a struct traces the named reference fields.
+        let mut children = Vec::new();
+        match array_elem_ref {
+            Some(true) => {
+                let len = read_u64_at(executor, idx, ARRAY_LENGTH_OFFSET)? as usize;
+                for i in 0..len {
+                    children.push(read_u64_at(executor, idx, ARRAY_DATA_OFFSET + i * 8)? as usize);
+                }
+            }
+            Some(false) => {}
+            None => {
+                for off in offsets {
+                    children.push(read_u64_at(executor, idx, off)? as usize);
+                }
+            }
         }
 
         executor.heap_mut().free(idx)?;

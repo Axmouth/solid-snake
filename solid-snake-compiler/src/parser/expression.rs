@@ -222,6 +222,17 @@ fn parse_postfix(
                 };
                 expr = Expr::field_access(expr, field, span, ctx.statement_id);
             }
+            Some(Token::LBracket) => {
+                stream.expect(&Token::LBracket)?;
+                let index = parse_expr(stream, ctx)?;
+                let close = stream.expect(&Token::RBracket)?;
+                let span = Span {
+                    start: expr.span.start,
+                    end: close.end,
+                    ..expr.span
+                };
+                expr = Expr::index(expr, index, span, ctx.statement_id);
+            }
             _ => break,
         }
     }
@@ -243,6 +254,22 @@ fn parse_atom(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResu
         Token::Bool(val) => Ok(Expr::bool(*val, span, id)),
         Token::String(s) => Ok(Expr::string(s.to_string(), span, id)),
         Token::Identifier(name) => Ok(Expr::variable(name.to_string(), span, id)),
+        Token::LBracket => {
+            // An array literal: `[]` or `[expr, expr, ...]`. The opening bracket is already consumed.
+            let (elements, end) = if let Some(close) = consume_if(stream, &Token::RBracket) {
+                (Vec::new(), close.end)
+            } else {
+                let els = sep_by1(&Token::Comma, parse_expr, stream, ctx)?;
+                let close = stream.expect(&Token::RBracket)?;
+                (els, close.end)
+            };
+            let span = Span {
+                start: span.start,
+                end,
+                ..span
+            };
+            Ok(Expr::array_lit(elements, span, id))
+        }
         _ => Err(ParseError::unexpected(&tok, "primary expression")),
     }
 }

@@ -196,6 +196,11 @@ pub enum Builtin {
     Print,
     ReadLine,
     ReadInt,
+    /// `len(x)`, the element count of an array (later strings and other sequences).
+    Len,
+    /// Array indexing `a[i]`. Not callable by name; produced by lowering an index expression. Its
+    /// result type is the element type, set at the lowering site rather than by `ret_type`.
+    ArrayGet,
 }
 
 impl Builtin {
@@ -204,6 +209,7 @@ impl Builtin {
             "print" => Some(Builtin::Print),
             "read_line" => Some(Builtin::ReadLine),
             "read_int" => Some(Builtin::ReadInt),
+            "len" => Some(Builtin::Len),
             _ => None,
         }
     }
@@ -213,6 +219,8 @@ impl Builtin {
             Builtin::Print => "print",
             Builtin::ReadLine => "read_line",
             Builtin::ReadInt => "read_int",
+            Builtin::Len => "len",
+            Builtin::ArrayGet => "<index>",
         }
     }
 
@@ -222,16 +230,21 @@ impl Builtin {
         match self {
             Builtin::Print => None,
             Builtin::ReadLine | Builtin::ReadInt => Some(0),
+            Builtin::Len => Some(1),
+            Builtin::ArrayGet => Some(2),
         }
     }
 
     /// The value a builtin returns, or `None` if it is effect-only. A returning builtin can appear
     /// in expression position (`let x = read_int()`), an effect-only one only as a statement.
+    /// `ArrayGet`'s result type is the element type, set where the index is lowered.
     pub fn ret_type(&self) -> Option<IntermediateType> {
         match self {
             Builtin::Print => None,
             Builtin::ReadLine => Some(IntermediateType::String),
             Builtin::ReadInt => Some(IntermediateType::Int),
+            Builtin::Len => Some(IntermediateType::Int),
+            Builtin::ArrayGet => None,
         }
     }
 }
@@ -328,6 +341,14 @@ pub enum IrStmt<Ty> {
         offsets: Vec<usize>,
         args: Vec<IrVar<Ty>>,
     },
+    // Allocate an array object and store its inline elements (length then elements). `elem_is_ref`
+    // tells codegen to retain reference elements.
+    ArrayNew {
+        dest: IrVar<Ty>,
+        descriptor: usize,
+        elem_is_ref: bool,
+        elements: Vec<IrVar<Ty>>,
+    },
     // Load a field from an object into `dest`.
     FieldGet {
         dest: IrVar<Ty>,
@@ -400,6 +421,16 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
                     write!(f, "{}", arg)?;
                 }
                 write!(f, ")")
+            }
+            IrStmt::ArrayNew { dest, descriptor, elements, .. } => {
+                write!(f, "{} = new #{}[", dest, descriptor)?;
+                for (i, elem) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", elem)?;
+                }
+                write!(f, "]")
             }
             IrStmt::FieldGet { dest, base, offset } => write!(f, "{} = {}@{}", dest, base, offset),
             IrStmt::FieldSet {
@@ -480,6 +511,20 @@ impl IrStmt<IntermediateType> {
                 size: *size,
                 offsets: offsets.clone(),
                 args: args
+                    .iter()
+                    .map(|a| a.try_to_typed_ir_var(ctx))
+                    .collect::<Result<Vec<_>, _>>()?,
+            }),
+            IRStmt::ArrayNew {
+                dest,
+                descriptor,
+                elem_is_ref,
+                elements,
+            } => Ok(TypedIRStmt::ArrayNew {
+                dest: dest.try_to_typed_ir_var(ctx)?,
+                descriptor: *descriptor,
+                elem_is_ref: *elem_is_ref,
+                elements: elements
                     .iter()
                     .map(|a| a.try_to_typed_ir_var(ctx))
                     .collect::<Result<Vec<_>, _>>()?,
@@ -1271,6 +1316,11 @@ pub struct AnalysisContext {
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
     /// body calls further generics).
     pending_instances: Vec<PendingInstance>,
+    /// Element types of the array descriptors assigned so far, in id order (descriptor id is the
+    /// struct count plus the index here). Deduplicated by element type.
+    array_inner_types: Vec<IntermediateType>,
+    /// Whether each array descriptor's elements are references, parallel to `array_inner_types`.
+    array_elem_refs: Vec<bool>,
 }
 
 /// One concrete overload of a function name: the parameter types to match a call against, and the
@@ -1348,6 +1398,8 @@ impl AnalysisContext {
             generic_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
+            array_inner_types: Vec::new(),
+            array_elem_refs: Vec::new(),
             struct_table: HashMap::new(),
         }
     }
@@ -1355,6 +1407,25 @@ impl AnalysisContext {
     /// Layout of a nominal struct by name, if declared.
     pub fn struct_layout(&self, name: &str) -> Option<&StructLayout> {
         self.struct_table.get(name)
+    }
+
+    /// Descriptor id for an array with the given element type, creating one on first use. Array
+    /// descriptor ids follow the struct descriptors. Whether elements are references determines
+    /// whether the runtime traces them on free.
+    fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
+        if let Some(pos) = self.array_inner_types.iter().position(|t| t == inner) {
+            return self.struct_table.len() + pos;
+        }
+        let pos = self.array_inner_types.len();
+        self.array_inner_types.push(inner.clone());
+        self.array_elem_refs.push(matches!(
+            inner,
+            IntermediateType::Custom { .. }
+                | IntermediateType::String
+                | IntermediateType::Array { .. }
+                | IntermediateType::List { .. }
+        ));
+        self.struct_table.len() + pos
     }
 
     /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
@@ -1365,6 +1436,7 @@ impl AnalysisContext {
                 size: 0,
                 ref_field_offsets: Vec::new(),
                 finalizer: None,
+                array_elem_ref: None,
             };
             self.struct_table.len()
         ];
@@ -1389,12 +1461,26 @@ impl AnalysisContext {
                     .fields
                     .iter()
                     .filter(|f| {
-                        matches!(f.typ, IntermediateType::Custom { .. } | IntermediateType::String)
+                        matches!(f.typ, IntermediateType::Custom { .. }
+                | IntermediateType::String
+                | IntermediateType::Array { .. }
+                | IntermediateType::List { .. })
                     })
                     .map(|f| f.offset as u32)
                     .collect(),
                 finalizer,
+                array_elem_ref: None,
             };
+        }
+        // Array descriptors follow the struct descriptors, in the order they were assigned. Each
+        // records whether its elements are references so the runtime traces them on free.
+        for &elem_is_ref in &self.array_elem_refs {
+            descriptors.push(Descriptor {
+                size: OBJECT_HEADER_SIZE as u32 + std::mem::size_of::<u64>() as u32,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+                array_elem_ref: Some(elem_is_ref),
+            });
         }
         descriptors
     }
@@ -1679,6 +1765,13 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
                 }
             }
 
+            IRStmt::ArrayNew { dest, elements, .. } => {
+                sync_irvar_type(dest, ctx);
+                for elem in elements {
+                    sync_irvar_type(elem, ctx);
+                }
+            }
+
             IRStmt::FieldGet { dest, base, .. } => {
                 sync_irvar_type(dest, ctx);
                 sync_irvar_type(base, ctx);
@@ -1798,6 +1891,12 @@ fn compute_live_set(typed_ir: &[TypedIRInstruction]) -> HashSet<usize> {
                 live.insert(dest.id());
                 for arg in args {
                     live.insert(arg.id());
+                }
+            }
+            TypedIRStmt::ArrayNew { dest, elements, .. } => {
+                live.insert(dest.id());
+                for elem in elements {
+                    live.insert(elem.id());
                 }
             }
             TypedIRStmt::FieldGet { dest, base, .. } => {
@@ -2951,6 +3050,120 @@ pub fn flatten_expr_to_var(
             }
             Ok((target, instrs))
         }
+        ExprKind::ArrayLit(elements) => {
+            // Flatten each element, requiring a shared type, then allocate the array.
+            let mut instrs = Vec::new();
+            let mut elem_vars = Vec::with_capacity(elements.len());
+            let mut temp_args = Vec::new();
+            let mut inner: Option<IntermediateType> = None;
+            for el in elements {
+                let (temp, _) = fresh_temp_var(el, ctx, inner.as_ref());
+                ctx.set_scope_id(temp.id(), ctx.current_scope);
+                let (elem_var, el_instrs) =
+                    flatten_expr_to_var(el, ctx, temp, inner.as_ref(), statement_id)?;
+                instrs.extend(el_instrs);
+                let elem_ty = ctx.get_type(elem_var.id());
+                match &inner {
+                    None => inner = Some(elem_ty),
+                    Some(prev) if *prev != elem_ty => {
+                        return Err(CompileError::unexpected_error(
+                            format!("array elements must share a type: {prev} and {elem_ty}"),
+                            el.span,
+                        ));
+                    }
+                    _ => {}
+                }
+                if elem_var.is_temp() {
+                    temp_args.push(elem_var.clone());
+                }
+                elem_vars.push(elem_var);
+            }
+
+            let Some(inner) = inner else {
+                return Err(CompileError::unexpected_error(
+                    "cannot infer the element type of an empty array literal".to_string(),
+                    expr.span,
+                ));
+            };
+            let elem_is_ref = matches!(
+                inner,
+                IntermediateType::Custom { .. }
+                | IntermediateType::String
+                | IntermediateType::Array { .. }
+                | IntermediateType::List { .. }
+            );
+            let descriptor = ctx.get_or_create_array_descriptor(&inner);
+            ctx.set_type(
+                target.id(),
+                IntermediateType::Array {
+                    inner: Box::new(inner),
+                },
+                expr.span,
+            );
+
+            instrs.push(IRInstruction {
+                kind: IRStmt::ArrayNew {
+                    dest: target.clone(),
+                    descriptor,
+                    elem_is_ref,
+                    elements: elem_vars,
+                },
+                span: expr.span,
+                statement_id,
+                scope_id: ctx.current_scope,
+            });
+            for t in temp_args {
+                instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+            }
+            Ok((target, instrs))
+        }
+        ExprKind::Index { base, index } => {
+            // Evaluate the array and the index, then read the element. The element type is the
+            // array's inner type; codegen retains it if it is a reference.
+            let (base_temp, _) = fresh_temp_var(base, ctx, None);
+            ctx.set_scope_id(base_temp.id(), ctx.current_scope);
+            let (base_var, mut instrs) =
+                flatten_expr_to_var(base, ctx, base_temp, None, statement_id)?;
+
+            let elem_ty = match ctx.get_type(base_var.id()) {
+                IntermediateType::Array { inner } | IntermediateType::List { inner } => *inner,
+                other => {
+                    return Err(CompileError::unexpected_error(
+                        format!("cannot index a value of type {other}"),
+                        base.span,
+                    ));
+                }
+            };
+
+            let (idx_temp, _) = fresh_temp_var(index, ctx, Some(&IntermediateType::Int));
+            ctx.set_scope_id(idx_temp.id(), ctx.current_scope);
+            let (idx_var, idx_instrs) =
+                flatten_expr_to_var(index, ctx, idx_temp, Some(&IntermediateType::Int), statement_id)?;
+            instrs.extend(idx_instrs);
+
+            ctx.set_type(target.id(), elem_ty, expr.span);
+            let mut temp_args = Vec::new();
+            if base_var.is_temp() {
+                temp_args.push(base_var.clone());
+            }
+            if idx_var.is_temp() {
+                temp_args.push(idx_var.clone());
+            }
+            instrs.push(IRInstruction {
+                kind: IRStmt::CallBuiltin {
+                    builtin: Builtin::ArrayGet,
+                    args: vec![base_var, idx_var],
+                    dest: Some(target.clone()),
+                },
+                span: expr.span,
+                statement_id,
+                scope_id: ctx.current_scope,
+            });
+            for t in temp_args {
+                instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+            }
+            Ok((target, instrs))
+        }
         ExprKind::Invalid => Ok((target, vec![])),
     }
 }
@@ -3076,7 +3289,10 @@ fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>
         .collect();
     for v in params {
         let typ = ctx.get_type(v.id);
-        if matches!(typ, IntermediateType::Custom { .. } | IntermediateType::String) {
+        if matches!(typ, IntermediateType::Custom { .. }
+                | IntermediateType::String
+                | IntermediateType::Array { .. }
+                | IntermediateType::List { .. }) {
             let var = IRVar::Var {
                 metadata: v.metadata(typ, span),
             };
@@ -3897,6 +4113,15 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
         }
         ExprKind::FieldAccess { base, field: _ } => {
             create_scopes_map_expr(base, ctx, statement_id);
+        }
+        ExprKind::ArrayLit(elements) => {
+            for el in elements {
+                create_scopes_map_expr(el, ctx, statement_id);
+            }
+        }
+        ExprKind::Index { base, index } => {
+            create_scopes_map_expr(base, ctx, statement_id);
+            create_scopes_map_expr(index, ctx, statement_id);
         }
         ExprKind::Invalid => {}
     }

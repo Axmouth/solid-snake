@@ -322,12 +322,18 @@ pub struct FunctionMeta {
 /// finalizers, trace for cycle collection, and back reflection).
 #[derive(Debug, Clone)]
 pub struct Descriptor {
-    /// Total instance size in bytes.
+    /// Total instance size in bytes. For an array this is the header only; element storage is inline
+    /// and counted at runtime from the length.
     pub size: u32,
-    /// Byte offsets of fields that hold reference-counted objects, the release/trace map.
+    /// Byte offsets of fields that hold reference-counted objects, the release/trace map. For a
+    /// struct only.
     pub ref_field_offsets: Vec<u32>,
     /// Optional finalizer function id, run on free. None until the `Delete` interface exists.
     pub finalizer: Option<u64>,
+    /// `Some(elements_are_references)` marks an array: its inline elements (length at
+    /// `ARRAY_LENGTH_OFFSET`, elements from `ARRAY_DATA_OFFSET`) are the trace map instead of
+    /// `ref_field_offsets`. `None` for a struct.
+    pub array_elem_ref: Option<bool>,
 }
 
 /// Where program output (the print opcodes) goes. One pluggable sink covers every consumer:

@@ -58,6 +58,11 @@ pub enum BuiltinFn {
     /// of input, or unparseable text yields 0. Parsing in native code is a documented intermediate,
     /// to become a language std function over `ReadLine` once the language can express it.
     ReadInt = 7,
+    /// Return the element count of the array in R1 (read from the array header) in R0.
+    ArrayLen = 8,
+    /// Return the element of the array in R1 at the index in R2, in R0. An out-of-range index is a
+    /// trapped error rather than an out-of-bounds read.
+    ArrayGet = 9,
 }
 
 impl BuiltinFn {

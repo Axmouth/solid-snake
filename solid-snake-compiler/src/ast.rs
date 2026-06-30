@@ -304,6 +304,25 @@ impl Expr {
         }
     }
 
+    pub fn array_lit(elements: Vec<Expr>, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::ArrayLit(elements),
+            span,
+            statement_id,
+        }
+    }
+
+    pub fn index(base: Expr, index: Expr, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::Index {
+                base: Box::new(base),
+                index: Box::new(index),
+            },
+            span,
+            statement_id,
+        }
+    }
+
     pub fn invalid(span: Span, statement_id: usize) -> Self {
         Self {
             kind: ExprKind::Invalid,
@@ -346,6 +365,11 @@ impl Expr {
                 format!("{}({})", callee.pretty(), args)
             }
             ExprKind::FieldAccess { base, field } => format!("{}.{}", base.pretty(), field),
+            ExprKind::ArrayLit(elements) => {
+                let items = elements.iter().map(|e| e.pretty()).collect::<Vec<_>>().join(", ");
+                format!("[{items}]")
+            }
+            ExprKind::Index { base, index } => format!("{}[{}]", base.pretty(), index.pretty()),
             ExprKind::Invalid => "<error>".to_string(),
             ExprKind::Number(n) => n.clone(),
             ExprKind::UInt(u) => u.to_string(),
@@ -381,6 +405,13 @@ pub enum ExprKind {
         base: Box<Expr>,
         field: String,
     },
+    /// An array literal, `[a, b, c]`. Elements must share a type.
+    ArrayLit(Vec<Expr>),
+    /// An indexing expression, `base[index]`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
     Invalid,
 }
 
@@ -403,6 +434,8 @@ impl ExprKind {
             }
             ExprKind::Call { .. } => false,
             ExprKind::FieldAccess { .. } => false,
+            ExprKind::ArrayLit(_) => false,
+            ExprKind::Index { .. } => false,
             Self::Invalid => false,
         }
     }
@@ -1106,6 +1139,9 @@ impl IntermediateType {
             }
             ExprKind::Call { .. } => Ok(Self::Indeterminate),
             ExprKind::FieldAccess { .. } => Ok(Self::Indeterminate),
+            // Resolved during lowering, which sets the precise array / element type.
+            ExprKind::ArrayLit(_) => Ok(Self::Indeterminate),
+            ExprKind::Index { .. } => Ok(Self::Indeterminate),
             ExprKind::Invalid => Ok(Self::Indeterminate),
         }
     }

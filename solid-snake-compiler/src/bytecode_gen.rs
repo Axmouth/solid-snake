@@ -47,8 +47,9 @@ impl BCType {
             ProcessedType::UInt => Self::U64,
             ProcessedType::Float => Self::F64,
             ProcessedType::Byte => Self::U8,
-            ProcessedType::Array { inner } => todo!(),
-            ProcessedType::List { inner } => todo!(),
+            // An array or list value is a heap section index, carried in a u64 register.
+            ProcessedType::Array { inner: _ } => Self::U64,
+            ProcessedType::List { inner: _ } => Self::U64,
             ProcessedType::Object { properties } => todo!(),
             ProcessedType::Tuple { inner } => todo!(),
             ProcessedType::Indirect { target } => todo!(),
@@ -510,11 +511,17 @@ fn lower_expr_to_bytecode_stage_one(
     Ok(instructions)
 }
 
-/// Whether a value of this type is a reference-counted heap object: nominal structs and strings,
-/// both of which carry the object header and so are managed by IncRef/DecRef. Arrays still use a
-/// separate heap layout without a refcount header and leak until unified under the object header.
+/// Whether a value of this type is a reference-counted heap object: nominal structs, strings, and
+/// arrays/lists. All carry the shared object header and are managed by IncRef/DecRef, and a
+/// container's descriptor traces its elements on free.
 fn is_rc(typ: &ProcessedType) -> bool {
-    matches!(typ, ProcessedType::Custom { .. } | ProcessedType::String)
+    matches!(
+        typ,
+        ProcessedType::Custom { .. }
+            | ProcessedType::String
+            | ProcessedType::Array { .. }
+            | ProcessedType::List { .. }
+    )
 }
 
 /// The memory-management glue for a value of a given type, in the style of drop glue or a
@@ -632,18 +639,34 @@ fn lower_body(
                 instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
             }
             TypedIRStmt::CallBuiltin { builtin, args, dest } => match builtin {
-                Builtin::ReadLine | Builtin::ReadInt => {
-                    // Value-returning, zero-argument builtins: dispatch and capture R0 into dest.
-                    let writer = match builtin {
+                Builtin::ReadLine
+                | Builtin::ReadInt
+                | Builtin::Len
+                | Builtin::ArrayGet => {
+                    // Value-returning builtins: move arguments into R1.., dispatch, capture R0.
+                    for (i, arg) in args.iter().enumerate() {
+                        let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
+                        instructions.extend_from_slice(&instrs);
+                        instructions
+                            .push(UnprocessedInstruction::MoveU64(((i as u8 + 1).into(), reg.into())));
+                    }
+                    let func = match builtin {
                         Builtin::ReadLine => BuiltinFn::ReadLine,
                         Builtin::ReadInt => BuiltinFn::ReadInt,
+                        Builtin::Len => BuiltinFn::ArrayLen,
+                        Builtin::ArrayGet => BuiltinFn::ArrayGet,
                         Builtin::Print => unreachable!(),
                     };
-                    instructions.push(UnprocessedInstruction::CallFn((writer.id(),)));
+                    instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
                     if let Some(dest) = dest {
                         let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
                         instructions.extend_from_slice(&instrs);
                         instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
+                        // An indexed element is a borrowed reference, so retain it. (read_line returns
+                        // a fresh string already owning its one reference, so it is not retained.)
+                        if matches!(builtin, Builtin::ArrayGet) {
+                            emit_retain(dest.typ(), dreg, &mut instructions);
+                        }
                     }
                 }
                 Builtin::Print => {
@@ -752,6 +775,69 @@ fn lower_body(
 
                 reg_alloc.scratch_pool.give_back(val_scratch);
                 reg_alloc.scratch_pool.give_back(off_scratch);
+            }
+            TypedIRStmt::ArrayNew {
+                dest,
+                descriptor,
+                elem_is_ref,
+                elements,
+            } => {
+                use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
+                    ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, REFCOUNT_OFFSET,
+                };
+                let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
+                instructions.extend_from_slice(&instrs);
+
+                let scratch = reg_alloc.scratch_pool.take_n(2).ok_or_else(|| {
+                    CompileError::internal_compiler_error(
+                        "not enough scratch registers for array allocation",
+                    )
+                })?;
+                let [val, off] = match scratch.as_slice() {
+                    [a, b] => [*a, *b],
+                    _ => {
+                        return Err(CompileError::internal_compiler_error(
+                            "scratch pool returned the wrong number of registers",
+                        ));
+                    }
+                };
+
+                let alloc_size = (ARRAY_DATA_OFFSET + elements.len() * size_of::<u64>()) as u64;
+                instructions.push(UnprocessedInstruction::LoadImmediateU64((val.into(), alloc_size)));
+                instructions.push(UnprocessedInstruction::Allocate((dreg.into(), val.into())));
+
+                // Header: descriptor id, refcount 1, element count.
+                let mut store_header = |value: u64, offset: usize, out: &mut Vec<UnprocessedInstruction>| {
+                    out.push(UnprocessedInstruction::LoadImmediateU64((val.into(), value)));
+                    out.push(UnprocessedInstruction::LoadImmediateU64((off.into(), offset as u64)));
+                    out.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                        dreg.into(),
+                        val.into(),
+                        off.into(),
+                    )));
+                };
+                store_header(*descriptor as u64, DESCRIPTOR_OFFSET, &mut instructions);
+                store_header(1, REFCOUNT_OFFSET, &mut instructions);
+                store_header(elements.len() as u64, ARRAY_LENGTH_OFFSET, &mut instructions);
+
+                // Store each element, retaining reference elements (balanced by recursive release).
+                for (i, elem) in elements.iter().enumerate() {
+                    let (ereg, instrs) = get_var_register(elem.id(), reg_alloc)?;
+                    instructions.extend_from_slice(&instrs);
+                    let elem_off = (ARRAY_DATA_OFFSET + i * size_of::<u64>()) as u64;
+                    instructions.push(UnprocessedInstruction::LoadImmediateU64((off.into(), elem_off)));
+                    instructions.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                        dreg.into(),
+                        ereg.into(),
+                        off.into(),
+                    )));
+                    if *elem_is_ref {
+                        instructions.push(UnprocessedInstruction::IncRef((ereg.into(),)));
+                    }
+                }
+
+                reg_alloc.scratch_pool.give_back(val);
+                reg_alloc.scratch_pool.give_back(off);
             }
             TypedIRStmt::FieldGet { dest, base, offset } => {
                 let (dreg, di) = get_var_register(dest.id(), reg_alloc)?;
@@ -1239,6 +1325,34 @@ mod codegen_tests {
     fn read_line_returns_a_printable_string() {
         let (_, out) = run_src_with_input("let s = read_line()\nprint(s)\n", "hello\n");
         assert_eq!(out, "hello\n");
+    }
+
+    #[test]
+    fn array_literal_index_and_len() {
+        let (_, out) = run_src(
+            "let xs = [10, 20, 30]\nprint(len(xs))\nprint(xs[0])\nprint(xs[2])\n",
+        );
+        assert_eq!(out, "3\n10\n30\n");
+    }
+
+    #[test]
+    fn array_of_strings_indexes() {
+        let (_, out) = run_src("let names = [\"a\", \"b\", \"c\"]\nprint(names[1])\n");
+        assert_eq!(out, "b\n");
+    }
+
+    #[test]
+    fn array_of_references_does_not_leak() {
+        // Each iteration builds an array of two boxes, then drops it. Recursive release must trace
+        // and free the elements, so the heap stays small instead of leaking 100 boxes.
+        let (vm, _) = run_src(
+            "type Box:\n    v: Int\n\nlet i = 0\nwhile i < 50:\n    let xs = [Box(i), Box(i)]\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected elements freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

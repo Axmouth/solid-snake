@@ -23,8 +23,51 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::WriteByte) => builtin_write_byte(executor),
         Some(BuiltinFn::ReadLine) => builtin_read_line(executor),
         Some(BuiltinFn::ReadInt) => builtin_read_int(executor),
+        Some(BuiltinFn::ArrayLen) => builtin_array_len(executor),
+        Some(BuiltinFn::ArrayGet) => builtin_array_get(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
+}
+
+/// `array_len`: return the element count from the array header (R1 = array section index) in R0.
+fn builtin_array_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::ARRAY_LENGTH_OFFSET;
+    let section = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, section, ARRAY_LENGTH_OFFSET)?;
+    executor.registers_mut().raw[0] = len;
+    Ok(())
+}
+
+/// `array_get`: return the element at R2 of the array in R1, in R0. An out-of-range index traps
+/// rather than reading out of bounds.
+fn builtin_array_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET};
+    let section = executor.registers().raw[1] as usize;
+    let index = executor.registers().raw[2];
+    let len = read_header_u64(executor, section, ARRAY_LENGTH_OFFSET)?;
+    if index >= len {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let elem = read_header_u64(executor, section, ARRAY_DATA_OFFSET + index as usize * 8)?;
+    executor.registers_mut().raw[0] = elem;
+    Ok(())
+}
+
+/// Read a u64 from a heap section at a byte offset.
+fn read_header_u64(
+    executor: &VmInterpretedExecutor,
+    section: usize,
+    offset: usize,
+) -> Result<u64, VmExecutionError> {
+    let bytes = executor
+        .heap()
+        .section(section)?
+        .bytes_n_with_offset(size_of::<u64>(), offset)?;
+    Ok(u64::from_be_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::NullPointerException)?,
+    ))
 }
 
 /// `write`: copy raw bytes to the output sink. R1 = heap section index, R2 = byte offset, R3 = byte

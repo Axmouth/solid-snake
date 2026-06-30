@@ -22,6 +22,8 @@ pub enum Token<'source> {
     Fn,
     Return,
     TypeDef,
+    Protocol,
+    Extend,
 
     // Types
     IntType,
@@ -142,6 +144,8 @@ impl Token<'_> {
             Token::Newline => "<newline>".into(),
             Token::Comment(s) => format!("comment {:?}", s),
             Token::TypeDef => "'type'".into(),
+            Token::Protocol => "keyword 'protocol'".into(),
+            Token::Extend => "keyword 'extend'".into(),
                     }
     }
 }

@@ -507,8 +507,23 @@ pub enum ASTNode {
     StructDef {
         name: String,
         fields: Vec<StructField>,
+        /// Protocols listed in the header, `type Circle(Shape, Drawable):`. Conformance is nominal
+        /// and checked during analysis.
+        conformances: Vec<String>,
         /// Methods written in the type body, each a `FunctionDef` with an explicit `self` first
         /// parameter. They are hoisted to mangled top-level functions during analysis.
+        methods: Vec<ASTNodeContainer>,
+    },
+    /// A nominal protocol: a set of method signatures a type can declare conformance to.
+    ProtocolDef {
+        name: String,
+        methods: Vec<MethodSig>,
+    },
+    /// An `extend` block: adds methods to a type defined elsewhere, optionally declaring protocol
+    /// conformance. `extend Type:` adds inherent methods; `extend Type(Protocol):` also conforms.
+    ExtendDef {
+        type_name: String,
+        conformances: Vec<String>,
         methods: Vec<ASTNodeContainer>,
     },
     FunctionDef {
@@ -527,6 +542,16 @@ pub enum ASTNode {
 pub struct StructField {
     pub name: String,
     pub ty: IntermediateType,
+    pub span: Span,
+}
+
+/// A method signature in a protocol body: a name, parameters (with an explicit `self`), and an
+/// optional return type, with no body.
+#[derive(Debug, Clone)]
+pub struct MethodSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<IntermediateType>,
     pub span: Span,
 }
 
@@ -640,7 +665,7 @@ impl ASTNode {
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),
-            ASTNode::StructDef { name, fields, methods } => {
+            ASTNode::StructDef { name, fields, conformances, methods } => {
                 let mut body = fields
                     .iter()
                     .map(|f| format!("{}    {}: {}", indentation, f.name, f.ty))
@@ -650,7 +675,44 @@ impl ASTNode {
                     body.push('\n');
                     body.push_str(&m.node.pretty(indent + 1));
                 }
-                format!("{}type {}:\n{}", indentation, name, body)
+                let header = if conformances.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}({})", name, conformances.join(", "))
+                };
+                format!("{}type {}:\n{}", indentation, header, body)
+            }
+            ASTNode::ProtocolDef { name, methods } => {
+                let body = methods
+                    .iter()
+                    .map(|m| {
+                        let params = m
+                            .params
+                            .iter()
+                            .map(|p| p.name.clone())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        match &m.ret {
+                            Some(ret) => format!("{}    fn {}({}) -> {}", indentation, m.name, params, ret),
+                            None => format!("{}    fn {}({})", indentation, m.name, params),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                format!("{}protocol {}:\n{}", indentation, name, body)
+            }
+            ASTNode::ExtendDef { type_name, conformances, methods } => {
+                let mut body = String::new();
+                for m in methods {
+                    body.push_str(&m.node.pretty(indent + 1));
+                    body.push('\n');
+                }
+                let header = if conformances.is_empty() {
+                    type_name.clone()
+                } else {
+                    format!("{}({})", type_name, conformances.join(", "))
+                };
+                format!("{}extend {}:\n{}", indentation, header, body)
             }
             ASTNode::Comment(comment) => format!("#{}", comment),
         }

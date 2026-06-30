@@ -1,6 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, Param, Span, StructField,
-    VarName,
+    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, MethodSig, Param, Span,
+    StructField, VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -68,6 +68,8 @@ fn parse_statement(
                 }))
             }
             Token::TypeDef => parse_typedef_stmt(stream, ctx).map(Some),
+            Token::Protocol => parse_protocol_def(stream, ctx).map(Some),
+            Token::Extend => parse_extend_def(stream, ctx).map(Some),
             Token::Fn => parse_fn_def(stream, ctx).map(Some),
             Token::Return => parse_return_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
@@ -342,6 +344,9 @@ fn parse_typedef_stmt(
 
     let (name, _) = expect_identifier(stream, "type name")?;
 
+    // An optional protocol list in the header: `type Circle(Shape, Drawable):`.
+    let conformances = parse_conformance_list(stream, ctx)?;
+
     // A colon starts a nominal struct block `type Point:` with indented `field: type` lines and
     // optional `fn` methods. Otherwise it is an alias `type Id = <type>`.
     if matches!(stream.peek().map(|t| t.node), Some(Token::Colon)) {
@@ -353,7 +358,7 @@ fn parse_typedef_stmt(
             column: start_span.column,
         };
         return Ok(ASTNodeContainer {
-            node: ASTNode::StructDef { name, fields, methods },
+            node: ASTNode::StructDef { name, fields, conformances, methods },
             span,
             statement_id,
         });
@@ -422,6 +427,131 @@ fn parse_type_body(
     }
 
     Ok((fields, methods))
+}
+
+/// Parse an optional parenthesized list of protocol names, `(Shape, Drawable)`. Returns an empty
+/// list when there is no parenthesis. Used by both `type` headers and `extend` headers.
+fn parse_conformance_list(
+    stream: &mut TokenStream<'_>,
+    _ctx: &mut ParseContext,
+) -> ParseResult<Vec<String>> {
+    let mut names = Vec::new();
+    if consume_if(stream, &Token::LParen).is_none() {
+        return Ok(names);
+    }
+    if consume_if(stream, &Token::RParen).is_some() {
+        return Ok(names);
+    }
+    loop {
+        let (name, _) = expect_identifier(stream, "protocol name")?;
+        names.push(name);
+        if consume_if(stream, &Token::Comma).is_none() {
+            break;
+        }
+        if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+            break;
+        }
+    }
+    stream.expect(&Token::RParen)?;
+    Ok(names)
+}
+
+/// Parse `protocol Name:` followed by an indented block of method signatures (`fn` lines with no
+/// body).
+fn parse_protocol_def(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let statement_id = ctx.next_id();
+    let start_span = stream.expect(&Token::Protocol)?;
+    let (name, _) = expect_identifier(stream, "protocol name")?;
+
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    stream.expect(&Token::Indent)?;
+
+    let mut methods: Vec<MethodSig> = Vec::new();
+    loop {
+        while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
+            stream.next();
+        }
+        if consume_if(stream, &Token::Dedent).is_some() || stream.at_end() {
+            break;
+        }
+        methods.push(parse_method_sig(stream, ctx)?);
+    }
+
+    let span = Span {
+        start: start_span.start,
+        end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
+        line: start_span.line,
+        column: start_span.column,
+    };
+    Ok(ASTNodeContainer {
+        node: ASTNode::ProtocolDef { name, methods },
+        span,
+        statement_id,
+    })
+}
+
+/// Parse a single protocol method signature: `fn name(params) [-> ret]` with no body.
+fn parse_method_sig(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<MethodSig> {
+    let fn_span = stream.expect(&Token::Fn)?;
+    let (name, _) = expect_identifier(stream, "method name")?;
+    stream.expect(&Token::LParen)?;
+    let params = parse_params(stream, ctx)?;
+    stream.expect(&Token::RParen)?;
+    let ret = if consume_if(stream, &Token::Arrow).is_some() {
+        Some(parse_type(stream, ctx))
+    } else {
+        None
+    };
+    consume_if(stream, &Token::Newline);
+    Ok(MethodSig {
+        name,
+        params,
+        ret,
+        span: fn_span,
+    })
+}
+
+/// Parse `extend Type:` or `extend Type(Protocol):` followed by an indented block of methods. The
+/// body holds methods only, no fields.
+fn parse_extend_def(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let statement_id = ctx.next_id();
+    let start_span = stream.expect(&Token::Extend)?;
+    let (type_name, _) = expect_identifier(stream, "type name")?;
+    let conformances = parse_conformance_list(stream, ctx)?;
+
+    let (fields, methods) = parse_type_body(stream, ctx)?;
+    if let Some(first) = fields.first() {
+        return Err(ParseError::new(
+            first.span,
+            "extend blocks add methods, not fields".to_string(),
+        ));
+    }
+
+    let span = Span {
+        start: start_span.start,
+        end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
+        line: start_span.line,
+        column: start_span.column,
+    };
+    Ok(ASTNodeContainer {
+        node: ASTNode::ExtendDef {
+            type_name,
+            conformances,
+            methods,
+        },
+        span,
+        statement_id,
+    })
 }
 
 fn parse_return_stmt(

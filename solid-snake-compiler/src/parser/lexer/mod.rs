@@ -44,6 +44,8 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
                     LogosToken::Return => Token::Return,
                     LogosToken::Arrow => Token::Arrow,
                     LogosToken::TypeDef => Token::TypeDef,
+                    LogosToken::Protocol => Token::Protocol,
+                    LogosToken::Extend => Token::Extend,
                     LogosToken::IntType => Token::IntType,
                     LogosToken::UIntType => Token::UIntType,
                     LogosToken::BoolType => Token::BoolType,

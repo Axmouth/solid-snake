@@ -1242,6 +1242,30 @@ mod codegen_tests {
     }
 
     #[test]
+    fn protocol_conformance_and_method_call() {
+        let (_, out) = run_src(
+            "protocol Shape:\n    fn area(self) -> Int\n\ntype Circle(Shape):\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
+        );
+        assert_eq!(out, "9\n");
+    }
+
+    #[test]
+    fn extend_adds_inherent_method() {
+        let (_, out) = run_src(
+            "type Point:\n    x: Int\n    y: Int\n\nextend Point:\n    fn sum(self) -> Int:\n        return self.x + self.y\n\nlet p = Point(3, 4)\nprint(p.sum())\n",
+        );
+        assert_eq!(out, "7\n");
+    }
+
+    #[test]
+    fn extend_adds_protocol_conformance() {
+        let (_, out) = run_src(
+            "protocol Summable:\n    fn total(self) -> Int\n\ntype Pair:\n    a: Int\n    b: Int\n\nextend Pair(Summable):\n    fn total(self) -> Int:\n        return self.a + self.b\n\nlet p = Pair(10, 5)\nprint(p.total())\n",
+        );
+        assert_eq!(out, "15\n");
+    }
+
+    #[test]
     fn method_reads_self_field() {
         let (_, out) = run_src(
             "type Circle:\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",

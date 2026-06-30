@@ -113,6 +113,10 @@ pub enum LogosToken<'source> {
     Return,
     #[token("type", word_callback)]
     TypeDef,
+    #[token("protocol", word_callback)]
+    Protocol,
+    #[token("extend", word_callback)]
+    Extend,
     #[token("Int", word_callback)]
     IntType,
     #[token("UInt", word_callback)]

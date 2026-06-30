@@ -1252,6 +1252,20 @@ pub struct AnalysisContext {
     /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
     /// access can resolve forward references.
     struct_table: HashMap<String, StructLayout>,
+    /// Protocol method requirements, keyed by protocol name.
+    protocol_table: HashMap<String, Vec<ProtocolMethod>>,
+    /// Which protocols each type conforms to, by type name. Populated and checked during analysis.
+    conformances: HashMap<String, HashSet<String>>,
+}
+
+/// One method a protocol requires: its name, the explicit parameter types (not counting `self`),
+/// and its return type. A conforming type must provide a matching method.
+#[derive(Debug, Clone)]
+pub struct ProtocolMethod {
+    pub name: String,
+    pub params: Vec<IntermediateType>,
+    pub ret: Option<IntermediateType>,
+    pub span: Span,
 }
 
 /// A function's resolved-enough signature for call sites and codegen registry order.
@@ -1284,6 +1298,8 @@ impl AnalysisContext {
             functions: Vec::new(),
             current_fn_ret: None,
             current_fn_scope: None,
+            protocol_table: HashMap::new(),
+            conformances: HashMap::new(),
             struct_table: HashMap::new(),
         }
     }
@@ -1777,44 +1793,15 @@ fn hoist_methods(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) -> Vec<AST
     let mut hoisted: Vec<ASTNodeContainer> = Vec::new();
 
     for node_c in ast {
-        if let ASTNode::StructDef { name, methods, .. } = &node_c.node {
-            for m in methods {
-                let ASTNode::FunctionDef {
-                    name: method_name,
-                    params,
-                    ret,
-                    body,
-                } = &m.node
-                else {
-                    continue;
-                };
-
-                let mut params = params.clone();
-                match params.first_mut() {
-                    Some(p) if p.name == "self" => {
-                        p.ty = IntermediateType::Custom { name: name.clone() };
-                    }
-                    _ => {
-                        ctx.errors.push_error(CompileError::unexpected_error(
-                            format!(
-                                "method '{method_name}' on type '{name}' must take 'self' as its first parameter"
-                            ),
-                            m.span,
-                        ));
+        match &node_c.node {
+            ASTNode::StructDef { name, methods, .. } | ASTNode::ExtendDef { type_name: name, methods, .. } => {
+                for m in methods {
+                    if let Some(hoisted_fn) = hoist_one_method(name, m, ctx) {
+                        hoisted.push(hoisted_fn);
                     }
                 }
-
-                hoisted.push(ASTNodeContainer {
-                    node: ASTNode::FunctionDef {
-                        name: method_fn_name(name, method_name),
-                        params,
-                        ret: ret.clone(),
-                        body: body.clone(),
-                    },
-                    span: m.span,
-                    statement_id: m.statement_id,
-                });
             }
+            _ => {}
         }
         out.push(node_c.clone());
     }
@@ -1823,16 +1810,178 @@ fn hoist_methods(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) -> Vec<AST
     out
 }
 
+/// Turn one method node into a top-level `FunctionDef` named `Type.method`, typing its `self`.
+fn hoist_one_method(
+    type_name: &str,
+    m: &ASTNodeContainer,
+    ctx: &mut AnalysisContext,
+) -> Option<ASTNodeContainer> {
+    let ASTNode::FunctionDef {
+        name: method_name,
+        params,
+        ret,
+        body,
+    } = &m.node
+    else {
+        return None;
+    };
+
+    let mut params = params.clone();
+    match params.first_mut() {
+        Some(p) if p.name == "self" => {
+            p.ty = IntermediateType::Custom {
+                name: type_name.to_string(),
+            };
+        }
+        _ => {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "method '{method_name}' on type '{type_name}' must take 'self' as its first parameter"
+                ),
+                m.span,
+            ));
+        }
+    }
+
+    Some(ASTNodeContainer {
+        node: ASTNode::FunctionDef {
+            name: method_fn_name(type_name, method_name),
+            params,
+            ret: ret.clone(),
+            body: body.clone(),
+        },
+        span: m.span,
+        statement_id: m.statement_id,
+    })
+}
+
+/// Record protocol declarations: each protocol's required methods, with the explicit parameter
+/// types (dropping `self`) and the return type. A conforming type must provide a matching method.
+fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    for node_c in ast {
+        if let ASTNode::ProtocolDef { name, methods } = &node_c.node {
+            if ctx.protocol_table.contains_key(name) {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("protocol '{name}' is already defined"),
+                    node_c.span,
+                ));
+                continue;
+            }
+            let methods = methods
+                .iter()
+                .map(|m| ProtocolMethod {
+                    name: m.name.clone(),
+                    params: m
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "self")
+                        .map(|p| p.ty.clone())
+                        .collect(),
+                    ret: m.ret.clone(),
+                    span: m.span,
+                })
+                .collect();
+            ctx.protocol_table.insert(name.clone(), methods);
+        }
+    }
+}
+
+/// Check declared conformances (from `type` headers and `extend` blocks): every protocol must
+/// exist, every required method must be provided by the type with a matching signature, and the
+/// conformance is recorded. Nominal, by name. The ownership gate (you may add a conformance only if
+/// you own the type or the protocol) is trivially satisfied in a single program where everything is
+/// local, and is enforced for real once modules exist.
+fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    let mut requests: Vec<(String, String, Span)> = Vec::new();
+    for node_c in ast {
+        match &node_c.node {
+            ASTNode::StructDef { name, conformances, .. } => {
+                for p in conformances {
+                    requests.push((name.clone(), p.clone(), node_c.span));
+                }
+            }
+            ASTNode::ExtendDef { type_name, conformances, .. } => {
+                // The extend target must be a known type. The full ownership gate (inherent methods
+                // only on a type you own, conformance only if you own the type or the protocol) is
+                // trivial in a single program where everything is local, and is enforced once
+                // modules give types a qualified identity.
+                if !ctx.struct_table.contains_key(type_name) {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!("cannot extend unknown type '{type_name}'"),
+                        node_c.span,
+                    ));
+                }
+                for p in conformances {
+                    requests.push((type_name.clone(), p.clone(), node_c.span));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for (type_name, proto_name, span) in requests {
+        if !ctx.struct_table.contains_key(&type_name) {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!("unknown type '{type_name}'"),
+                span,
+            ));
+            continue;
+        }
+        let Some(methods) = ctx.protocol_table.get(&proto_name).cloned() else {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!("unknown protocol '{proto_name}'"),
+                span,
+            ));
+            continue;
+        };
+
+        for m in &methods {
+            let key = method_fn_name(&type_name, &m.name);
+            match ctx.function_table.get(&key) {
+                Some(sig) => {
+                    let explicit: Vec<IntermediateType> =
+                        sig.params.iter().skip(1).cloned().collect();
+                    if explicit != m.params || sig.ret != m.ret {
+                        ctx.errors.push_error(CompileError::unexpected_error(
+                            format!(
+                                "type '{type_name}' method '{}' does not match protocol '{proto_name}'",
+                                m.name
+                            ),
+                            span,
+                        ));
+                    }
+                }
+                None => {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!(
+                            "type '{type_name}' does not conform to protocol '{proto_name}': missing method '{}'",
+                            m.name
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
+
+        ctx.conformances
+            .entry(type_name)
+            .or_default()
+            .insert(proto_name);
+    }
+}
+
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
 
-    // Methods in type bodies become mangled top-level functions before any pass runs, so the rest
-    // of the pipeline treats them as ordinary functions taking `self`.
+    // Methods in type bodies and `extend` blocks become mangled top-level functions before any pass
+    // runs, so the rest of the pipeline treats them as ordinary functions taking `self`.
     let expanded = hoist_methods(ast, &mut ctx);
     let ast = &expanded;
 
     collect_struct_decls(ast, &mut ctx);
+    collect_protocol_decls(ast, &mut ctx);
     collect_function_decls(ast, &mut ctx);
+    check_conformances(ast, &mut ctx);
 
     create_scopes_map_ast(ast, &mut ctx, None);
 
@@ -3222,8 +3371,11 @@ pub fn create_scopes_map_ast(
                         // TODO
                     },
             // Registered up front by collect_struct_decls, so nothing to lower at the
-            // declaration site itself.
+            // declaration site itself. Protocols are checks only, and `extend` methods are hoisted
+            // to top-level functions, so neither lowers anything at its own site.
             ASTNode::StructDef { .. } => {}
+            ASTNode::ProtocolDef { .. } => {}
+            ASTNode::ExtendDef { .. } => {}
             ASTNode::Comment(_comment ) => (),
         }
     }
@@ -3417,6 +3569,38 @@ mod function_lowering_tests {
         let (ast, parse_errors) = parse_program(&mut stream);
         assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
         analyze_ast(&ast)
+    }
+
+    #[test]
+    fn missing_protocol_method_fails_conformance() {
+        let ctx = analyze_src(
+            "protocol Shape:\n    fn area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n",
+        );
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected a conformance error for the missing method"
+        );
+    }
+
+    #[test]
+    fn extend_unknown_type_errors() {
+        let ctx = analyze_src("extend Ghost:\n    fn boo(self) -> Int:\n        return 0\n");
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected an error extending an unknown type"
+        );
+    }
+
+    #[test]
+    fn conformance_with_matching_method_is_accepted() {
+        let ctx = analyze_src(
+            "protocol Shape:\n    fn area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n\n    fn area(self) -> Int:\n        return self.s * self.s\n",
+        );
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
+        );
     }
 
     #[test]

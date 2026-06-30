@@ -1260,6 +1260,10 @@ pub struct AnalysisContext {
     protocol_table: HashMap<String, Vec<ProtocolMethod>>,
     /// Which protocols each type conforms to, by type name. Populated and checked during analysis.
     conformances: HashMap<String, HashSet<String>>,
+    /// Overload resolution: each function name maps to its concrete overloads, used to pick the
+    /// link name to call from the argument types. A non-overloaded name has a single entry whose
+    /// link name is the name itself.
+    overloads: HashMap<String, Vec<OverloadEntry>>,
     /// Generic function templates, keyed by name. Instantiated per concrete type at call sites.
     generic_templates: HashMap<String, GenericTemplate>,
     /// Mangled names of generic instances already registered, so each is monomorphized once.
@@ -1267,6 +1271,14 @@ pub struct AnalysisContext {
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
     /// body calls further generics).
     pending_instances: Vec<PendingInstance>,
+}
+
+/// One concrete overload of a function name: the parameter types to match a call against, and the
+/// unique link name (function-table key) the call lowers to.
+#[derive(Debug, Clone)]
+struct OverloadEntry {
+    params: Vec<IntermediateType>,
+    link: String,
 }
 
 /// A generic function awaiting instantiation: its type parameters, signature, and body.
@@ -1332,6 +1344,7 @@ impl AnalysisContext {
             current_fn_is_finalizer: false,
             protocol_table: HashMap::new(),
             conformances: HashMap::new(),
+            overloads: HashMap::new(),
             generic_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
@@ -2123,11 +2136,13 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
         } = &node_c.node
         {
             // Generic functions are templates, not concrete signatures: store them for
-            // instantiation rather than registering and lowering them directly.
+            // instantiation rather than registering and lowering them directly. A name may have both
+            // a generic template and concrete overloads (the specialization case), so this only
+            // rejects a duplicate generic.
             if !type_params.is_empty() {
-                if ctx.generic_templates.contains_key(name) || ctx.function_table.contains_key(name) {
+                if ctx.generic_templates.contains_key(name) {
                     ctx.errors.push_error(CompileError::unexpected_error(
-                        format!("function '{name}' is already defined"),
+                        format!("generic function '{name}' is already defined"),
                         node_c.span,
                     ));
                     continue;
@@ -2145,24 +2160,66 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 continue;
             }
 
-            if ctx.function_table.contains_key(name) || ctx.generic_templates.contains_key(name) {
-                ctx.errors.push_error(CompileError::unexpected_error(
-                    format!("function '{name}' is already defined"),
-                    node_c.span,
-                ));
-                continue;
+            // A concrete function. Free-function names may be overloaded by parameter types; methods
+            // and generic instances (mangled with '.') stay single dispatch.
+            let param_types: Vec<IntermediateType> = params.iter().map(|p| p.ty.clone()).collect();
+            let is_method = name.contains('.');
+
+            if let Some(existing) = ctx.overloads.get(name) {
+                let duplicate = is_method || existing.iter().any(|e| e.params == param_types);
+                if duplicate {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!("function '{name}' is already defined"),
+                        node_c.span,
+                    ));
+                    continue;
+                }
             }
+
+            // The first occurrence of a name keeps the name itself as its link name; later overloads
+            // mangle in their parameter types so each has a distinct function-table entry.
+            let link = if ctx.function_table.contains_key(name) {
+                mangle_overload(name, &param_types)
+            } else {
+                name.clone()
+            };
             let id = FuncId::new(ctx.function_table.len() + 1);
             ctx.function_table.insert(
-                name.clone(),
+                link.clone(),
                 FuncSig {
                     id,
-                    params: params.iter().map(|p| p.ty.clone()).collect(),
+                    params: param_types.clone(),
                     ret: ret.clone(),
                 },
             );
+            ctx.overloads.entry(name.clone()).or_default().push(OverloadEntry {
+                params: param_types,
+                link,
+            });
         }
     }
+}
+
+/// The function-table link name for an overload, the name with each parameter type appended. A type
+/// cannot contain `$` in its display, so this does not collide with a plain name.
+fn mangle_overload(name: &str, params: &[IntermediateType]) -> String {
+    let mut out = name.to_string();
+    for p in params {
+        out.push('$');
+        out.push_str(&p.to_string());
+    }
+    out
+}
+
+/// The link name a function definition lowers to, resolved from its parameter types through the
+/// overload table (the name itself when it is not overloaded).
+fn def_link_name(ctx: &AnalysisContext, name: &str, params: &[Param]) -> String {
+    let param_types: Vec<IntermediateType> = params.iter().map(|p| p.ty.clone()).collect();
+    ctx.overloads
+        .get(name)
+        .and_then(|es| es.iter().find(|e| e.params == param_types))
+        .map(|e| e.link.clone())
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// Register a concrete signature for a monomorphized instance and queue its body for lowering, once
@@ -2719,9 +2776,46 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
-            // A call to a generic function infers its type arguments from the argument types,
-            // monomorphizes an instance, and calls that instance.
-            if let Some(template) = ctx.generic_templates.get(&fn_name).cloned() {
+            // A call to a free function or a generic. Resolve by the argument types: prefer an exact
+            // concrete overload, then fall back to instantiating a generic template (so a concrete
+            // overload specializes a generic of the same name).
+            if !ctx.overloads.contains_key(&fn_name) && !ctx.generic_templates.contains_key(&fn_name) {
+                return Err(CompileError::unexpected_error(
+                    format!("call to undefined function '{fn_name}'"),
+                    callee.span,
+                ));
+            }
+
+            // Flatten the arguments once to learn their concrete types, used for resolution.
+            let mut all_instrs = Vec::new();
+            let mut arg_vars = Vec::new();
+            let mut temp_args = Vec::new();
+            let mut arg_types = Vec::new();
+            for arg in args {
+                let (temp, _) = fresh_temp_var(arg, ctx, None);
+                ctx.set_scope_id(temp.id(), ctx.current_scope);
+                let (arg_var, instrs) = flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
+                all_instrs.extend(instrs);
+                arg_types.push(ctx.get_type(arg_var.id()));
+                if arg_var.is_temp() {
+                    temp_args.push(arg_var.clone());
+                }
+                arg_vars.push(arg_var);
+            }
+
+            let concrete_link = ctx
+                .overloads
+                .get(&fn_name)
+                .and_then(|es| es.iter().find(|e| e.params == arg_types).map(|e| e.link.clone()));
+
+            let link = if let Some(link) = concrete_link {
+                link
+            } else if ctx.generic_templates.contains_key(&fn_name) {
+                let template = ctx
+                    .generic_templates
+                    .get(&fn_name)
+                    .cloned()
+                    .expect("generic template present");
                 if args.len() != template.params.len() {
                     return Err(CompileError::unexpected_error(
                         format!(
@@ -2732,24 +2826,6 @@ pub fn flatten_expr_to_var(
                         expr.span,
                     ));
                 }
-
-                let mut all_instrs = Vec::new();
-                let mut arg_vars = Vec::new();
-                let mut temp_args = Vec::new();
-                let mut arg_types = Vec::new();
-                for arg in args {
-                    let (temp, _) = fresh_temp_var(arg, ctx, None);
-                    ctx.set_scope_id(temp.id(), ctx.current_scope);
-                    let (arg_var, instrs) =
-                        flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
-                    all_instrs.extend(instrs);
-                    arg_types.push(ctx.get_type(arg_var.id()));
-                    if arg_var.is_temp() {
-                        temp_args.push(arg_var.clone());
-                    }
-                    arg_vars.push(arg_var);
-                }
-
                 let type_param_names: HashSet<String> =
                     template.type_params.iter().map(|tp| tp.name.clone()).collect();
                 let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
@@ -2780,81 +2856,35 @@ pub fn flatten_expr_to_var(
                         ));
                     }
                 }
-
-                let Some(mangled) = instantiate_generic(ctx, &fn_name, &bindings, expr.span) else {
-                    return Err(CompileError::internal_compiler_error(
-                        "generic template vanished during instantiation",
-                    ));
-                };
-
-                if let Some(sig) = ctx.function_table.get(&mangled) {
-                    if let Some(ret) = sig.ret.clone() {
-                        ctx.set_type(target.id(), ret, expr.span);
+                match instantiate_generic(ctx, &fn_name, &bindings, expr.span) {
+                    Some(m) => m,
+                    None => {
+                        return Err(CompileError::internal_compiler_error(
+                            "generic template vanished during instantiation",
+                        ));
                     }
                 }
-
-                all_instrs.push(IRInstruction {
-                    kind: IRStmt::Call {
-                        function_name: mangled,
-                        args: arg_vars,
-                        dest: target.clone(),
-                    },
-                    span: expr.span,
-                    statement_id,
-                    scope_id: ctx.current_scope,
-                });
-
-                for t in temp_args {
-                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
-                }
-
-                return Ok((target, all_instrs));
-            }
-
-            let sig = match ctx.function_table.get(&fn_name) {
-                Some(s) => s.clone(),
-                None => {
-                    return Err(CompileError::unexpected_error(
-                        format!("call to undefined function '{fn_name}'"),
-                        callee.span,
-                    ));
-                }
-            };
-
-            if args.len() != sig.params.len() {
+            } else {
+                let shown = arg_types
+                    .iter()
+                    .map(|t| t.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Err(CompileError::unexpected_error(
-                    format!(
-                        "function '{fn_name}' expects {} argument(s), got {}",
-                        sig.params.len(),
-                        args.len()
-                    ),
+                    format!("no overload of '{fn_name}' matches argument types ({shown})"),
                     expr.span,
                 ));
-            }
+            };
 
-            let mut all_instrs = Vec::new();
-            let mut arg_vars = Vec::with_capacity(args.len());
-            let mut temp_args = Vec::new();
-            for (arg, p_ty) in args.iter().zip(sig.params.iter()) {
-                let (temp, _) = fresh_temp_var(arg, ctx, Some(p_ty));
-                ctx.set_scope_id(temp.id(), ctx.current_scope);
-                let (arg_var, instrs) =
-                    flatten_expr_to_var(arg, ctx, temp.clone(), Some(p_ty), statement_id)?;
-                all_instrs.extend(instrs);
-                if arg_var.is_temp() {
-                    temp_args.push(arg_var.clone());
+            if let Some(sig) = ctx.function_table.get(&link) {
+                if let Some(ret) = sig.ret.clone() {
+                    ctx.set_type(target.id(), ret, expr.span);
                 }
-                arg_vars.push(arg_var);
-            }
-
-            // The call writes its result into `target`; type it from the function's return.
-            if let Some(ret) = &sig.ret {
-                ctx.set_type(target.id(), ret.clone(), expr.span);
             }
 
             all_instrs.push(IRInstruction {
                 kind: IRStmt::Call {
-                    function_name: fn_name,
+                    function_name: link,
                     args: arg_vars,
                     dest: target.clone(),
                 },
@@ -3158,7 +3188,9 @@ pub fn create_scopes_map_ast(
                 if !type_params.is_empty() {
                     continue;
                 }
-                lower_function_unit(ctx, name, params, ret, body, node_c.statement_id);
+                // Lower under the overload's link name so each overload is a distinct unit.
+                let link = def_link_name(ctx, name, params);
+                lower_function_unit(ctx, &link, params, ret, body, node_c.statement_id);
             }
             ASTNode::Return(value) => match value {
                 Some(expr) => {

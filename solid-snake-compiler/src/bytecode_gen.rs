@@ -1242,6 +1242,40 @@ mod codegen_tests {
     }
 
     #[test]
+    fn overload_by_arity() {
+        // The prelude's range has range(n) and range(start, stop); both resolve by argument count.
+        let (_, out) = run_src(
+            "for i in range(3):\n    print(i)\nfor j in range(5, 7):\n    print(j)\n",
+        );
+        assert_eq!(out, "0\n1\n2\n5\n6\n");
+    }
+
+    #[test]
+    fn range_with_start_after_stop_is_empty() {
+        // range(5, 2) yields nothing rather than counting down or misbehaving (has_next is cur<stop).
+        let (_, out) = run_src("print(1)\nfor i in range(5, 2):\n    print(i)\nprint(2)\n");
+        assert_eq!(out, "1\n2\n");
+    }
+
+    #[test]
+    fn overload_by_argument_type() {
+        let (_, out) = run_src(
+            "fn label(x: Int) -> String:\n    return \"int\"\n\nfn label(x: Bool) -> String:\n    return \"bool\"\n\nprint(label(5))\nprint(label(1 < 2))\n",
+        );
+        assert_eq!(out, "int\nbool\n");
+    }
+
+    #[test]
+    fn concrete_overload_specializes_generic() {
+        // A concrete overload is preferred over a generic of the same name (most-specific wins);
+        // other argument types fall back to the generic.
+        let (_, out) = run_src(
+            "fn kind(x: Int) -> Int:\n    return 1\n\nfn kind[T](x: T) -> Int:\n    return 0\n\nprint(kind(5))\nprint(kind(1 < 2))\n",
+        );
+        assert_eq!(out, "1\n0\n");
+    }
+
+    #[test]
     fn for_loop_over_range() {
         let (_, out) = run_src("for i in range(4):\n    print(i)\n");
         assert_eq!(out, "0\n1\n2\n3\n");

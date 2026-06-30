@@ -24,3 +24,6 @@ type Range(Iterator):
 
 fn range(n: Int) -> Range:
     return Range(0, n)
+
+fn range(start: Int, stop: Int) -> Range:
+    return Range(start, stop)

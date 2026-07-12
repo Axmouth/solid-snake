@@ -423,7 +423,24 @@ fn lower_expr_to_bytecode_stage_one(
             let (reg_right, instrs) = get_var_register(right.id(), reg_alloc)?;
             instructions.extend(instrs);
 
-            if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
+            // `and`/`or` are single untyped opcodes over the operands' truthiness, not a per-type
+            // arithmetic op, so they are emitted directly rather than through the typed op match.
+            if matches!(op, BinaryOp::LogicalAnd | BinaryOp::LogicalOr) {
+                let instr = if *op == BinaryOp::LogicalAnd {
+                    UnprocessedInstruction::LogicalAnd((
+                        target_reg.into(),
+                        reg_left.into(),
+                        reg_right.into(),
+                    ))
+                } else {
+                    UnprocessedInstruction::LogicalOr((
+                        target_reg.into(),
+                        reg_left.into(),
+                        reg_right.into(),
+                    ))
+                };
+                instructions.push(instr);
+            } else if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
                 match op {
                     // `+` on strings concatenates into a fresh reference-counted string.
                     BinaryOp::Add => {
@@ -458,9 +475,9 @@ fn lower_expr_to_bytecode_stage_one(
                     target_reg,
                     reg_left,
                     reg_right => {
-                        I64: [Add, Subtract, Multiply, Divide, Modulo, Equal, GreaterThan, LessThan, BitwiseAnd, BitwiseOr],
-                        F64: [Add, Subtract, Multiply, Divide, Modulo, Equal, GreaterThan, LessThan],
-                        U8: [Add, Subtract, Multiply, Divide, Modulo, Equal, GreaterThan],
+                        I64: [Add, Subtract, Multiply, Divide, Modulo, Equal, NotEqual, GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual, BitwiseAnd, BitwiseOr],
+                        F64: [Add, Subtract, Multiply, Divide, Modulo, Equal, NotEqual, GreaterThan, LessThan, GreaterThanOrEqual, LessThanOrEqual],
+                        U8: [Add, Subtract, Multiply, Divide, Modulo, Equal, NotEqual, GreaterThan, GreaterThanOrEqual],
                         // ...
                     }
                 );
@@ -469,7 +486,7 @@ fn lower_expr_to_bytecode_stage_one(
                     instructions.push(instr);
                 } else {
                     return Err(CompileError::internal_compiler_error(format!(
-                        "derp {} {:?}",
+                        "no opcode for operator {} on type {:?}",
                         op,
                         BCType::from_ir_type(left.typ().clone())
                     )));
@@ -674,7 +691,9 @@ fn lower_body(
                 | Builtin::MapHas
                 | Builtin::MapLen
                 | Builtin::WriteStr
-                | Builtin::WriteByte => {
+                | Builtin::WriteByte
+                | Builtin::ByteAt
+                | Builtin::Substring => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -701,6 +720,8 @@ fn lower_body(
                         Builtin::MapLen => BuiltinFn::MapLen,
                         Builtin::WriteStr => BuiltinFn::WriteStr,
                         Builtin::WriteByte => BuiltinFn::WriteByte,
+                        Builtin::ByteAt => BuiltinFn::StrByteAt,
+                        Builtin::Substring => BuiltinFn::StrSubstring,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1500,6 +1521,30 @@ mod codegen_tests {
             "let xs = list([\"a\"])\npush(xs, \"b\")\npush(xs, \"c\")\nprint(xs[0])\nprint(xs[2])\nprint(len(xs))\n",
         );
         assert_eq!(out, "a\nc\n3\n");
+    }
+
+    #[test]
+    fn string_byte_at_and_substring() {
+        let (_, out) = run_src(
+            "let s = \"hello world\"\nprint(byte_at(s, 0))\nprint(substring(s, 0, 5))\nprint(substring(s, 6, 11))\n",
+        );
+        assert_eq!(out, "104\nhello\nworld\n");
+    }
+
+    #[test]
+    fn comparison_operators() {
+        let (_, out) = run_src(
+            "print(3 >= 3)\nprint(3 >= 4)\nprint(2 <= 2)\nprint(3 <= 2)\nprint(1 != 2)\nprint(2 != 2)\n",
+        );
+        assert_eq!(out, "true\nfalse\ntrue\nfalse\ntrue\nfalse\n");
+    }
+
+    #[test]
+    fn logical_and_or() {
+        let (_, out) = run_src(
+            "let b = 5\nprint(b > 3 and b < 10)\nprint(b > 3 and b < 4)\nprint(b < 3 or b > 4)\nprint(b < 3 or b > 9)\n",
+        );
+        assert_eq!(out, "true\nfalse\ntrue\nfalse\n");
     }
 
     #[test]

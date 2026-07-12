@@ -206,6 +206,10 @@ pub enum Builtin {
     /// byte. `print` desugars to these over `str`, so the typed writers are no longer needed.
     WriteStr,
     WriteByte,
+    /// String primitives: `byte_at(s, i)` returns the byte at an index, `substring(s, a, b)` returns
+    /// an allocated slice. Higher string operations are built on these in the prelude.
+    ByteAt,
+    Substring,
 }
 
 impl Builtin {
@@ -223,6 +227,8 @@ impl Builtin {
             "bool_to_str" => Some(Builtin::BoolToStr),
             "write_str" => Some(Builtin::WriteStr),
             "write_byte" => Some(Builtin::WriteByte),
+            "byte_at" => Some(Builtin::ByteAt),
+            "substring" => Some(Builtin::Substring),
             _ => None,
         }
     }
@@ -248,6 +254,8 @@ impl Builtin {
             Builtin::MapLen => "len",
             Builtin::WriteStr => "write_str",
             Builtin::WriteByte => "write_byte",
+            Builtin::ByteAt => "byte_at",
+            Builtin::Substring => "substring",
         }
     }
 
@@ -268,6 +276,8 @@ impl Builtin {
             Builtin::MapGet | Builtin::MapHas => Some(2),
             Builtin::MapLen => Some(1),
             Builtin::WriteStr | Builtin::WriteByte => Some(1),
+            Builtin::ByteAt => Some(2),
+            Builtin::Substring => Some(3),
         }
     }
 
@@ -291,6 +301,8 @@ impl Builtin {
             Builtin::MapHas => Some(IntermediateType::Boolean),
             Builtin::MapLen => Some(IntermediateType::Int),
             Builtin::WriteStr | Builtin::WriteByte => None,
+            Builtin::ByteAt => Some(IntermediateType::Int),
+            Builtin::Substring => Some(IntermediateType::String),
         }
     }
 }

@@ -92,6 +92,11 @@ pub enum BuiltinFn {
     MapHas = 21,
     /// Return the number of entries in the map in R1, in R0.
     MapLen = 22,
+    /// Return the byte at index R2 of the string in R1, in R0. An out-of-range index traps.
+    StrByteAt = 23,
+    /// Return a fresh string with the bytes of the string in R1 from index R2 (inclusive) to R3
+    /// (exclusive), in R0. Out-of-range bounds trap.
+    StrSubstring = 24,
 }
 
 impl BuiltinFn {

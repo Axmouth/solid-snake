@@ -32,6 +32,8 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::MapGet) => builtin_map_get(executor),
         Some(BuiltinFn::MapHas) => builtin_map_has(executor),
         Some(BuiltinFn::MapLen) => builtin_map_len(executor),
+        Some(BuiltinFn::StrByteAt) => builtin_str_byte_at(executor),
+        Some(BuiltinFn::StrSubstring) => builtin_str_substring(executor),
         Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
         Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
         Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
@@ -492,6 +494,47 @@ fn string_bytes(
     ) as usize;
     let bytes = section.bytes_n_with_offset(len, STRING_BYTES_OFFSET)?;
     Ok(bytes.to_vec())
+}
+
+/// `str_byte_at`: return the byte at index R2 of the string in R1, in R0. An out-of-range index
+/// traps rather than reading out of bounds.
+fn builtin_str_byte_at(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET};
+    let section = executor.registers().raw[1] as usize;
+    let index = executor.registers().raw[2];
+    let len = read_header_u64(executor, section, STRING_LENGTH_OFFSET)?;
+    if index >= len {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let byte = executor
+        .heap()
+        .section(section)?
+        .bytes_n_with_offset(1, STRING_BYTES_OFFSET + index as usize)?[0];
+    executor.registers_mut().raw[0] = byte as u64;
+    Ok(())
+}
+
+/// `str_substring`: return a fresh reference-counted string holding the bytes of the string in R1
+/// from R2 (inclusive) to R3 (exclusive). Out-of-range or inverted bounds trap.
+fn builtin_str_substring(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        alloc_rc_string, STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+    };
+    let section = executor.registers().raw[1] as usize;
+    let start = executor.registers().raw[2] as usize;
+    let end = executor.registers().raw[3] as usize;
+    let len = read_header_u64(executor, section, STRING_LENGTH_OFFSET)? as usize;
+    if start > end || end > len {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let bytes = executor
+        .heap()
+        .section(section)?
+        .bytes_n_with_offset(end - start, STRING_BYTES_OFFSET + start)?
+        .to_vec();
+    let new = alloc_rc_string(executor, &bytes)?;
+    executor.registers_mut().raw[0] = new as u64;
+    Ok(())
 }
 
 /// `str_eq`: compare the strings in R1 and R2 by content, writing 1 to R0 if their bytes are equal

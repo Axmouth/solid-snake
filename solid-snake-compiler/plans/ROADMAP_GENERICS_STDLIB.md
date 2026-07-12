@@ -90,9 +90,17 @@ With runtime strings and generic types in place, the library becomes worth assem
   functions built on raw `Write`, `ReadLine`, and the Phase A conversions. Keep the native builtin
   layer thin: the syscall layer for I/O bytes, collection memory ops, number-to-string, and later
   file and network access.
-- **B3.** Generic collections, now unblocked by generic types: the `list[T]()` empty constructor
-  (element type from the annotation), list `pop` and `set`, and `List[T]` / `Map[K, V]` written as
-  generic types in the standard tree.
+- **B3.** Generic collections. List `pop` and `set` are done (builtins mirroring `push`, with correct
+  reference-element RC: `set` retains the new element and releases the old through the full release
+  cascade, not a bare decrement). Still open:
+  - The empty `list[T]()` constructor needs the element type named at the construction site. `list()`
+    with no arguments cannot infer it, and `list[Int]()` collides with the indexing syntax `x[i]`. So
+    this waits on either `let`-type annotations (`let xs: List[Int] = list()`, the element type taken
+    as a hint) or an explicit type-argument syntax. A language feature of its own, not a builtin.
+  - `List[T]` and `Map[K, V]` as generic types written in the standard tree. Lists are currently a
+    compiler-special type with native builtins; rewriting `List[T]` in the language would need array
+    primitives (allocate, set, grow) exposed to the language first. `Map[K, V]` is new (hashing and
+    collision handling).
 
 ## Phase D: overloaded constructors (reuses the overload table)
 

@@ -74,3 +74,29 @@ call frame and argument shuffling for what is often a single opcode, and it cann
 argument type at the call site. Compiler intrinsics are the better fit while builtins map closely
 to single opcodes. The two can coexist later if some builtin is genuinely better as a callable
 runtime routine.
+
+## Fallible builtins (the recoverable-error convention)
+
+A builtin that can fail in an expected, recoverable way (a missing file, a bad parse, a closed
+socket) must not trap. The convention, established by `__parse_int` and used by the file and network
+builtins to come:
+
+- The executor holds a persistent `last_status: i64` (0 = ok, nonzero = an error code), separate from
+  the per-instruction `error_code`. It survives across instructions until the next fallible builtin
+  sets it.
+- A fallible builtin sets `last_status` and returns a value in R0 (a default such as 0 on failure).
+  It never returns `Err` from the handler for a recoverable failure.
+- `__status()` (a builtin) reads `last_status` into R0.
+- A prelude wrapper turns the two into a `Result`/`Option`, so the language surface is always
+  errors-as-values and the status register stays hidden:
+
+  ```
+  fn parse_int(s: String) -> Result[Int, Error]:
+      let value = __parse_int(s)
+      if __status() == 0:
+          return Ok(value)
+      return Err(Invalid(s))
+  ```
+
+Unrecoverable failures (index out of range, null dereference) keep trapping through
+`VmExecutionError`; only expected failures use the status convention.

@@ -866,7 +866,9 @@ fn lower_body(
                 | Builtin::WriteStr
                 | Builtin::WriteByte
                 | Builtin::ByteAt
-                | Builtin::Substring => {
+                | Builtin::Substring
+                | Builtin::ParseInt
+                | Builtin::Status => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -895,6 +897,8 @@ fn lower_body(
                         Builtin::WriteByte => BuiltinFn::WriteByte,
                         Builtin::ByteAt => BuiltinFn::StrByteAt,
                         Builtin::Substring => BuiltinFn::StrSubstring,
+                        Builtin::ParseInt => BuiltinFn::ParseInt,
+                        Builtin::Status => BuiltinFn::Status,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1538,6 +1542,17 @@ mod codegen_tests {
         let (ast, parse_errors) = parse_program(&mut stream);
         assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
         analyze_ast_with_opts(&ast, AnalysisOptions::default())
+    }
+
+    #[test]
+    fn fallible_parse_int_returns_result() {
+        // The fallible-builtin convention: __parse_int sets a status that the prelude parse_int
+        // wrapper reads to build a Result. Valid input yields Ok, invalid yields Err, and it composes
+        // with `?`.
+        let (_, out) = run_src(
+            "fn show(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): \"ok \" + str(n)\n        case Err(e): \"err\"\n\nfn add_two(a: String, b: String) -> Result[Int, Error]:\n    let x = parse_int(a)?\n    let y = parse_int(b)?\n    return Ok(x + y)\n\nprint(show(parse_int(\"42\")))\nprint(show(parse_int(\"-17\")))\nprint(show(parse_int(\"12x\")))\nprint(show(parse_int(\"\")))\nprint(show(add_two(\"10\", \"20\")))\nprint(show(add_two(\"10\", \"zz\")))\n",
+        );
+        assert_eq!(out, "ok 42\nok -17\nerr\nerr\nok 30\nerr\n");
     }
 
     #[test]

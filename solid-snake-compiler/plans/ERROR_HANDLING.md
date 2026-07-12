@@ -327,9 +327,17 @@ builtin convention) is the bridge to those.
 4. Tests: a function chaining `?` over `Result` returns early on `Err`, yields on `Ok`; the `Option`
    analog; a `?` in a non-`Result` function is a clear compile error; both fold modes.
 
-## Phase 6: fallible-builtin convention
+## Phase 6: fallible-builtin convention — DONE
 
 Goal: a builtin can fail without trapping, surfaced as a `Result`.
+
+Landed: a persistent `last_status` on the executor (0 = ok), set by a fallible builtin and read by the
+`__status()` builtin, plus `__parse_int` as the first fallible builtin (checked decimal parse). A
+prelude `parse_int(s) -> Result[Int, Error]` wraps them, so the status register stays hidden and the
+surface is a `Result` that composes with `match` and `?`. The convention is documented in
+`plans/BUILTINS.md` for the file and network builtins to follow. Test `fallible_parse_int_returns_result`.
+
+Original notes follow.
 
 1. Choose the low-level ABI: a fallible builtin writes its value to R0 and a success flag to R1 (or a
    dedicated status register). Document it in `plans/BUILTINS.md`. Unrecoverable builtins keep

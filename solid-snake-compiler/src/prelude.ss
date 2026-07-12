@@ -184,3 +184,13 @@ enum Error:
     NotFound
     PermissionDenied
     Invalid(String)
+
+# Parse a decimal integer, failing (rather than returning garbage like the unchecked `str_to_int`)
+# when the input is not a valid integer. The first user of the fallible-builtin convention: the native
+# `__parse_int` sets a recoverable status that `__status()` reads, and this wrapper turns it into a
+# Result. Fallible file and network builtins will follow the same shape.
+fn parse_int(s: String) -> Result[Int, Error]:
+    let value = __parse_int(s)
+    if __status() == 0:
+        return Ok(value)
+    return Err(Invalid(s))

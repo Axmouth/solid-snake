@@ -214,6 +214,12 @@ pub enum Builtin {
     /// an allocated slice. Higher string operations are built on these in the prelude.
     ByteAt,
     Substring,
+    /// The fallible-builtin convention (see `plans/BUILTINS.md`). A fallible builtin sets a status
+    /// (0 = ok, nonzero = an error code) and returns a value; a prelude wrapper reads the status with
+    /// `__status()` and builds a `Result`. `__parse_int(s)` is the first: it parses a decimal integer,
+    /// setting a nonzero status when `s` is not a valid integer.
+    ParseInt,
+    Status,
 }
 
 impl Builtin {
@@ -233,6 +239,8 @@ impl Builtin {
             "write_byte" => Some(Builtin::WriteByte),
             "byte_at" => Some(Builtin::ByteAt),
             "substring" => Some(Builtin::Substring),
+            "__parse_int" => Some(Builtin::ParseInt),
+            "__status" => Some(Builtin::Status),
             _ => None,
         }
     }
@@ -260,6 +268,8 @@ impl Builtin {
             Builtin::WriteByte => "write_byte",
             Builtin::ByteAt => "byte_at",
             Builtin::Substring => "substring",
+            Builtin::ParseInt => "__parse_int",
+            Builtin::Status => "__status",
         }
     }
 
@@ -282,6 +292,8 @@ impl Builtin {
             Builtin::WriteStr | Builtin::WriteByte => Some(1),
             Builtin::ByteAt => Some(2),
             Builtin::Substring => Some(3),
+            Builtin::ParseInt => Some(1),
+            Builtin::Status => Some(0),
         }
     }
 
@@ -307,6 +319,7 @@ impl Builtin {
             Builtin::WriteStr | Builtin::WriteByte => None,
             Builtin::ByteAt => Some(IntermediateType::Int),
             Builtin::Substring => Some(IntermediateType::String),
+            Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
         }
     }
 }

@@ -37,6 +37,8 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
         Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
         Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
+        Some(BuiltinFn::ParseInt) => builtin_parse_int(executor),
+        Some(BuiltinFn::Status) => builtin_status(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -534,6 +536,49 @@ fn builtin_str_substring(executor: &mut VmInterpretedExecutor) -> Result<(), VmE
         .to_vec();
     let new = alloc_rc_string(executor, &bytes)?;
     executor.registers_mut().raw[0] = new as u64;
+    Ok(())
+}
+
+/// `parse_int`: parse the decimal integer in the string R1 into R0, honoring a leading `-`. Sets the
+/// recoverable status to 0 on success or 1 when the string is not a valid integer (empty, a lone `-`,
+/// or a non-digit character). Does not trap; a fallible builtin per the status convention.
+fn builtin_parse_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET};
+    let section = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, section, STRING_LENGTH_OFFSET)? as usize;
+    let bytes = executor
+        .heap()
+        .section(section)?
+        .bytes_n_with_offset(len, STRING_BYTES_OFFSET)?
+        .to_vec();
+
+    let (negative, digits) = match bytes.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, bytes.as_slice()),
+    };
+    let mut value: i64 = 0;
+    let mut ok = !digits.is_empty();
+    for &b in digits {
+        if b.is_ascii_digit() {
+            value = value.saturating_mul(10).saturating_add((b - b'0') as i64);
+        } else {
+            ok = false;
+            break;
+        }
+    }
+    if ok {
+        executor.last_status = 0;
+        executor.registers_mut().raw[0] = (if negative { -value } else { value }) as u64;
+    } else {
+        executor.last_status = 1;
+        executor.registers_mut().raw[0] = 0;
+    }
+    Ok(())
+}
+
+/// `status`: return the recoverable status set by the last fallible builtin in R0 (0 = ok).
+fn builtin_status(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    executor.registers_mut().raw[0] = executor.last_status as u64;
     Ok(())
 }
 

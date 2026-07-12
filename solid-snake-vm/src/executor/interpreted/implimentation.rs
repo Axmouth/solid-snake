@@ -459,6 +459,10 @@ pub struct VmInterpretedExecutor {
     pub stack_top: usize,
     pub error_code: i64,
     pub prev_error_code: i64,
+    /// The recoverable status set by the last fallible builtin (0 = ok). Persists across instructions
+    /// (unlike `error_code`, reset each instruction) until the next fallible builtin sets it, so a
+    /// prelude wrapper can read it with `__status()` after calling the builtin. See plans/BUILTINS.md.
+    pub last_status: i64,
     max_stack_depth: usize,
     program_counter: usize,
     heap: VmHeap,
@@ -484,6 +488,7 @@ impl VmInterpretedExecutor {
             stack_top: 0,
             error_code: 0,
             prev_error_code: 0,
+            last_status: 0,
             program_counter: 0,
             heap: VmHeap::new(),
             max_stack_depth: (u32::MAX / 2048) as usize,

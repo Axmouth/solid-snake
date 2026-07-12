@@ -97,6 +97,13 @@ pub enum BuiltinFn {
     /// Return a fresh string with the bytes of the string in R1 from index R2 (inclusive) to R3
     /// (exclusive), in R0. Out-of-range bounds trap.
     StrSubstring = 24,
+    /// Parse the decimal integer in the string R1 into R0, honoring a leading `-`. Sets the recoverable
+    /// status to 0 on success or nonzero when R1 is not a valid integer (the fallible-builtin
+    /// convention); does not trap. Returns 0 in R0 on failure.
+    ParseInt = 25,
+    /// Return the recoverable status set by the last fallible builtin in R0 (0 = ok). Reading it does
+    /// not clear it.
+    Status = 26,
 }
 
 impl BuiltinFn {

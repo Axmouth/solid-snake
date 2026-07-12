@@ -566,6 +566,18 @@ pub enum ASTNode {
         /// parameter. They are hoisted to mangled top-level functions during analysis.
         methods: Vec<ASTNodeContainer>,
     },
+    /// A tagged-union enum: a set of named variants, each carrying an ordered tuple payload (empty
+    /// for a unit variant). Each variant lowers to a struct-like layout whose descriptor id doubles
+    /// as its tag. Generic enums (`enum Result[T, E]:`) are templates, monomorphized per instance.
+    EnumDef {
+        name: String,
+        type_params: Vec<TypeParam>,
+        variants: Vec<EnumVariant>,
+        /// Protocols listed in the header, `enum Color(Display):`.
+        conformances: Vec<String>,
+        /// Methods written in the enum body, hoisted like struct methods.
+        methods: Vec<ASTNodeContainer>,
+    },
     /// A nominal protocol: a set of method signatures a type can declare conformance to.
     ProtocolDef {
         name: String,
@@ -600,6 +612,15 @@ pub enum ASTNode {
 pub struct StructField {
     pub name: String,
     pub ty: IntermediateType,
+    pub span: Span,
+}
+
+/// One variant of an `enum`: a name and an ordered tuple payload. An empty payload is a unit
+/// variant (`None`), a non-empty one a tuple variant (`Ok(T)`, `Invalid(String)`).
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub payload: Vec<IntermediateType>,
     pub span: Span,
 }
 
@@ -799,6 +820,34 @@ impl ASTNode {
                     header = format!("{}({})", header, conformances.join(", "));
                 }
                 format!("{}type {}:\n{}", indentation, header, body)
+            }
+            ASTNode::EnumDef { name, type_params, variants, conformances, methods } => {
+                let mut body = variants
+                    .iter()
+                    .map(|v| {
+                        if v.payload.is_empty() {
+                            format!("{}    {}", indentation, v.name)
+                        } else {
+                            let payload = v
+                                .payload
+                                .iter()
+                                .map(|t| t.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("{}    {}({})", indentation, v.name, payload)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                for m in methods {
+                    body.push('\n');
+                    body.push_str(&m.node.pretty(indent + 1));
+                }
+                let mut header = format!("{}{}", name, pretty_print_type_params(type_params));
+                if !conformances.is_empty() {
+                    header = format!("{}({})", header, conformances.join(", "));
+                }
+                format!("{}enum {}:\n{}", indentation, header, body)
             }
             ASTNode::ProtocolDef { name, type_params, methods } => {
                 let body = methods

@@ -1527,6 +1527,47 @@ mod codegen_tests {
         decoded
     }
 
+    /// Parse and analyze a source string, returning the analysis context for inspection.
+    fn analyze_source(src: &str) -> crate::intermediate_pass1::AnalysisContext {
+        let pre = preprocess_indentation(src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+        analyze_ast_with_opts(&ast, AnalysisOptions::default())
+    }
+
+    #[test]
+    fn enum_declaration_registers_variant_layouts() {
+        // Each variant registers as a struct-like layout keyed `Enum.Variant`, and the enum layout
+        // lists the variants. A reference payload becomes a traced reference field in the variant's
+        // descriptor, so the variant is reference counted through the ordinary struct path.
+        let ctx = analyze_source(
+            "enum Shape:\n    Circle(Float)\n    Rect(Float, Float)\n\nenum Msg:\n    Text(String)\n    Empty\n",
+        );
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+
+        let shape = ctx.enum_layout("Shape").expect("Shape enum registered");
+        let names: Vec<&str> = shape.variants.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Circle", "Rect"]);
+
+        // Rect's backing struct has two payload slots at the post-header offsets.
+        let rect = ctx.struct_layout("Shape.Rect").expect("Rect variant layout");
+        assert_eq!(rect.fields.len(), 2);
+        assert_eq!(rect.fields[0].offset, 16);
+        assert_eq!(rect.fields[1].offset, 24);
+
+        // Text(String)'s descriptor traces its string payload; Empty's traces nothing.
+        let descriptors = ctx.descriptors();
+        let text = ctx.struct_layout("Msg.Text").expect("Text variant layout");
+        assert_eq!(descriptors[text.id].ref_field_offsets, vec![16]);
+        let empty = ctx.struct_layout("Msg.Empty").expect("Empty variant layout");
+        assert!(descriptors[empty.id].ref_field_offsets.is_empty());
+    }
+
     /// Compile a source string and return the body IR of the user function named `f`, for testing
     /// the planning pass in isolation.
     fn function_ir(src: &str) -> Vec<crate::intermediate_pass1::TypedIRInstruction> {

@@ -152,10 +152,18 @@ map made at planning time; confirm by symbol name, since edits will shift them.
   `release_cascade` (`executor/interpreted/opcode_impl/memory.rs:~166`), `DESCRIPTOR_OFFSET=0`,
   `REFCOUNT_OFFSET=8`. No VM change is expected for enums (variant-as-struct reuses the struct path).
 
-## Phase 1: `enum` declaration and layout
+## Phase 1: `enum` declaration and layout — DONE
 
 Goal: `enum Name[params]:` with tuple/unit variants parses, and each variant registers as a
 struct-like layout with its own descriptor id. No construction or match yet. Non-generic first.
+
+Landed: lowercase `enum` (plus `match`/`case`) keywords; `ASTNode::EnumDef` + `EnumVariant`;
+`parse_enum_def`/`parse_enum_body`; `collect_enum_decls` registering each variant as a
+`StructLayout` keyed `Enum.Variant` (positional fields `_0`, `_1`) with a dense descriptor id, plus an
+`EnumLayout` (`layout.rs`) and a bare-variant-name index; generic enums stored as `EnumTemplate`.
+Reference payloads get traced descriptors for free via the struct path. Test
+`enum_declaration_registers_variant_layouts`. Enum-body methods are parsed but not yet hoisted (Phase
+4).
 
 1. Lexer: add lowercase `enum` keyword token (a declaration keyword distinct from the existing
    capitalized type `Token::Enum`) in `logos_token.rs` and `token.rs` (`err_display`).

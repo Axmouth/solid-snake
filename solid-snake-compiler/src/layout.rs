@@ -37,6 +37,40 @@ pub struct StructFieldLayout {
     pub offset: usize,
 }
 
+/// A tagged-union enum layout: its variants, each backed by a struct layout in the struct table
+/// (keyed `Enum.Variant`) whose descriptor id doubles as the runtime tag. The enum type itself is
+/// never a descriptor; a value of the enum type points to one of its variant objects.
+#[derive(Debug, Clone)]
+pub struct EnumLayout {
+    pub name: String,
+    pub variants: Vec<EnumVariantLayout>,
+}
+
+impl EnumLayout {
+    pub fn variant(&self, name: &str) -> Option<&EnumVariantLayout> {
+        self.variants.iter().find(|v| v.name == name)
+    }
+}
+
+/// One variant of an enum: its source name and the struct-table key of its backing layout.
+#[derive(Debug, Clone)]
+pub struct EnumVariantLayout {
+    pub name: String,
+    /// The struct-table key of the variant's backing layout, `Enum.Variant`.
+    pub struct_name: String,
+}
+
+/// The positional field name of a variant payload slot, `_0`, `_1`, ...
+pub fn variant_field_name(index: usize) -> String {
+    format!("_{index}")
+}
+
+/// The struct-table key for a variant's backing layout, `Enum.Variant`. A dot cannot appear in a
+/// user identifier, so this never collides with a struct name.
+pub fn variant_struct_name(enum_name: &str, variant: &str) -> String {
+    format!("{enum_name}.{variant}")
+}
+
 /// A registered array descriptor: its element type, the descriptor id it holds, and whether elements
 /// are references (so the runtime traces them on free).
 #[derive(Debug, Clone)]
@@ -65,6 +99,11 @@ fn is_reference(typ: &IntermediateType) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct LayoutRegistry {
     struct_table: HashMap<String, StructLayout>,
+    /// Enum layouts by enum name. Each variant's backing layout lives in `struct_table`.
+    enum_table: HashMap<String, EnumLayout>,
+    /// Bare variant name to its (enum name, variant struct key), for resolving `Ok(..)` at a
+    /// construction or match site without qualification. Variant names are unique across enums.
+    variant_index: HashMap<String, (String, String)>,
     arrays: Vec<ArrayDescriptor>,
     list_descriptor: Option<usize>,
     map_descriptor: Option<usize>,
@@ -91,6 +130,30 @@ impl LayoutRegistry {
 
     pub fn insert_struct(&mut self, name: String, layout: StructLayout) {
         self.struct_table.insert(name, layout);
+    }
+
+    pub fn enum_layout(&self, name: &str) -> Option<&EnumLayout> {
+        self.enum_table.get(name)
+    }
+
+    pub fn contains_enum(&self, name: &str) -> bool {
+        self.enum_table.contains_key(name)
+    }
+
+    /// Resolve a bare variant name (`Ok`) to its enum name and backing struct key, for constructing
+    /// or matching a variant without qualification.
+    pub fn variant_owner(&self, variant: &str) -> Option<&(String, String)> {
+        self.variant_index.get(variant)
+    }
+
+    /// Register an enum layout and index its variants by bare name. The variants' backing struct
+    /// layouts must already be inserted via `insert_struct`.
+    pub fn insert_enum(&mut self, layout: EnumLayout) {
+        for v in &layout.variants {
+            self.variant_index
+                .insert(v.name.clone(), (layout.name.clone(), v.struct_name.clone()));
+        }
+        self.enum_table.insert(layout.name.clone(), layout);
     }
 
     /// Freeze the boundary between up-front struct ids and dynamically allocated ids. Called once the

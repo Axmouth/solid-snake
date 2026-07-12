@@ -7,11 +7,14 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 
 use crate::{
     ast::{
-        ASTNode, ASTNodeContainer, BinaryOp, Expr, ExprKind, IntermediateType, Param, ProcessedType,
-        Span, StructField, TypeParam, UnaryOp, VarName,
+        ASTNode, ASTNodeContainer, BinaryOp, EnumVariant, Expr, ExprKind, IntermediateType, Param,
+        ProcessedType, Span, StructField, TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
-    layout::{LayoutRegistry, StructFieldLayout, StructLayout},
+    layout::{
+        variant_field_name, variant_struct_name, EnumLayout, EnumVariantLayout, LayoutRegistry,
+        StructFieldLayout, StructLayout,
+    },
     type_system::{
         mangle_instance, mangle_overload, method_fn_name, substitute_type, unify_type_params,
         ProtocolMethod, ProtocolRegistry, VarTypeMap, DELETE_PROTOCOL,
@@ -1261,6 +1264,8 @@ pub struct AnalysisContext {
     generic_templates: HashMap<String, GenericTemplate>,
     /// Generic type templates, keyed by name. Instantiated per concrete type argument on use.
     generic_type_templates: HashMap<String, GenericTypeTemplate>,
+    /// Generic enum templates, keyed by name. Instantiated per concrete argument set on use.
+    enum_templates: HashMap<String, EnumTemplate>,
     /// Mangled names of generic instances already registered, so each is monomorphized once.
     instantiated: HashSet<String>,
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
@@ -1293,6 +1298,19 @@ struct GenericTemplate {
 struct GenericTypeTemplate {
     type_params: Vec<TypeParam>,
     fields: Vec<StructField>,
+    conformances: Vec<String>,
+    methods: Vec<ASTNodeContainer>,
+    statement_id: usize,
+}
+
+/// A generic enum declaration (`enum Result[T, E]:`), instantiated per concrete argument set on use.
+/// Variant payloads reference the type parameters, substituted at instantiation. Stored now; read by
+/// the instantiation path added with variant construction (Phase 2).
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+struct EnumTemplate {
+    type_params: Vec<TypeParam>,
+    variants: Vec<EnumVariant>,
     conformances: Vec<String>,
     methods: Vec<ASTNodeContainer>,
     statement_id: usize,
@@ -1344,6 +1362,7 @@ impl AnalysisContext {
             overloads: HashMap::new(),
             generic_templates: HashMap::new(),
             generic_type_templates: HashMap::new(),
+            enum_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
             layout: LayoutRegistry::new(),
@@ -1353,6 +1372,10 @@ impl AnalysisContext {
     /// Layout of a nominal struct by name, if declared.
     pub fn struct_layout(&self, name: &str) -> Option<&StructLayout> {
         self.layout.struct_layout(name)
+    }
+
+    pub fn enum_layout(&self, name: &str) -> Option<&EnumLayout> {
+        self.layout.enum_layout(name)
     }
 
     /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
@@ -2010,6 +2033,9 @@ pub fn analyze_ast_with_opts(ast: &[ASTNodeContainer], opts: AnalysisOptions) ->
     let ast = &expanded;
 
     collect_struct_decls(ast, &mut ctx);
+    // Enum variants register as struct-like layouts too, so they must take their dense descriptor
+    // ids before the boundary is frozen.
+    collect_enum_decls(ast, &mut ctx);
     // Dynamically discovered descriptors (arrays, the list, generic type instances) take ids after
     // the up-front struct descriptors.
     ctx.layout.seed_dynamic_ids();
@@ -2092,6 +2118,91 @@ fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             );
         }
     }
+}
+
+/// Record every enum before lowering. A non-generic enum registers each variant as a struct-like
+/// layout (keyed `Enum.Variant`) with its own dense descriptor id, plus an enum layout listing the
+/// variants and a bare-name index for resolving `Ok(..)`. A generic enum is stored as a template,
+/// instantiated per concrete argument set on use (Phase 2).
+fn collect_enum_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
+    for node_c in ast {
+        if let ASTNode::EnumDef { name, type_params, variants, conformances, methods } = &node_c.node
+        {
+            if !type_params.is_empty() {
+                if ctx.enum_templates.contains_key(name) {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!("generic enum '{name}' is already defined"),
+                        node_c.span,
+                    ));
+                    continue;
+                }
+                ctx.enum_templates.insert(
+                    name.clone(),
+                    EnumTemplate {
+                        type_params: type_params.clone(),
+                        variants: variants.clone(),
+                        conformances: conformances.clone(),
+                        methods: methods.clone(),
+                        statement_id: node_c.statement_id,
+                    },
+                );
+                continue;
+            }
+            if ctx.layout.contains_enum(name) || ctx.layout.contains(name) {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("type '{name}' is already defined"),
+                    node_c.span,
+                ));
+                continue;
+            }
+            register_concrete_enum(ctx, name, variants, node_c.span);
+        }
+    }
+}
+
+/// Register a non-generic (or already-substituted) enum: one struct-like layout per variant plus the
+/// enum layout. Reports a clear error if a variant name is already used by another enum.
+fn register_concrete_enum(
+    ctx: &mut AnalysisContext,
+    name: &str,
+    variants: &[EnumVariant],
+    span: Span,
+) {
+    let mut variant_layouts = Vec::with_capacity(variants.len());
+    for variant in variants {
+        if let Some((owner, _)) = ctx.layout.variant_owner(&variant.name) {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "variant '{}' is already defined by enum '{}'",
+                    variant.name, owner
+                ),
+                span,
+            ));
+            continue;
+        }
+        let struct_name = variant_struct_name(name, &variant.name);
+        let fields = variant
+            .payload
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| StructFieldLayout {
+                name: variant_field_name(i),
+                typ: ty.clone(),
+                offset: OBJECT_HEADER_SIZE + i * std::mem::size_of::<u64>(),
+            })
+            .collect();
+        let id = ctx.layout.struct_count();
+        ctx.layout
+            .insert_struct(struct_name.clone(), StructLayout { id, fields });
+        variant_layouts.push(EnumVariantLayout {
+            name: variant.name.clone(),
+            struct_name,
+        });
+    }
+    ctx.layout.insert_enum(EnumLayout {
+        name: name.to_string(),
+        variants: variant_layouts,
+    });
 }
 
 /// Record every function signature before lowering so calls can resolve forward references.
@@ -4647,6 +4758,7 @@ pub fn create_scopes_map_ast(
             // declaration site itself. Protocols are checks only, and `extend` methods are hoisted
             // to top-level functions, so neither lowers anything at its own site.
             ASTNode::StructDef { .. } => {}
+            ASTNode::EnumDef { .. } => {}
             ASTNode::ProtocolDef { .. } => {}
             ASTNode::ExtendDef { .. } => {}
             ASTNode::Comment(_comment ) => (),

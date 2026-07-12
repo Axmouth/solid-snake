@@ -1,6 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, Expr, ExprKind, IfGroup, IntermediateType, MethodSig, Param, Span,
-    StructField, TypeParam, VarName,
+    ASTNode, ASTNodeContainer, EnumVariant, Expr, ExprKind, IfGroup, IntermediateType, MethodSig,
+    Param, Span, StructField, TypeParam, VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -76,6 +76,7 @@ fn parse_statement(
                 }))
             }
             Token::TypeDef => parse_typedef_stmt(stream, ctx).map(Some),
+            Token::EnumDef => parse_enum_def(stream, ctx).map(Some),
             Token::Protocol => parse_protocol_def(stream, ctx).map(Some),
             Token::Extend => parse_extend_def(stream, ctx).map(Some),
             Token::Fn => parse_fn_def(stream, ctx).map(Some),
@@ -445,6 +446,108 @@ fn parse_type_body(
     }
 
     Ok((fields, methods))
+}
+
+/// Parse `enum Name[params](conformances):` followed by an indented block of variants and optional
+/// `fn` methods. A variant is `Name` (unit) or `Name(T, U)` (tuple payload). Mirrors
+/// `parse_typedef_stmt`.
+fn parse_enum_def(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let statement_id = ctx.next_id();
+    let start_span = stream.expect(&Token::EnumDef)?;
+
+    let (name, _) = expect_identifier(stream, "enum name")?;
+    let type_params = parse_type_params(stream, ctx)?;
+    let conformances = parse_conformance_list(stream, ctx)?;
+
+    let (variants, methods) = parse_enum_body(stream, ctx)?;
+
+    let span = Span {
+        start: start_span.start,
+        end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
+        line: start_span.line,
+        column: start_span.column,
+    };
+    Ok(ASTNodeContainer {
+        node: ASTNode::EnumDef { name, type_params, variants, conformances, methods },
+        span,
+        statement_id,
+    })
+}
+
+/// Parse an enum body: a colon, then an indented block of variant lines and `fn` methods. Each
+/// variant is `Name` or `Name(T, U, ...)`; the payload types reuse `parse_type`.
+fn parse_enum_body(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<(Vec<EnumVariant>, Vec<ASTNodeContainer>)> {
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    stream.expect(&Token::Indent)?;
+
+    let mut variants: Vec<EnumVariant> = Vec::new();
+    let mut methods: Vec<ASTNodeContainer> = Vec::new();
+    loop {
+        while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
+            stream.next();
+        }
+        if consume_if(stream, &Token::Dedent).is_some() || stream.at_end() {
+            break;
+        }
+
+        if matches!(stream.peek().map(|t| t.node), Some(Token::Fn)) {
+            methods.push(parse_fn_def(stream, ctx)?);
+            continue;
+        }
+
+        let (variant_name, variant_span) = expect_identifier(stream, "variant name")?;
+        if variants.iter().any(|v| v.name == variant_name) {
+            return Err(ParseError::new(
+                variant_span,
+                format!("duplicate variant '{variant_name}'"),
+            ));
+        }
+
+        // An optional tuple payload `(T, U)`; its absence is a unit variant.
+        let mut payload = Vec::new();
+        if consume_if(stream, &Token::LParen).is_some() {
+            if consume_if(stream, &Token::RParen).is_none() {
+                loop {
+                    payload.push(parse_type(stream, ctx));
+                    if consume_if(stream, &Token::Comma).is_none() {
+                        break;
+                    }
+                    if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+                        break;
+                    }
+                }
+                stream.expect(&Token::RParen)?;
+            }
+        }
+
+        variants.push(EnumVariant {
+            name: variant_name,
+            payload,
+            span: variant_span,
+        });
+        consume_if(stream, &Token::Newline);
+    }
+
+    if variants.is_empty() {
+        return Err(ParseError::new(
+            start_span_of(stream),
+            "an enum must have at least one variant".to_string(),
+        ));
+    }
+
+    Ok((variants, methods))
+}
+
+/// The span of the next token, or a default, for reporting an empty-body error.
+fn start_span_of(stream: &TokenStream<'_>) -> Span {
+    stream.peek().map(|t| t.span).unwrap_or_default()
 }
 
 /// Parse an optional parenthesized list of protocol names, `(Shape, Drawable)`. Returns an empty

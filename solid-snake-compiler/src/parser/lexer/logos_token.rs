@@ -119,6 +119,12 @@ pub enum LogosToken<'source> {
     TypeDef,
     #[token("protocol", word_callback)]
     Protocol,
+    #[token("enum", word_callback)]
+    EnumDef,
+    #[token("match", word_callback)]
+    Match,
+    #[token("case", word_callback)]
+    Case,
     #[token("extend", word_callback)]
     Extend,
     #[token("Int", word_callback)]

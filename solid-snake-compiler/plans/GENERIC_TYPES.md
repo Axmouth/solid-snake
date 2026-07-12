@@ -84,22 +84,37 @@ Each step is independently committable and keeps the tree green.
 
 ### Step 2: type-checker carve-out (in progress, incremental)
 
+The mega-pass (`intermediate_pass1.rs`) started at 4976 lines; after increments 1 through 3 it is
+about 4480, with the extracted concerns living in `type_system` and `layout`.
+
 Increment 1 (done): a self-contained `type_system` module holds the per-variable type environment
 (`VarTypeMap`, previously entangled with `AnalysisContext`, including a circular `set_type` that took
 `&mut AnalysisContext` only to push errors, now returning `Result` so the caller owns error
 reporting) and the pure type operations (`substitute_type`, `unify_type_params`, `mangle_instance`,
 `mangle_overload`, `method_fn_name`), each with unit tests. The mega-pass delegates to it.
 
-Remaining increments, in rough order of value against coupling:
-- Protocol and conformance registry (`protocol_table`, `conformances`, `collect_protocol_decls`,
-  `check_conformances`, the bound checks duplicated across the two instantiation functions) into a
-  cohesive unit, folding in generic protocol conformance checking (the deferred step 4).
-- Struct layout and descriptor allocation (`StructLayout`, `struct_table`, descriptor ids,
-  `descriptors()`) into a layout module.
-- Monomorphization (`instantiate_generic`, `instantiate_generic_type`, inference call sites) into the
-  type system, so generic resolution stops being a side effect of lowering.
-- The larger goal: a distinct typing pass that resolves and checks all types before lowering, rather
-  than resolving them lazily during lowering. This is the major rewrite the increments build toward.
+Increment 2 (done): a `ProtocolRegistry` in `type_system` owns the protocol table and the
+conformance map, with `register_protocol`, `protocol_methods`, `record_conformance`, and `conforms`.
+The scattered `conformances.get(..).contains(..)` checks and the seeding of the built-in `Delete`
+protocol now go through it.
+
+Increment 3 (done): a `layout` module owns `StructLayout`, the struct table, and descriptor-id
+allocation for structs, arrays, and the list (`LayoutRegistry`). `descriptors()` takes a
+finalizer-lookup closure so it stays self-contained while the caller supplies the protocol- and
+function-registry-dependent finalizer resolution. `AnalysisContext::descriptors()` and
+`struct_layout()` remain as thin delegators, so the external API is unchanged.
+
+Remaining, in rough order of value against coupling:
+- Monomorphization (`instantiate_generic`, `instantiate_generic_type`, and the inference at call
+  sites) grouped so generic resolution stops being interleaved with lowering. High coupling: these
+  touch the function registry, overloads, the pending-instance worklist, the layout and protocol
+  registries, and the error sink at once.
+- Generic protocol conformance checking (parameterized protocol references in `type`/`extend`
+  headers), the deferred step 4, folded into the protocol registry.
+- The core: a distinct typing pass that resolves and checks all types before lowering, rather than
+  resolving them lazily during `flatten_expr_to_var`. This is the major rewrite the increments build
+  toward, and the largest and highest-risk piece. It wants an expression-type side table (or a typed
+  AST) computed up front, which lowering then consumes instead of inferring.
 
 ### Step 2 (original framing): type-checker carve-out (done last)
 

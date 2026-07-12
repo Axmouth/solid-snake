@@ -3805,15 +3805,14 @@ pub fn create_scopes_map_ast(
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);
                                 }
-                                let mut typ = IntermediateType::Indeterminate;
-                                if let Some(assign_expr) = expr {
-                                    match IntermediateType::type_from_expr(assign_expr) {
-                                        Ok(t) => typ = t,
-                                        Err(error) => {
-                                            ctx.errors.push_error(error);
-                                        }
-                                    }
-                                }
+                                // Resolve the declared type up front from the initializer, so it is
+                                // known before the value is lowered rather than back-patched during
+                                // lowering. Unresolved (Indeterminate) types are still settled by the
+                                // assignment's type propagation.
+                                let typ = expr
+                                    .as_ref()
+                                    .map(|assign_expr| infer_expr_type(assign_expr, ctx))
+                                    .unwrap_or(IntermediateType::Indeterminate);
                                 let vinfo = VariableInfo {
                                     name: varname.name().to_string(),
                                     id: ctx.var_counter,
@@ -3858,13 +3857,7 @@ pub fn create_scopes_map_ast(
                                         .get_mut(varname.name())
                                         .cloned()
                                     {
-                                        let mut typ = IntermediateType::Indeterminate;
-                                        match IntermediateType::type_from_expr(assign_expr) {
-                                            Ok(t) => typ = t,
-                                            Err(error) => {
-                                                ctx.errors.push_error(error);
-                                            }
-                                        }
+                                        let typ = infer_expr_type(assign_expr, ctx);
                                         ctx.set_type(vinfo.id, typ.clone(), node_c.span);
                                         ctx.set_last_accessed(vinfo.id, node_c.statement_id);
 

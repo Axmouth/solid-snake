@@ -104,17 +104,30 @@ finalizer-lookup closure so it stays self-contained while the caller supplies th
 function-registry-dependent finalizer resolution. `AnalysisContext::descriptors()` and
 `struct_layout()` remain as thin delegators, so the external API is unchanged.
 
-Remaining, in rough order of value against coupling:
-- Monomorphization (`instantiate_generic`, `instantiate_generic_type`, and the inference at call
-  sites) grouped so generic resolution stops being interleaved with lowering. High coupling: these
-  touch the function registry, overloads, the pending-instance worklist, the layout and protocol
-  registries, and the error sink at once.
-- Generic protocol conformance checking (parameterized protocol references in `type`/`extend`
-  headers), the deferred step 4, folded into the protocol registry.
-- The core: a distinct typing pass that resolves and checks all types before lowering, rather than
-  resolving them lazily during `flatten_expr_to_var`. This is the major rewrite the increments build
-  toward, and the largest and highest-risk piece. It wants an expression-type side table (or a typed
-  AST) computed up front, which lowering then consumes instead of inferring.
+Increment 4 (done): `infer_expr_type`, a structural type-inference engine that computes an
+expression's type from the environment, struct layouts, and function signatures without emitting IR
+or mutating anything. This is the foundation of the typing pass. It immediately replaced the
+throwaway-flatten hack in `resolve_expr_type` (the `for`-loop iterable probe), which used to lower an
+expression into a discarded temporary and roll back its diagnostics just to learn a type.
+
+The core rewrite, remaining phases (each incremental, tests green throughout):
+- Phase 2: a pre-lowering typing walk that annotates every declared variable and expression with its
+  resolved type via `infer_expr_type`, replacing the syntactic `type_from_expr` (which returns
+  `Indeterminate` for variables and calls) and the lazy back-patching during `flatten_expr_to_var`.
+  Start with `VarDecl` and `Assignment` declared types, which currently resolve only as a side effect
+  of lowering.
+- Phase 3: migrate `flatten_expr_to_var` to consume the annotated types rather than recompute them,
+  one expression kind at a time, until lowering no longer performs type inference.
+- Phase 4: move the scattered type-mismatch checks into the typing pass, so all type errors are
+  reported before lowering and lowering can assume well-typed input.
+- Then: group monomorphization (`instantiate_generic`, `instantiate_generic_type`) into the typing
+  pass, and fold in generic protocol conformance checking (the deferred step 4). Both are high
+  coupling to the function registry, overloads, the pending-instance worklist, and the layout and
+  protocol registries.
+
+This is the largest and highest-risk part of the plan. `infer_expr_type` mirrors the type decisions
+lowering makes, so the two agree during the migration; the end state is a single source of truth in
+the typing pass.
 
 ### Step 2 (original framing): type-checker carve-out (done last)
 

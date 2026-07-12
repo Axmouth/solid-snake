@@ -1266,6 +1266,9 @@ pub struct AnalysisContext {
     generic_type_templates: HashMap<String, GenericTypeTemplate>,
     /// Generic enum templates, keyed by name. Instantiated per concrete argument set on use.
     enum_templates: HashMap<String, EnumTemplate>,
+    /// Bare variant name to its generic enum template name (`Ok` -> `Result`), for resolving a
+    /// variant constructor of a generic enum before the concrete instance exists.
+    generic_variant_owner: HashMap<String, String>,
     /// Mangled names of generic instances already registered, so each is monomorphized once.
     instantiated: HashSet<String>,
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
@@ -1363,6 +1366,7 @@ impl AnalysisContext {
             generic_templates: HashMap::new(),
             generic_type_templates: HashMap::new(),
             enum_templates: HashMap::new(),
+            generic_variant_owner: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
             layout: LayoutRegistry::new(),
@@ -2136,6 +2140,20 @@ fn collect_enum_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                     ));
                     continue;
                 }
+                for variant in variants {
+                    if let Some(owner) = ctx.generic_variant_owner.get(&variant.name) {
+                        ctx.errors.push_error(CompileError::unexpected_error(
+                            format!(
+                                "variant '{}' is already defined by enum '{}'",
+                                variant.name, owner
+                            ),
+                            node_c.span,
+                        ));
+                        continue;
+                    }
+                    ctx.generic_variant_owner
+                        .insert(variant.name.clone(), name.clone());
+                }
                 ctx.enum_templates.insert(
                     name.clone(),
                     EnumTemplate {
@@ -2487,6 +2505,230 @@ fn instantiate_generic_type(
     Some(mangled)
 }
 
+/// Collapse a declared type that names a generic instance (`Box[Int]`, `Result[Int, Error]`) to its
+/// monomorphized `Custom` type, instantiating the generic type or enum so the instance exists. A
+/// non-generic type is returned unchanged. This lets an annotation match the mangled type its
+/// initializer produces, and drives construction from the annotation.
+fn resolve_declared_type(
+    ctx: &mut AnalysisContext,
+    typ: &IntermediateType,
+    span: Span,
+) -> IntermediateType {
+    let IntermediateType::Generic { name, args } = typ else {
+        return typ.clone();
+    };
+
+    // Bindings are positional: the template's type parameters to the annotation's arguments.
+    let type_params = if let Some(t) = ctx.generic_type_templates.get(name) {
+        t.type_params.clone()
+    } else if let Some(t) = ctx.enum_templates.get(name) {
+        t.type_params.clone()
+    } else {
+        return typ.clone();
+    };
+    if type_params.len() != args.len() {
+        return typ.clone();
+    }
+    let bindings: HashMap<String, IntermediateType> = type_params
+        .iter()
+        .zip(args.iter())
+        .map(|(tp, arg)| (tp.name.clone(), resolve_declared_type(ctx, arg, span)))
+        .collect();
+
+    let mangled = if ctx.generic_type_templates.contains_key(name) {
+        instantiate_generic_type(ctx, name, &bindings, span)
+    } else {
+        instantiate_generic_enum(ctx, name, &bindings, span)
+    };
+    match mangled {
+        Some(m) => IntermediateType::Custom { name: m },
+        None => typ.clone(),
+    }
+}
+
+/// Resolve a generic enum's type-parameter bindings for a variant constructor. Bindings come from an
+/// explicit annotation hint (`let x: Result[Int, Error] = ...`) first, then are filled and checked by
+/// unifying the variant's payload types against the argument types. Every type parameter must end up
+/// bound (a variant like `Ok(5)` fixes `T` but not `E`, so `E` must come from the hint).
+fn enum_bindings_from_args_and_hint(
+    enum_name: &str,
+    template: &EnumTemplate,
+    payload: &[IntermediateType],
+    arg_types: &[IntermediateType],
+    hint: Option<&IntermediateType>,
+    variant_name: &str,
+    span: Span,
+) -> Result<HashMap<String, IntermediateType>, CompileError> {
+    let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
+
+    // An annotation hint `Result[Int, Error]` binds every parameter positionally.
+    if let Some(IntermediateType::Generic { name, args }) = hint {
+        if name == enum_name && args.len() == template.type_params.len() {
+            for (tp, arg) in template.type_params.iter().zip(args.iter()) {
+                bindings.insert(tp.name.clone(), arg.clone());
+            }
+        }
+    }
+
+    // The arguments fill or must agree with the hint.
+    let type_param_names: HashSet<String> =
+        template.type_params.iter().map(|tp| tp.name.clone()).collect();
+    for (payload_ty, arg_ty) in payload.iter().zip(arg_types.iter()) {
+        if let Err((name, existing, got)) =
+            unify_type_params(payload_ty, arg_ty, &type_param_names, &mut bindings)
+        {
+            return Err(CompileError::unexpected_error(
+                format!("conflicting types for '{name}': {existing} and {got}"),
+                span,
+            ));
+        }
+    }
+
+    for tp in &template.type_params {
+        if !bindings.contains_key(&tp.name) {
+            return Err(CompileError::unexpected_error(
+                format!(
+                    "cannot infer type parameter '{}' of variant '{variant_name}'; annotate the binding, e.g. `let x: {enum_name}[...] = ...`",
+                    tp.name
+                ),
+                span,
+            ));
+        }
+    }
+
+    Ok(bindings)
+}
+
+/// Instantiate a generic enum (`Result[Int, Error]`): register a backing struct layout for each
+/// variant with its payload substituted and a fresh descriptor id, plus the enum instance layout,
+/// and hoist its methods. Returns the mangled enum instance name. Mirrors `instantiate_generic_type`.
+fn instantiate_generic_enum(
+    ctx: &mut AnalysisContext,
+    template_name: &str,
+    bindings: &HashMap<String, IntermediateType>,
+    span: Span,
+) -> Option<String> {
+    let template = ctx.enum_templates.get(template_name)?.clone();
+
+    for tp in &template.type_params {
+        let Some(concrete) = bindings.get(&tp.name) else {
+            continue;
+        };
+        for bound in &tp.bounds {
+            let conforms = match concrete {
+                IntermediateType::Custom { name } => ctx.protocols.conforms(name, bound),
+                _ => false,
+            };
+            if !conforms {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "type '{concrete}' does not satisfy bound '{bound}' on '{}'",
+                        tp.name
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+
+    let mangled = mangle_instance(template_name, &template.type_params, bindings);
+    if ctx.layout.contains_enum(&mangled) {
+        return Some(mangled);
+    }
+
+    // A backing struct layout per variant, payload substituted, each with its own descriptor id.
+    let mut variant_layouts = Vec::with_capacity(template.variants.len());
+    for variant in &template.variants {
+        let struct_name = variant_struct_name(&mangled, &variant.name);
+        let fields = variant
+            .payload
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| StructFieldLayout {
+                name: variant_field_name(i),
+                typ: substitute_type(ty, bindings),
+                offset: OBJECT_HEADER_SIZE + i * std::mem::size_of::<u64>(),
+            })
+            .collect();
+        let id = ctx.layout.alloc_descriptor_id();
+        ctx.layout
+            .insert_struct(struct_name.clone(), StructLayout { id, fields });
+        variant_layouts.push(EnumVariantLayout {
+            name: variant.name.clone(),
+            struct_name,
+        });
+    }
+    ctx.layout.insert_enum_instance(EnumLayout {
+        name: mangled.clone(),
+        variants: variant_layouts,
+    });
+
+    for p in &template.conformances {
+        ctx.protocols.record_conformance(&mangled, p);
+    }
+
+    // Hoist each method for this instance, typing `self` as the enum instance (mirrors the generic
+    // type path). No enum has methods until the prelude Result/Option (Phase 4), but this makes them
+    // work when they arrive.
+    for m in &template.methods {
+        let ASTNode::FunctionDef {
+            name: method_name,
+            params,
+            ret,
+            body,
+            ..
+        } = &m.node
+        else {
+            continue;
+        };
+        let mut inst_params: Vec<Param> = params
+            .iter()
+            .map(|p| Param {
+                name: p.name.clone(),
+                ty: substitute_type(&p.ty, bindings),
+                span: p.span,
+            })
+            .collect();
+        match inst_params.first_mut() {
+            Some(p) if p.name == "self" => {
+                p.ty = IntermediateType::Custom { name: mangled.clone() };
+            }
+            _ => {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "method '{method_name}' on enum '{template_name}' must take 'self' as its first parameter"
+                    ),
+                    m.span,
+                ));
+            }
+        }
+        let inst_ret = ret.as_ref().map(|t| substitute_type(t, bindings));
+        let link = method_fn_name(&mangled, method_name);
+        let param_types: Vec<IntermediateType> = inst_params.iter().map(|p| p.ty.clone()).collect();
+        let id = FuncId::new(ctx.function_table.len() + 1);
+        ctx.function_table.insert(
+            link.clone(),
+            FuncSig {
+                id,
+                params: param_types.clone(),
+                ret: inst_ret.clone(),
+            },
+        );
+        ctx.overloads.entry(link.clone()).or_default().push(OverloadEntry {
+            params: param_types,
+            link: link.clone(),
+        });
+        ctx.pending_instances.push(PendingInstance {
+            mangled: link,
+            params: inst_params,
+            ret: inst_ret,
+            body: body.clone(),
+            statement_id: m.statement_id,
+        });
+    }
+
+    Some(mangled)
+}
 
 /// A fresh temporary of an exact type, for synthesized values (such as a list's length field) that
 /// have no source expression to infer from.
@@ -2669,6 +2911,97 @@ pub fn flatten_expr_to_var(
             {
                 idx
             } else {
+                // A bare identifier that names a unit variant of a non-generic enum constructs that
+                // variant (a zero-payload object), typed as the enum.
+                if let Some((enum_name, variant_struct)) =
+                    ctx.layout.variant_owner(varname.name()).cloned()
+                {
+                    let layout = ctx
+                        .struct_layout(&variant_struct)
+                        .cloned()
+                        .expect("variant of a concrete enum has a backing layout");
+                    if !layout.fields.is_empty() {
+                        return Err(CompileError::unexpected_error(
+                            format!(
+                                "variant '{}' takes {} value(s); construct it with arguments",
+                                varname.name(),
+                                layout.fields.len()
+                            ),
+                            varname.span(),
+                        ));
+                    }
+                    ctx.set_type(
+                        target.id(),
+                        IntermediateType::Custom { name: enum_name },
+                        expr.span,
+                    );
+                    let instr = IRInstruction {
+                        kind: IRStmt::StructNew {
+                            dest: target.clone(),
+                            descriptor: layout.id,
+                            size: layout.size(),
+                            offsets: vec![],
+                            args: vec![],
+                        },
+                        span: expr.span,
+                        statement_id,
+                        scope_id: ctx.current_scope,
+                    };
+                    return Ok((target, vec![instr]));
+                }
+                // A bare identifier naming a unit variant of a generic enum (`None`). With no payload
+                // to infer from, the concrete instance must come from an annotation hint.
+                if ctx.generic_variant_owner.contains_key(varname.name()) {
+                    if let Some(IntermediateType::Custom { name: instance }) = hint {
+                        if let Some(variant) = ctx
+                            .layout
+                            .enum_layout(instance)
+                            .and_then(|e| e.variant(varname.name()))
+                        {
+                            let variant_struct = variant.struct_name.clone();
+                            let layout = ctx
+                                .struct_layout(&variant_struct)
+                                .cloned()
+                                .expect("instantiated enum variant has a layout");
+                            if !layout.fields.is_empty() {
+                                return Err(CompileError::unexpected_error(
+                                    format!(
+                                        "variant '{}' takes {} value(s); construct it with arguments",
+                                        varname.name(),
+                                        layout.fields.len()
+                                    ),
+                                    varname.span(),
+                                ));
+                            }
+                            ctx.set_type(
+                                target.id(),
+                                IntermediateType::Custom { name: instance.clone() },
+                                expr.span,
+                            );
+                            let instr = IRInstruction {
+                                kind: IRStmt::StructNew {
+                                    dest: target.clone(),
+                                    descriptor: layout.id,
+                                    size: layout.size(),
+                                    offsets: vec![],
+                                    args: vec![],
+                                },
+                                span: expr.span,
+                                statement_id,
+                                scope_id: ctx.current_scope,
+                            };
+                            return Ok((target, vec![instr]));
+                        }
+                    }
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "cannot infer the type of variant '{}'; annotate the binding, e.g. `let x: Option[...] = {}`",
+                            varname.name(),
+                            varname.name()
+                        ),
+                        varname.span(),
+                    ));
+                }
                 return Err(CompileError::read_undefined_variable(
                     varname.name(),
                     varname.span(),
@@ -3221,6 +3554,66 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
+            // A call whose callee names a variant of a non-generic enum is variant construction: it
+            // builds the variant's backing object (its descriptor id is the tag) and is typed as the
+            // enum, so it can be matched or reassigned to another variant.
+            if let Some((enum_name, variant_struct)) = ctx.layout.variant_owner(&fn_name).cloned() {
+                let layout = ctx
+                    .struct_layout(&variant_struct)
+                    .cloned()
+                    .expect("variant of a concrete enum has a backing layout");
+                if args.len() != layout.fields.len() {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "variant '{fn_name}' takes {} value(s), got {} argument(s)",
+                            layout.fields.len(),
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::with_capacity(args.len());
+                let mut temp_args = Vec::new();
+                for (arg, fl) in args.iter().zip(layout.fields.iter()) {
+                    let (temp, _) = fresh_temp_var(arg, ctx, Some(&fl.typ));
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp.clone(), Some(&fl.typ), statement_id)?;
+                    all_instrs.extend(instrs);
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::Custom { name: enum_name },
+                    expr.span,
+                );
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::StructNew {
+                        dest: target.clone(),
+                        descriptor: layout.id,
+                        size: layout.size(),
+                        offsets: layout.fields.iter().map(|f| f.offset).collect(),
+                        args: arg_vars,
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
             // A call whose callee names a generic type is construction of a monomorphized instance:
             // infer the type arguments from the constructor arguments, instantiate, then build the
             // instance like an ordinary struct.
@@ -3290,6 +3683,115 @@ pub fn flatten_expr_to_var(
                     .struct_layout(&mangled)
                     .cloned()
                     .expect("instantiated generic type has a layout");
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::Custom { name: mangled },
+                    expr.span,
+                );
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::StructNew {
+                        dest: target.clone(),
+                        descriptor: layout.id,
+                        size: layout.size(),
+                        offsets: layout.fields.iter().map(|f| f.offset).collect(),
+                        args: arg_vars,
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
+            // A call whose callee names a variant of a generic enum: infer the enum's type arguments
+            // from the payload (and complete any the payload does not fix from a `let x: Result[..]`
+            // annotation hint), instantiate the enum, then build the concrete variant.
+            if let Some(enum_tmpl_name) = ctx.generic_variant_owner.get(&fn_name).cloned() {
+                let template = ctx
+                    .enum_templates
+                    .get(&enum_tmpl_name)
+                    .cloned()
+                    .expect("generic variant owner names a stored enum template");
+                let variant = template
+                    .variants
+                    .iter()
+                    .find(|v| v.name == fn_name)
+                    .cloned()
+                    .expect("generic variant owner names one of the template's variants");
+                if args.len() != variant.payload.len() {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "variant '{fn_name}' takes {} value(s), got {} argument(s)",
+                            variant.payload.len(),
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::with_capacity(args.len());
+                let mut temp_args = Vec::new();
+                let mut arg_types = Vec::with_capacity(args.len());
+                for arg in args {
+                    let (temp, _) = fresh_temp_var(arg, ctx, None);
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
+                    all_instrs.extend(instrs);
+                    arg_types.push(ctx.get_type(arg_var.id()));
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                // A resolved annotation hint (`let x: Result[Int, Error] = ...`) already names the
+                // concrete enum instance, so use it directly; otherwise infer the instance from the
+                // arguments (and any Generic hint).
+                let resolved_instance = match hint {
+                    Some(IntermediateType::Custom { name })
+                        if ctx
+                            .layout
+                            .enum_layout(name)
+                            .is_some_and(|e| e.variant(&fn_name).is_some()) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                let mangled = match resolved_instance {
+                    Some(m) => m,
+                    None => {
+                        let bindings = enum_bindings_from_args_and_hint(
+                            &enum_tmpl_name,
+                            &template,
+                            &variant.payload,
+                            &arg_types,
+                            hint,
+                            &fn_name,
+                            expr.span,
+                        )?;
+                        instantiate_generic_enum(ctx, &enum_tmpl_name, &bindings, expr.span)
+                            .ok_or_else(|| {
+                                CompileError::internal_compiler_error(
+                                    "generic enum template vanished during instantiation",
+                                )
+                            })?
+                    }
+                };
+                let variant_struct = variant_struct_name(&mangled, &fn_name);
+                let layout = ctx
+                    .struct_layout(&variant_struct)
+                    .cloned()
+                    .expect("instantiated enum variant has a layout");
 
                 ctx.set_type(
                     target.id(),
@@ -4329,7 +4831,10 @@ pub fn create_scopes_map_ast(
                                 // back-patching during lowering) lets it guide construction, such as
                                 // the element type of an empty `list()`.
                                 let typ = match annotation {
-                                    Some(ann) => ann.clone(),
+                                    // Collapse a generic annotation (`Box[Int]`, `Result[Int, E]`)
+                                    // to its monomorphized type so it matches the initializer and
+                                    // drives construction.
+                                    Some(ann) => resolve_declared_type(ctx, ann, node_c.span),
                                     None => expr
                                         .as_ref()
                                         .map(|assign_expr| infer_expr_type(assign_expr, ctx))

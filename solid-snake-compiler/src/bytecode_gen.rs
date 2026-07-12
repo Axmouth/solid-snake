@@ -1541,6 +1541,49 @@ mod codegen_tests {
     }
 
     #[test]
+    fn variant_construction_reference_counts() {
+        // A reference-payload variant built in a loop must free its payload each iteration through
+        // the ordinary struct path, so the heap stays flat rather than leaking a string per call.
+        let (vm, _) = run_src(
+            "enum Msg:\n    Text(String)\n    Empty\n\nlet i = 0\nwhile i < 60:\n    let m = Text(\"row\" + str(i))\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "variant payloads leaked, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn generic_variant_instantiates_enum() {
+        // Constructing variants of a generic enum instantiates the concrete instance with a backing
+        // layout per variant. The annotation completes the type parameter the payload does not fix.
+        let ctx = analyze_source(
+            "enum Result[T, E]:\n    Ok(T)\n    Err(E)\n\nlet a: Result[Int, String] = Ok(5)\nlet b: Result[Int, String] = Err(\"bad\")\n",
+        );
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+        let inst = ctx
+            .enum_layout("Result$Int$Str")
+            .expect("Result[Int, String] instantiated");
+        let names: Vec<&str> = inst.variants.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["Ok", "Err"]);
+        // Ok holds the Int payload; Err holds the String payload, traced as a reference.
+        let descriptors = ctx.descriptors();
+        let err = ctx.struct_layout("Result$Int$Str.Err").expect("Err layout");
+        assert_eq!(descriptors[err.id].ref_field_offsets, vec![16]);
+    }
+
+    #[test]
+    fn generic_type_annotation_resolves_to_instance() {
+        // Regression: a generic annotation (`Box[Int]`) must collapse to its monomorphized type so
+        // it matches the initializer instead of reaching codegen as an unresolved generic.
+        let (_, out) = run_src(
+            "type Box[T]:\n    v: T\n\nlet b: Box[Int] = Box(5)\nprint(b.v)\n",
+        );
+        assert_eq!(out, "5\n");
+    }
+
+    #[test]
     fn enum_declaration_registers_variant_layouts() {
         // Each variant registers as a struct-like layout keyed `Enum.Variant`, and the enum layout
         // lists the variants. A reference payload becomes a traced reference field in the variant's

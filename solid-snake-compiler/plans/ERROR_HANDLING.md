@@ -191,9 +191,19 @@ Reference payloads get traced descriptors for free via the struct path. Test
 6. Tests: an `enum` declaration parses (AST snapshot / no error); a program declaring an enum but not
    using it compiles clean. No runtime behavior yet.
 
-## Phase 2: variant construction
+## Phase 2: variant construction — DONE
 
 Goal: `Ok(5)`, `None`, `Invalid("x")` build variant objects.
+
+Landed: non-generic tuple variants (`Circle(1.5)`) and unit variants (`Red`) lower to `StructNew` of
+the variant, typed as the enum; generic variants (`Ok(5)`, `None`) instantiate the concrete enum
+(`instantiate_generic_enum`) and build it, completing type parameters the payload does not fix from a
+`let x: Result[Int, Error] = ...` annotation (`enum_bindings_from_args_and_hint`). A general fix along
+the way: `resolve_declared_type` collapses a generic annotation (`Box[Int]`, `Result[Int, E]`) to its
+monomorphized `Custom` so annotations match their initializer and drive construction (this also fixed
+generic *struct* annotations, which never worked). Reference payloads are reference counted through
+the struct path. Tests `variant_construction_reference_counts`, `generic_variant_instantiates_enum`,
+`generic_type_annotation_resolves_to_instance`. Values cannot be inspected until `match` (Phase 3).
 
 1. In `flatten_expr_to_var` `ExprKind::Call`, add variant-constructor detection alongside struct
    detection (`~3058`): if the callee name is a known variant of some enum, resolve its variant

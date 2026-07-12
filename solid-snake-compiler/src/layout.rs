@@ -147,12 +147,19 @@ impl LayoutRegistry {
     }
 
     /// Register an enum layout and index its variants by bare name. The variants' backing struct
-    /// layouts must already be inserted via `insert_struct`.
+    /// layouts must already be inserted via `insert_struct`. For non-generic enums only.
     pub fn insert_enum(&mut self, layout: EnumLayout) {
         for v in &layout.variants {
             self.variant_index
                 .insert(v.name.clone(), (layout.name.clone(), v.struct_name.clone()));
         }
+        self.enum_table.insert(layout.name.clone(), layout);
+    }
+
+    /// Register a monomorphized generic-enum instance (keyed by its mangled name). Its variants are
+    /// not put in the bare-name index, since a bare variant name (`Ok`) is shared across every
+    /// instance and is resolved through the generic template instead.
+    pub fn insert_enum_instance(&mut self, layout: EnumLayout) {
         self.enum_table.insert(layout.name.clone(), layout);
     }
 

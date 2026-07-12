@@ -1395,13 +1395,14 @@ impl AnalysisContext {
     /// Wrap the resolved top-level IR as the `main` function unit. Once user functions are
     /// lowered (step 4) this returns the full set rather than just main.
     pub fn main_function(&self) -> TypedIrFunction {
+        let var_count = function_var_count(&self.typed_ir_output, &[]);
         IrFunction {
             id: MAIN_FUNC_ID,
             name: "main".to_string(),
             params: Vec::new(),
             ret: None,
             body: self.typed_ir_output.clone(),
-            var_count: self.var_counter,
+            var_count,
         }
     }
 
@@ -1617,7 +1618,6 @@ fn resolve_types(ctx: &mut AnalysisContext) {
     // Each user function resolves over the same global type and const maps (var ids are unique
     // across the program), so a function body resolves exactly like main.
     let lenient = std::mem::take(&mut ctx.functions_lenient);
-    let var_count = ctx.var_counter;
     let mut typed_funcs = Vec::with_capacity(lenient.len());
     for lf in &lenient {
         let body = resolve_ir_buffer(ctx, &lf.body);
@@ -1646,6 +1646,7 @@ fn resolve_types(ctx: &mut AnalysisContext) {
             None => None,
         };
 
+        let var_count = function_var_count(&body, &params);
         typed_funcs.push(TypedIrFunction {
             id: lf.id,
             name: lf.name.clone(),
@@ -1715,6 +1716,62 @@ fn compute_live_set(typed_ir: &[TypedIRInstruction]) -> HashSet<usize> {
         }
     }
     live
+}
+
+/// The number of distinct variables a function actually references, over its body and parameters.
+/// This is the register pressure the spill decision cares about, and it must be per function: using
+/// the whole program's variable count made every function look large enough to need a spill table,
+/// which (allocated per call and not freed on return) leaked on every call.
+fn function_var_count(body: &[TypedIRInstruction], params: &[IrParam<ProcessedType>]) -> usize {
+    let mut vars: HashSet<usize> = HashSet::new();
+    for p in params {
+        vars.insert(p.id);
+    }
+    for instr in body {
+        match &instr.kind {
+            TypedIRStmt::Assign { target, value } => {
+                vars.insert(target.id());
+                vars.extend(value.read_vars());
+            }
+            TypedIRStmt::Drop { target } => {
+                vars.insert(target.id());
+            }
+            TypedIRStmt::JumpIf { condition, .. } | TypedIRStmt::JumpIfNot { condition, .. } => {
+                vars.insert(condition.id());
+            }
+            TypedIRStmt::Call { args, dest, .. } => {
+                vars.insert(dest.id());
+                vars.extend(args.iter().map(|a| a.id()));
+            }
+            TypedIRStmt::CallBuiltin { args, dest, .. } => {
+                if let Some(d) = dest {
+                    vars.insert(d.id());
+                }
+                vars.extend(args.iter().map(|a| a.id()));
+            }
+            TypedIRStmt::StructNew { dest, args, .. } => {
+                vars.insert(dest.id());
+                vars.extend(args.iter().map(|a| a.id()));
+            }
+            TypedIRStmt::ArrayNew { dest, elements, .. } => {
+                vars.insert(dest.id());
+                vars.extend(elements.iter().map(|e| e.id()));
+            }
+            TypedIRStmt::FieldGet { dest, base, .. } => {
+                vars.insert(dest.id());
+                vars.insert(base.id());
+            }
+            TypedIRStmt::FieldSet { base, value, .. } => {
+                vars.insert(base.id());
+                vars.insert(value.id());
+            }
+            TypedIRStmt::Return { value: Some(var) } => {
+                vars.insert(var.id());
+            }
+            _ => {}
+        }
+    }
+    vars.len()
 }
 
 fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIRInstruction> {

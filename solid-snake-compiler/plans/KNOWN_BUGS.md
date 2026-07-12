@@ -33,7 +33,24 @@ branch and reuses its register, so a later use reads a freed or clobbered value.
 deferred CFG-based drop-insertion work in `LOWERING.md`. Workaround until fixed: write such functions
 single-return, assigning a result variable and returning it once.
 
-## Bug 2: a complex function body leaks reference-counted objects in unrelated code
+## Bug 2 (FIXED): a complex function body leaked reference-counted objects in unrelated code
+
+Root cause found and fixed: the spill-table decision used the whole program's variable count, not each
+function's own. Once the program had more than the register threshold (~117) of variables in total,
+every function looked large enough to spill, so every call allocated a spill table. Spill tables are
+allocated per call and not freed on return, so this leaked on every call, showing up as unrelated
+iterators never being freed. `var_count` is now computed per function (`function_var_count`), so a
+function that does not need to spill allocates no table. The regression test is
+`complex_fn_does_not_leak_iterators_elsewhere`.
+
+Residual (rare, still open): a function that genuinely has more than ~117 distinct variables does
+allocate a spill table, and that table is still not freed on return, so it leaks per call. Fixing it
+means freeing the spill table in the function epilogue (or allocating it lazily on the first real
+spill). Rare in practice, tracked here.
+
+Original description follows.
+
+## Bug 2 (original): a complex function body leaks reference-counted objects in unrelated code
 
 A function whose body nests conditionals around a loop-local declaration causes reference-counted
 objects elsewhere in the program to leak, even when that function is never called. In the repro, a

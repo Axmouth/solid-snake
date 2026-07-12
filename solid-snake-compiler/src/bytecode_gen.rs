@@ -1533,8 +1533,11 @@ mod codegen_tests {
     }
 
     #[test]
-    #[ignore = "known bug: a complex uncalled function leaks iterators in unrelated code (KNOWN_BUGS.md)"]
-    fn bug_complex_fn_leaks_iterators() {
+    fn complex_fn_does_not_leak_iterators_elsewhere() {
+        // Regression for a fixed bug: a complex (even uncalled) function used to push the whole
+        // program's variable count over the register threshold, so every function allocated a
+        // never-freed spill table. The spill decision is now per function, so unrelated iterators
+        // are freed and the heap stays flat.
         let (vm, _) = run_src(
             "fn parse(s: String) -> Int:\n    let result = 0\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b > 47:\n            if b < 58:\n                result = result * 10 + b - 48\n        i = i + 1\n    return result\n\nlet n = 0\nwhile n < 30:\n    for i in range(3):\n        n = n + 1\n",
         );

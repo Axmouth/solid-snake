@@ -2067,7 +2067,7 @@ fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     );
 
     for node_c in ast {
-        if let ASTNode::ProtocolDef { name, methods } = &node_c.node {
+        if let ASTNode::ProtocolDef { name, type_params: _, methods } = &node_c.node {
             if ctx.protocol_table.contains_key(name) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("protocol '{name}' is already defined"),

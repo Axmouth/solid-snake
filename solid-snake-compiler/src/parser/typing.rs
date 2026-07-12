@@ -43,9 +43,31 @@ fn parse_type_inner(stream: &mut TokenStream, ctx: &mut ParseContext) -> Interme
         Token::BoolType => IntermediateType::Boolean,
         Token::StringType => IntermediateType::String,
         Token::ByteType => IntermediateType::Byte,
-        Token::Identifier(name) => IntermediateType::Custom {
-            name: name.to_string(),
-        },
+        Token::Identifier(name) => {
+            let name = name.to_string();
+            // A trailing `[T, ...]` makes this a parameterized reference, `Box[Int]`. A bare
+            // identifier stays a nominal `Custom`.
+            if matches!(stream.peek().map(|t| t.node), Some(Token::LBracket)) {
+                stream.next(); // consume '['
+                let mut args = Vec::new();
+                loop {
+                    if matches!(stream.peek().map(|t| t.node), Some(Token::RBracket)) {
+                        stream.next(); // consume ']'
+                        break;
+                    }
+                    args.push(parse_type_inner(stream, ctx));
+                    if matches!(stream.peek().map(|t| t.node), Some(Token::Comma)) {
+                        stream.next(); // consume ',' and continue with the next argument
+                        continue;
+                    }
+                    passret!(stream.expect(&Token::RBracket), ctx);
+                    break;
+                }
+                IntermediateType::Generic { name, args }
+            } else {
+                IntermediateType::Custom { name }
+            }
+        }
         Token::List => {
             passret!(stream.expect(&Token::LBracket), ctx);
             let inner = parse_type_inner(stream, ctx);
@@ -491,6 +513,66 @@ mod tests {
             IntermediateType::Custom {
                 name: "MyType".to_string()
             }
+        );
+    }
+
+    #[test]
+    fn test_generic_reference_single_arg() {
+        let (ty, _) = parse_type_from_str("Box[Int]");
+        assert_eq!(
+            ty,
+            IntermediateType::Generic {
+                name: "Box".to_string(),
+                args: vec![IntermediateType::Int],
+            }
+        );
+    }
+
+    #[test]
+    fn test_generic_reference_type_param() {
+        // A bare type-parameter argument parses as a nominal `Custom`, resolved during substitution.
+        let (ty, _) = parse_type_from_str("Iterator[T]");
+        assert_eq!(
+            ty,
+            IntermediateType::Generic {
+                name: "Iterator".to_string(),
+                args: vec![IntermediateType::Custom { name: "T".to_string() }],
+            }
+        );
+    }
+
+    #[test]
+    fn test_generic_reference_multiple_args() {
+        let (ty, _) = parse_type_from_str("Map[String, Int]");
+        assert_eq!(
+            ty,
+            IntermediateType::Generic {
+                name: "Map".to_string(),
+                args: vec![IntermediateType::String, IntermediateType::Int],
+            }
+        );
+    }
+
+    #[test]
+    fn test_generic_reference_nested() {
+        let (ty, _) = parse_type_from_str("Box[Array[Int]]");
+        assert_eq!(
+            ty,
+            IntermediateType::Generic {
+                name: "Box".to_string(),
+                args: vec![IntermediateType::Array {
+                    inner: Box::new(IntermediateType::Int)
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn test_generic_reference_unclosed() {
+        let (_, err) = parse_type_from_str("Box[Int");
+        assert!(
+            format!("{:?}", err[0]).contains("expected ']'"),
+            "expected a missing-bracket error, got: {err:?}"
         );
     }
 

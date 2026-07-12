@@ -352,6 +352,9 @@ fn parse_typedef_stmt(
 
     let (name, _) = expect_identifier(stream, "type name")?;
 
+    // Optional generic type parameters: `type Box[T]:`.
+    let type_params = parse_type_params(stream, ctx)?;
+
     // An optional protocol list in the header: `type Circle(Shape, Drawable):`.
     let conformances = parse_conformance_list(stream, ctx)?;
 
@@ -366,7 +369,7 @@ fn parse_typedef_stmt(
             column: start_span.column,
         };
         return Ok(ASTNodeContainer {
-            node: ASTNode::StructDef { name, fields, conformances, methods },
+            node: ASTNode::StructDef { name, type_params, fields, conformances, methods },
             span,
             statement_id,
         });
@@ -474,6 +477,9 @@ fn parse_protocol_def(
     let start_span = stream.expect(&Token::Protocol)?;
     let (name, _) = expect_identifier(stream, "protocol name")?;
 
+    // Optional generic type parameters: `protocol Iterator[T]:`.
+    let type_params = parse_type_params(stream, ctx)?;
+
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
     stream.expect(&Token::Indent)?;
@@ -496,7 +502,7 @@ fn parse_protocol_def(
         column: start_span.column,
     };
     Ok(ASTNodeContainer {
-        node: ASTNode::ProtocolDef { name, methods },
+        node: ASTNode::ProtocolDef { name, type_params, methods },
         span,
         statement_id,
     })
@@ -738,5 +744,75 @@ fn skip_newlines(stream: &mut TokenStream<'_>) {
     }) = stream.peek()
     {
         stream.next();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{ASTNode, IntermediateType};
+    use crate::parser::TokenStream;
+    use crate::parser::lexer::lex;
+    use crate::parser::statement::parse_program;
+    use crate::preprocessor::preprocess_indentation;
+
+    fn parse_src(input: &str) -> Vec<crate::ast::ASTNodeContainer> {
+        let pre = preprocess_indentation(input).unwrap();
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (nodes, errors) = parse_program(&mut stream);
+        assert!(errors.is_empty(), "unexpected parse errors: {errors:?}");
+        nodes
+    }
+
+    #[test]
+    fn parses_generic_type_header() {
+        let nodes = parse_src("type Box[T]:\n    value: T\n");
+        let def = nodes
+            .iter()
+            .find_map(|n| match &n.node {
+                ASTNode::StructDef { name, type_params, fields, .. } if name == "Box" => {
+                    Some((type_params.clone(), fields.clone()))
+                }
+                _ => None,
+            })
+            .expect("Box type not found");
+        assert_eq!(def.0.len(), 1);
+        assert_eq!(def.0[0].name, "T");
+        assert_eq!(def.1[0].ty, IntermediateType::Custom { name: "T".to_string() });
+    }
+
+    #[test]
+    fn parses_generic_type_with_bound_and_conformance() {
+        let nodes = parse_src("type Wrap[T: Show](Show):\n    inner: T\n");
+        let params = nodes
+            .iter()
+            .find_map(|n| match &n.node {
+                ASTNode::StructDef { name, type_params, conformances, .. } if name == "Wrap" => {
+                    Some((type_params.clone(), conformances.clone()))
+                }
+                _ => None,
+            })
+            .expect("Wrap type not found");
+        assert_eq!(params.0[0].bounds, vec!["Show".to_string()]);
+        assert_eq!(params.1, vec!["Show".to_string()]);
+    }
+
+    #[test]
+    fn parses_generic_protocol_header() {
+        let nodes = parse_src("protocol Iterator[T]:\n    fn next(self) -> T\n");
+        let params = nodes
+            .iter()
+            .find_map(|n| match &n.node {
+                ASTNode::ProtocolDef { name, type_params, .. } if name == "Iterator" => {
+                    Some(type_params.clone())
+                }
+                _ => None,
+            })
+            .expect("Iterator protocol not found");
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].name, "T");
     }
 }

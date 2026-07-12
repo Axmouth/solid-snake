@@ -546,6 +546,9 @@ pub enum ASTNode {
     // order, which positional construction relies on, so this is not a sorted `Object` type.
     StructDef {
         name: String,
+        /// Generic type parameters, `type Box[T]:`. Empty for ordinary types. A generic type is a
+        /// template, instantiated (monomorphized) per concrete type argument.
+        type_params: Vec<TypeParam>,
         fields: Vec<StructField>,
         /// Protocols listed in the header, `type Circle(Shape, Drawable):`. Conformance is nominal
         /// and checked during analysis.
@@ -557,6 +560,8 @@ pub enum ASTNode {
     /// A nominal protocol: a set of method signatures a type can declare conformance to.
     ProtocolDef {
         name: String,
+        /// Generic type parameters, `protocol Iterator[T]:`. Empty for ordinary protocols.
+        type_params: Vec<TypeParam>,
         methods: Vec<MethodSig>,
     },
     /// An `extend` block: adds methods to a type defined elsewhere, optionally declaring protocol
@@ -613,6 +618,25 @@ pub struct TypeParam {
     pub name: String,
     pub bounds: Vec<String>,
     pub span: Span,
+}
+
+/// Render generic type parameters as `[T, U: Bound]`, or the empty string when there are none.
+fn pretty_print_type_params(type_params: &[TypeParam]) -> String {
+    if type_params.is_empty() {
+        return String::new();
+    }
+    let inner = type_params
+        .iter()
+        .map(|tp| {
+            if tp.bounds.is_empty() {
+                tp.name.clone()
+            } else {
+                format!("{}: {}", tp.name, tp.bounds.join(" + "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{inner}]")
 }
 
 fn pretty_print_block(body: &[ASTNodeContainer], indent: usize) -> String {
@@ -743,7 +767,7 @@ impl ASTNode {
             ASTNode::Continue => "continue".to_string(),
             ASTNode::Break => "break".to_string(),
             ASTNode::TypeDefinition { name, ty } => format!("type {} = {}", name, ty),
-            ASTNode::StructDef { name, fields, conformances, methods } => {
+            ASTNode::StructDef { name, type_params, fields, conformances, methods } => {
                 let mut body = fields
                     .iter()
                     .map(|f| format!("{}    {}: {}", indentation, f.name, f.ty))
@@ -753,14 +777,13 @@ impl ASTNode {
                     body.push('\n');
                     body.push_str(&m.node.pretty(indent + 1));
                 }
-                let header = if conformances.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{}({})", name, conformances.join(", "))
-                };
+                let mut header = format!("{}{}", name, pretty_print_type_params(type_params));
+                if !conformances.is_empty() {
+                    header = format!("{}({})", header, conformances.join(", "));
+                }
                 format!("{}type {}:\n{}", indentation, header, body)
             }
-            ASTNode::ProtocolDef { name, methods } => {
+            ASTNode::ProtocolDef { name, type_params, methods } => {
                 let body = methods
                     .iter()
                     .map(|m| {
@@ -777,7 +800,13 @@ impl ASTNode {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
-                format!("{}protocol {}:\n{}", indentation, name, body)
+                format!(
+                    "{}protocol {}{}:\n{}",
+                    indentation,
+                    name,
+                    pretty_print_type_params(type_params),
+                    body
+                )
             }
             ASTNode::ExtendDef { type_name, conformances, methods } => {
                 let mut body = String::new();
@@ -867,6 +896,13 @@ pub enum IntermediateType {
     UInt,
     Float,
     Custom { name: String },
+    /// A parameterized type reference, `Box[Int]` or `Iterator[T]`. Bare type parameters stay
+    /// `Custom`; only an applied reference is `Generic`. Monomorphization collapses a fully concrete
+    /// `Generic` to `Custom` with a mangled name, so this variant never reaches codegen.
+    Generic {
+        name: String,
+        args: Vec<IntermediateType>,
+    },
     Array {
         inner: Box<IntermediateType>,
     },
@@ -900,6 +936,16 @@ impl std::fmt::Display for IntermediateType {
             IntermediateType::UInt => write!(f, "UInt"),
             IntermediateType::Float => write!(f, "Float"),
             IntermediateType::Custom { name } => write!(f, "{}", name),
+            IntermediateType::Generic { name, args } => {
+                write!(f, "{}[", name)?;
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", arg)?;
+                }
+                write!(f, "]")
+            }
             IntermediateType::Array { inner: _ } => write!(f, "[]"),
             IntermediateType::List { inner: _ } => write!(f, "[,]"),
             IntermediateType::Object { properties: _ } => write!(f, "{{}}"),
@@ -991,6 +1037,9 @@ impl IntermediateType {
             IntermediateType::UInt => Ok(ProcessedType::UInt),
             IntermediateType::Float => Ok(ProcessedType::Float),
             IntermediateType::Custom { name } => Ok(ProcessedType::Custom { name: name.clone() }),
+            IntermediateType::Generic { name, .. } => Err(CompileError::internal_compiler_error(
+                        format!("generic type '{name}' reached codegen without monomorphization"),
+                    )),
             IntermediateType::Array { inner } => Ok(ProcessedType::Array {
                         inner: Box::new(inner.try_to_processed(span)?),
                     }),

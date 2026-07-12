@@ -86,10 +86,13 @@ With runtime strings and generic types in place, the library becomes worth assem
 
 - **B1.** Grow `prelude.ss` into a small embedded standard tree (still `include_str!`-prepended, not
   modularized). Modules stay deferred (see below).
-- **B2.** Migrate the typed `Write*` builtins and the parse in `ReadInt` into in-language standard
-  functions built on raw `Write`, `ReadLine`, and the Phase A conversions. Keep the native builtin
-  layer thin: the syscall layer for I/O bytes, collection memory ops, number-to-string, and later
-  file and network access.
+- **B2.** The `print` half is done: `print` desugars to `write_str(str(arg))` per argument with
+  `write_byte` separators and a trailing newline, so the typed `WriteInt`/`WriteFloat`/`WriteBool`
+  builtins are retired (their ids 1 through 3 are now unused). The raw output primitives are `Write`,
+  `write_str`, and `write_byte`. The `read_int` half is deferred: moving its parse into the language
+  needs in-language access to a string's bytes (indexing or iteration over its characters), which does
+  not exist yet, so `ReadInt` stays native for now. Keep the native builtin layer thin: the syscall
+  layer for I/O bytes, collection memory ops, number-to-string, and later file and network access.
 - **B3.** Generic collections. List `pop` and `set` are done (builtins mirroring `push`, with correct
   reference-element RC: `set` retains the new element and releases the old through the full release
   cascade, not a bare decrement). Still open:

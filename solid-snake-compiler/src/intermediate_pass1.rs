@@ -4325,13 +4325,18 @@ fn lower_match(
         // The body: an inline expression writes its value into `target`; a block runs for effect.
         match &arm.body {
             MatchArmBody::Expr(e) => {
+                // The arm value's type (bindings are in scope) becomes the match target's type, since
+                // the flatten of a computed expression writes in place without back-patching it.
+                let arm_type = infer_expr_type(e, ctx);
                 let (result_var, body_instrs) =
                     flatten_expr_to_var(e, ctx, target.clone(), Some(target.typ()), statement_id)?;
                 instrs.extend(body_instrs);
+                if !matches!(arm_type, IntermediateType::Indeterminate) {
+                    ctx.set_type(target.id(), arm_type, span);
+                } else if !matches!(result_var.typ(), IntermediateType::Indeterminate) {
+                    ctx.set_type(target.id(), result_var.typ().clone(), span);
+                }
                 if result_var != target {
-                    if !matches!(result_var.typ(), IntermediateType::Indeterminate) {
-                        ctx.set_type(target.id(), result_var.typ().clone(), span);
-                    }
                     // A variable result aliases its value, so the assignment retains it (codegen
                     // retains a var-to-var assign), giving `target` its own reference.
                     instrs.push(IRInstruction {

@@ -1574,6 +1574,16 @@ mod codegen_tests {
     }
 
     #[test]
+    fn expression_match_computed_arm_types_the_result() {
+        // A computed arm value (`v * 10`, not a bare binding) still gives the match result its type,
+        // so a later use like printing it resolves the right overload instead of an untyped value.
+        let (_, out) = run_src(
+            "enum Option[T]:\n    Some(T)\n    None\n\nlet a: Option[Int] = Some(7)\nlet x = match a:\n    case Some(v): v * 10\n    case None: 0\nprint(x)\n",
+        );
+        assert_eq!(out, "70\n");
+    }
+
+    #[test]
     fn match_in_loop_does_not_leak() {
         // A match directly inside a loop, binding and using a reference payload each iteration, must
         // release the binding and any arm-local so the heap stays flat.

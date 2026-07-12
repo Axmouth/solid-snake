@@ -93,10 +93,10 @@ With runtime strings and generic types in place, the library becomes worth assem
 - **B3.** Generic collections. List `pop` and `set` are done (builtins mirroring `push`, with correct
   reference-element RC: `set` retains the new element and releases the old through the full release
   cascade, not a bare decrement). Still open:
-  - The empty `list[T]()` constructor needs the element type named at the construction site. `list()`
-    with no arguments cannot infer it, and `list[Int]()` collides with the indexing syntax `x[i]`. So
-    this waits on either `let`-type annotations (`let xs: List[Int] = list()`, the element type taken
-    as a hint) or an explicit type-argument syntax. A language feature of its own, not a builtin.
+  - Empty `list()` is done, via `let`-type annotations. `let x: T = expr` now parses an optional type
+    annotation that becomes the variable's declared type (checked against the initializer and used as
+    a construction hint). `let xs: List[Int] = list()` builds an empty list whose element type comes
+    from the annotation, as an empty backing array wrapped in a zero-length list, then grown by push.
   - `List[T]` and `Map[K, V]` as generic types written in the standard tree. Lists are currently a
     compiler-special type with native builtins; rewriting `List[T]` in the language would need array
     primitives (allocate, set, grow) exposed to the language first. `Map[K, V]` is new (hashing and

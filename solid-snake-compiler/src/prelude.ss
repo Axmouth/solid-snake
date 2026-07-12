@@ -27,3 +27,30 @@ fn range(n: Int) -> Range:
 
 fn range(start: Int, stop: Int) -> Range:
     return Range(start, stop)
+
+# Iterators over the built-in collections, parameterized by element type. `for x in arr` and
+# `for x in xs` construct these, then loop on has_next/next like any other iterator, so iteration
+# over arrays and lists goes through the same protocol as user iterators.
+type ArrayIter[T]:
+    seq: Array[T]
+    idx: Int
+
+    fn has_next(self) -> Bool:
+        return self.idx < len(self.seq)
+
+    fn next(self) -> T:
+        let value = self.seq[self.idx]
+        self.idx = self.idx + 1
+        return value
+
+type ListIter[T]:
+    seq: List[T]
+    idx: Int
+
+    fn has_next(self) -> Bool:
+        return self.idx < len(self.seq)
+
+    fn next(self) -> T:
+        let value = self.seq[self.idx]
+        self.idx = self.idx + 1
+        return value

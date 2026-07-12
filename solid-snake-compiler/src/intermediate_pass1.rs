@@ -3882,11 +3882,13 @@ fn lower_function_unit(
     });
 }
 
-/// Desugar `for x in seq:` over an iterable that provides `iter`/`has_next`/`next`. The behavior is
-/// ordinary method calls resolved on the iterable's type, which the prelude `Range` and any user
-/// type can provide. `seq_name` is the already-bound temporary holding the iterable.
-fn for_over_iterator(
-    seq_name: &str,
+/// Desugar `for x in seq:` into `let it = <iter_expr>; while it.has_next(): let x = it.next();
+/// body`. Iteration is ordinary method calls (`has_next`/`next`) on the iterator, so the prelude
+/// `Range`, the built-in collection iterators, and any user type share one path. `iter_expr` acquires
+/// the iterator: `seq.iter()` for a user iterable, or a collection iterator constructor for arrays
+/// and lists.
+fn for_loop_nodes(
+    iter_expr: Expr,
     var: &str,
     body: &[ASTNodeContainer],
     span: Span,
@@ -3894,19 +3896,8 @@ fn for_over_iterator(
 ) -> Vec<ASTNodeContainer> {
     let it_name = format!("$it_{sid}");
 
-    let iter_call = Expr::call(
-        Expr::field_access(
-            Expr::variable(seq_name.to_string(), span, sid),
-            "iter".to_string(),
-            span,
-            sid,
-        ),
-        Vec::new(),
-        span,
-        sid,
-    );
     let let_it = ASTNodeContainer {
-        node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_call)),
+        node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_expr)),
         span,
         statement_id: sid,
     };
@@ -3942,85 +3933,6 @@ fn for_over_iterator(
 
     vec![
         let_it,
-        ASTNodeContainer {
-            node: ASTNode::WhileStmt {
-                condition,
-                body: while_body,
-            },
-            span,
-            statement_id: sid,
-        },
-    ]
-}
-
-/// Desugar `for x in seq:` over an array or list into an index loop, since both expose `len` and
-/// indexing. This is a stopgap: once protocols are generic, arrays and lists become iterable through
-/// the `Iterator` protocol and this path folds back onto `for_over_iterator`. `seq_name` is the
-/// already-bound temporary holding the collection.
-fn for_over_indexed(
-    seq_name: &str,
-    var: &str,
-    body: &[ASTNodeContainer],
-    span: Span,
-    sid: usize,
-) -> Vec<ASTNodeContainer> {
-    let idx_name = format!("$i_{sid}");
-
-    let let_idx = ASTNodeContainer {
-        node: ASTNode::VarDecl(
-            VarName::new(idx_name.clone(), span),
-            Some(Expr::int(0, span, sid)),
-        ),
-        span,
-        statement_id: sid,
-    };
-
-    let len_call = Expr::call(
-        Expr::variable("len".to_string(), span, sid),
-        vec![Expr::variable(seq_name.to_string(), span, sid)],
-        span,
-        sid,
-    );
-    let condition = Expr::bin_op(
-        Expr::variable(idx_name.clone(), span, sid),
-        len_call,
-        BinaryOp::LessThan,
-        span,
-        sid,
-    );
-
-    let element = Expr::index(
-        Expr::variable(seq_name.to_string(), span, sid),
-        Expr::variable(idx_name.clone(), span, sid),
-        span,
-        sid,
-    );
-    let bind_element = ASTNodeContainer {
-        node: ASTNode::VarDecl(VarName::new(var.to_string(), span), Some(element)),
-        span,
-        statement_id: sid,
-    };
-    let advance = ASTNodeContainer {
-        node: ASTNode::Assignment(
-            VarName::new(idx_name.clone(), span),
-            Expr::bin_op(
-                Expr::variable(idx_name, span, sid),
-                Expr::int(1, span, sid),
-                BinaryOp::Add,
-                span,
-                sid,
-            ),
-        ),
-        span,
-        statement_id: sid,
-    };
-
-    let mut while_body = vec![bind_element];
-    while_body.extend(body.iter().cloned());
-    while_body.push(advance);
-
-    vec![
-        let_idx,
         ASTNodeContainer {
             node: ASTNode::WhileStmt {
                 condition,
@@ -4516,9 +4428,10 @@ pub fn create_scopes_map_ast(
                                 ));
                             }
             ASTNode::ForStmt { var, iterable, body } => {
-                // Desugar `for x in e:` and lower it. Arrays and lists take an index loop (they expose
-                // `len` and indexing); everything else goes through the `Iterator` protocol
-                // (`iter`/`has_next`/`next`), which the prelude `Range` and any user type provide.
+                // Desugar `for x in e:` and lower it. Every iterable goes through one path: acquire an
+                // iterator, then loop on `has_next`/`next`. A user iterable provides `iter()`; arrays
+                // and lists get a prelude collection iterator (`ArrayIter`/`ListIter`), constructed
+                // here since the built-in collections are not method receivers.
                 let span = node_c.span;
                 let sid = node_c.statement_id;
                 // A `$`-prefixed name cannot collide with a user identifier.
@@ -4531,9 +4444,38 @@ pub fn create_scopes_map_ast(
                 let parent_scope = ctx.current_scope;
                 ctx.current_scope = for_scope;
 
-                // Resolve the iterable's type before lowering to choose how to iterate, then bind it
-                // once so it is evaluated a single time.
+                // Resolve the iterable's type before lowering to choose how to acquire the iterator,
+                // then bind it once so it is evaluated a single time.
                 let seq_type = resolve_expr_type(iterable, ctx, sid);
+
+                let iter_expr = match seq_type {
+                    IntermediateType::Array { .. } | IntermediateType::List { .. } => {
+                        let iter_type = match seq_type {
+                            IntermediateType::Array { .. } => "ArrayIter",
+                            _ => "ListIter",
+                        };
+                        Expr::call(
+                            Expr::variable(iter_type.to_string(), span, sid),
+                            vec![
+                                Expr::variable(seq_name.clone(), span, sid),
+                                Expr::int(0, span, sid),
+                            ],
+                            span,
+                            sid,
+                        )
+                    }
+                    _ => Expr::call(
+                        Expr::field_access(
+                            Expr::variable(seq_name.clone(), span, sid),
+                            "iter".to_string(),
+                            span,
+                            sid,
+                        ),
+                        Vec::new(),
+                        span,
+                        sid,
+                    ),
+                };
 
                 let mut nodes = vec![ASTNodeContainer {
                     node: ASTNode::VarDecl(
@@ -4543,14 +4485,7 @@ pub fn create_scopes_map_ast(
                     span,
                     statement_id: sid,
                 }];
-                if matches!(
-                    seq_type,
-                    IntermediateType::Array { .. } | IntermediateType::List { .. }
-                ) {
-                    nodes.extend(for_over_indexed(&seq_name, var, body, span, sid));
-                } else {
-                    nodes.extend(for_over_iterator(&seq_name, var, body, span, sid));
-                }
+                nodes.extend(for_loop_nodes(iter_expr, var, body, span, sid));
                 create_scopes_map_ast(&nodes, ctx, repeated);
 
                 ctx.current_scope = parent_scope;

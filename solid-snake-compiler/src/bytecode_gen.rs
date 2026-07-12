@@ -1508,6 +1508,26 @@ mod codegen_tests {
     }
 
     #[test]
+    fn for_over_array_of_user_type_dispatches_methods() {
+        // Iteration goes through ArrayIter[Point], so the loop variable is typed Point and its method
+        // resolves. This is what the generic-iterator path buys over the old index desugar.
+        let (_, out) = run_src(
+            "type Point:\n    x: Int\n    y: Int\n\n    fn sum(self) -> Int:\n        return self.x + self.y\n\nlet pts = [Point(1, 2), Point(3, 4)]\nlet t = 0\nfor p in pts:\n    t = t + p.sum()\nprint(t)\n",
+        );
+        assert_eq!(out, "10\n");
+    }
+
+    #[test]
+    fn for_over_list_of_strings_keeps_element_type() {
+        // The element type flows through ListIter[String].next() -> String, so string elements print
+        // as strings rather than being mistyped.
+        let (_, out) = run_src(
+            "let words = list([\"a\", \"bb\"])\npush(words, \"ccc\")\nfor w in words:\n    print(w)\n",
+        );
+        assert_eq!(out, "a\nbb\nccc\n");
+    }
+
+    #[test]
     fn assign_variable_carries_type() {
         // Aliasing a list into another variable carries its type, so indexing and iteration work
         // through the alias.

@@ -1,39 +1,53 @@
 # TCP networking
 
-Native builtins to listen on a port, accept a connection, read the request bytes, write the response
-bytes, and close, so a synchronous single-connection HTTP server can run. Blocking, one connection at
-a time to start; async, threads, and concurrency are out of scope for the first target. Depends on
-error handling (`plans/ERROR_HANDLING.md`) so a closed or broken connection returns `Err` instead of
-trapping, and reuses the builtin-registration and host-capability patterns from `plans/FILE_IO.md`.
+Native builtins for the socket syscall boundary, so a single-connection HTTP server can run today and
+a concurrent one can be built later without changing the primitives. **Read `plans/IO_DESIGN.md`
+first** — it settles the substrate this doc follows: sockets are non-blocking with a `poll` readiness
+primitive, "blocking" is a thin language layer, and the concurrency surface stays colorless (no
+function coloring) so callers are unchanged when async arrives. Depends on error handling
+(`plans/ERROR_HANDLING.md`) so a closed or broken connection returns `Err` instead of trapping, and
+reuses the builtin-registration and capability patterns from `plans/FILE_IO.md`.
 
 ## Handles
 
 A socket (listener or connection) is an opaque integer handle held in an `Int` at the language level,
 indexing a table of live sockets on the executor (like heap section indices). The language never sees
-a raw fd; it holds a handle and passes it back to the socket builtins. Closing frees the table slot.
+a raw fd; user and library code holds a `Connection`/`Listener` type, not the handle or `poll`.
 
-## Host networking layer
+## Host networking capability
 
-Add a `Network` capability to `VmInterpretedExecutor`, mirroring `FileSystem`:
+Add a `Network` capability to `VmInterpretedExecutor`, mirroring `FileSystem`, so tests and WASM swap
+the backend (the swappable-backend point from `IO_DESIGN.md`):
 
-- `Real` (std::net, native CLI), `Virtual`/`Loopback` (tests: an in-process pipe of scripted
-  request/response bytes), and `Denied` (default; WASM has no sockets, so the browser build denies).
+- `Real` (std::net, native CLI, sockets set non-blocking), `Virtual`/`Loopback` (tests: an in-process
+  pipe of scripted request/response bytes), and `Denied` (default; WASM has no sockets, so the browser
+  build denies).
 - A socket table `Vec<Option<SocketEntry>>` with listener and stream entries; handles are indices.
-- Methods returning `Result<_, NetError>`: `listen(port)`, `accept(listener)`, `recv(stream, max)`,
-  `send(stream, bytes)`, `close(handle)`. `NetError` distinguishes address-in-use, connection-reset,
-  would-block, and other, for mapping to the `Error` enum.
+- Methods returning `Result<_, NetError>` where a not-ready operation yields a distinct **would-block**
+  outcome rather than blocking: `listen(port)`, `accept_nb(listener)`, `recv_nb(stream, max)`,
+  `send_nb(stream, bytes)`, `close(handle)`, and `poll(handles, timeout)`. `NetError` distinguishes
+  address-in-use, connection-reset, would-block, and other, for mapping to the `Error` enum.
 
-## Builtins (fallible unless noted)
+## Builtins (the non-blocking substrate)
 
-Using the fallible-builtin convention (value in R0, flag in R1):
+Using the fallible-builtin convention (status register + `__status()`, see `plans/BUILTINS.md`):
 
-1. `__tcp_listen(port: Int) -> handle`: bind and listen; R0 the listener handle, R1 the flag (fails on
-   address-in-use / permission).
-2. `__tcp_accept(listener: Int) -> handle`: block until a connection; R0 the connection handle.
-3. `__tcp_recv(conn: Int, max: Int) -> String`: read up to `max` bytes into a fresh string; R0 the
-   string (possibly empty on clean close), R1 the flag. Bytes live in a string as elsewhere.
-4. `__tcp_send(conn: Int, data: String) -> Int`: write the string's bytes; R0 bytes written, R1 flag.
-5. `__tcp_close(handle: Int)`: close and free the slot; total (no meaningful failure to surface).
+1. `__tcp_listen(port: Int) -> handle`: bind and listen (non-blocking); status fails on
+   address-in-use / permission.
+2. `__tcp_accept(listener: Int) -> handle`: accept a pending connection without blocking; a distinct
+   would-block status when none is pending.
+3. `__tcp_recv(conn: Int, max: Int) -> String`: read up to `max` bytes into a fresh string without
+   blocking; empty on clean close, would-block status when no data is ready.
+4. `__tcp_send(conn: Int, data: String) -> Int`: write bytes without blocking; returns bytes written,
+   would-block status when the socket is not writable.
+5. `__tcp_close(handle: Int)`: close and free the slot; total.
+6. `__poll(handles: ..., timeout: Int) -> ready`: block until one of the handles is ready or the
+   timeout elapses. The single readiness primitive; the only place execution waits. Shared by files'
+   readiness later if needed. (Handle-list passing shape: TBD, likely a small array.)
+
+Blocking behavior is *not* a builtin: a blocking `accept`/`recv`/`send` is a language wrapper that
+loops `poll` then the non-blocking op. A future concurrency backend replaces that loop with a
+scheduler over the same `poll`.
 
 ## Prelude wrappers
 

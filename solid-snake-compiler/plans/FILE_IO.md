@@ -5,6 +5,11 @@ Kept thin: the builtin layer does the syscall and returns bytes; everything else
 Depends on error handling (`plans/ERROR_HANDLING.md`) for the fallible-builtin convention, so a
 missing or unreadable file returns `Err`, not a trap.
 
+See `plans/IO_DESIGN.md` for the overall I/O architecture (thin syscall primitives, a swappable
+capability backend, blocking-looking language types, and the concurrency-model survey). Files are the
+deliberately-blocking case there: genuinely async file I/O needs io_uring, so file primitives stay
+plain blocking and the async story is thread-pool offload, a future runtime concern.
+
 Bytes are held in strings for now (a string is a length-prefixed byte block), which covers text files
 and HTTP bodies. A dedicated bytes/buffer type is deferred until binary handling needs it.
 

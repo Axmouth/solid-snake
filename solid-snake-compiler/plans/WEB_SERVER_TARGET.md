@@ -27,8 +27,13 @@ order the missing pieces are best built in. It is meant to be read cold.
    networking return `Result`. Detailed plan in `plans/ERROR_HANDLING.md`.
 3. **File I/O.** Native builtins to read a file into a string (and later write), fallible via the
    error-handling convention. Detailed plan in `plans/FILE_IO.md`.
-4. **Networking.** Native TCP builtins: listen, accept (blocking), recv, send, close. Synchronous and
-   one connection at a time to start. Detailed plan in `plans/TCP_NETWORKING.md`.
+4. **Networking.** Native TCP builtins over a non-blocking + `poll` substrate, with a blocking-looking
+   language API. Single-connection to start; async-ready by construction. Detailed plan in
+   `plans/TCP_NETWORKING.md`.
+
+The overall I/O architecture and the concurrency-model decision (thin primitives, swappable capability
+backend, colorless blocking-looking surface, `async`/`await` rejected for its coloring cost) are in
+`plans/IO_DESIGN.md`, which should be read before building file or network code.
 
 ## Notes
 

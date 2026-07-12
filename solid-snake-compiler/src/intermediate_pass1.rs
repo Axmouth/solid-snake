@@ -3449,36 +3449,169 @@ fn for_loop_nodes(
 }
 
 /// Resolve an expression's static type without committing any IR, so a desugar can branch on it and
-/// still be lowered in a single pass. A plain variable is answered from the scope directly. Anything
-/// else is flattened into a throwaway temporary: flatten hands its instructions back to the caller
-/// rather than emitting them, so discarding the result leaves `ir_output` untouched, and any
-/// diagnostics it raised are rolled back since the real lowering re-runs the same flatten.
-fn resolve_expr_type(expr: &Expr, ctx: &mut AnalysisContext, statement_id: usize) -> IntermediateType {
-    if let ExprKind::Variable(varname) = &expr.kind {
-        return match ctx
+/// still be lowered in a single pass. This is the seed of a type-checking pass: `infer_expr_type`
+/// computes the type structurally from the environment rather than by lowering, so it has no side
+/// effects and needs no rollback.
+fn resolve_expr_type(expr: &Expr, ctx: &AnalysisContext) -> IntermediateType {
+    infer_expr_type(expr, ctx)
+}
+
+/// Infer an expression's static type from the type environment, struct layouts, and function
+/// signatures, without emitting IR or mutating anything. This is the structural type-inference engine
+/// the typing pass is built on. It mirrors the type decisions lowering makes, so the two agree; the
+/// intent is for lowering to eventually consume these types rather than recompute them.
+fn infer_expr_type(expr: &Expr, ctx: &AnalysisContext) -> IntermediateType {
+    match &expr.kind {
+        ExprKind::Bool(_) => IntermediateType::Boolean,
+        ExprKind::Int(_) => IntermediateType::Int,
+        ExprKind::UInt(_) => IntermediateType::UInt,
+        ExprKind::Float(_) => IntermediateType::Float,
+        ExprKind::Number(_) => IntermediateType::Number,
+        ExprKind::String(_) => IntermediateType::String,
+        ExprKind::Invalid => IntermediateType::Indeterminate,
+        ExprKind::Variable(varname) => ctx
             .scopes
             .var_access_from_scope(varname.name(), ctx.current_scope)
-        {
-            Some(scope_idx) => {
+            .map(|scope_idx| {
                 let id = ctx.scopes.scopes[scope_idx].vars[varname.name()].id;
                 ctx.get_type(id)
+            })
+            .unwrap_or(IntermediateType::Indeterminate),
+        ExprKind::UnaryOp { op, expr: inner } => match op {
+            UnaryOp::Not => IntermediateType::Boolean,
+            _ => infer_expr_type(inner, ctx),
+        },
+        ExprKind::BinaryOp { left, op, right } => {
+            if op.is_comparison() {
+                return IntermediateType::Boolean;
             }
-            None => IntermediateType::Indeterminate,
+            let l = infer_expr_type(left, ctx);
+            let r = infer_expr_type(right, ctx);
+            l.try_apply_type_hint(&r, expr.span).unwrap_or(l)
+        }
+        ExprKind::ArrayLit(elements) => IntermediateType::Array {
+            inner: Box::new(
+                elements
+                    .first()
+                    .map(|e| infer_expr_type(e, ctx))
+                    .unwrap_or(IntermediateType::Indeterminate),
+            ),
+        },
+        ExprKind::Index { base, .. } => match infer_expr_type(base, ctx) {
+            IntermediateType::Array { inner } | IntermediateType::List { inner } => *inner,
+            _ => IntermediateType::Indeterminate,
+        },
+        ExprKind::FieldAccess { base, field } => match infer_expr_type(base, ctx) {
+            IntermediateType::Custom { name } => ctx
+                .struct_layout(&name)
+                .and_then(|l| l.field(field))
+                .map(|f| f.typ.clone())
+                .unwrap_or(IntermediateType::Indeterminate),
+            _ => IntermediateType::Indeterminate,
+        },
+        ExprKind::Call { callee, args } => infer_call_type(callee, args, ctx),
+    }
+}
+
+/// Infer the type of a call expression: a method call, a builtin, a struct or generic-type
+/// construction, or a free or generic function call.
+fn infer_call_type(callee: &Expr, args: &[Expr], ctx: &AnalysisContext) -> IntermediateType {
+    // A method call `receiver.method(args)` resolves on the receiver type.
+    if let ExprKind::FieldAccess { base, field } = &callee.kind {
+        let IntermediateType::Custom { name } = infer_expr_type(base, ctx) else {
+            return IntermediateType::Indeterminate;
+        };
+        let mut arg_types = vec![IntermediateType::Custom { name: name.clone() }];
+        arg_types.extend(args.iter().map(|a| infer_expr_type(a, ctx)));
+        return resolve_overload_ret(ctx, &method_fn_name(&name, field), &arg_types);
+    }
+
+    let ExprKind::Variable(varname) = &callee.kind else {
+        return IntermediateType::Indeterminate;
+    };
+    let name = varname.name();
+
+    // `list(array)` builds a list whose element type is the array's element type.
+    if name == "list" {
+        return match args.first().map(|a| infer_expr_type(a, ctx)) {
+            Some(IntermediateType::Array { inner }) => IntermediateType::List { inner },
+            _ => IntermediateType::Indeterminate,
         };
     }
 
-    let error_mark = ctx.errors.len();
-    let (temp, _) = fresh_temp_var(expr, ctx, None);
-    ctx.set_scope_id(temp.id(), ctx.current_scope);
-    let resolved = match flatten_expr_to_var(expr, ctx, temp.clone(), None, statement_id) {
-        Ok((var, _discarded)) => match var.typ() {
-            IntermediateType::Indeterminate => ctx.get_type(var.id()),
-            typ => typ.clone(),
-        },
-        Err(_) => IntermediateType::Indeterminate,
-    };
-    ctx.errors.truncate(error_mark);
-    resolved
+    if let Some(builtin) = Builtin::from_name(name) {
+        return builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
+    }
+
+    // A plain struct construction yields the nominal type.
+    if ctx.struct_layout(name).is_some() {
+        return IntermediateType::Custom { name: name.to_string() };
+    }
+
+    // A generic type construction yields the mangled instance type, its arguments inferred from the
+    // constructor arguments (without instantiating).
+    if let Some(template) = ctx.generic_type_templates.get(name) {
+        let arg_types: Vec<IntermediateType> = args.iter().map(|a| infer_expr_type(a, ctx)).collect();
+        if let Some(bindings) = infer_type_bindings(&template.type_params, &template.fields.iter().map(|f| f.ty.clone()).collect::<Vec<_>>(), &arg_types) {
+            return IntermediateType::Custom {
+                name: mangle_instance(name, &template.type_params, &bindings),
+            };
+        }
+        return IntermediateType::Indeterminate;
+    }
+
+    // A concrete overload, else a generic function whose return type is the template return with the
+    // inferred type arguments substituted.
+    let arg_types: Vec<IntermediateType> = args.iter().map(|a| infer_expr_type(a, ctx)).collect();
+    let concrete = resolve_overload_ret(ctx, name, &arg_types);
+    if !matches!(concrete, IntermediateType::Indeterminate) {
+        return concrete;
+    }
+    if let Some(template) = ctx.generic_templates.get(name) {
+        let param_types: Vec<IntermediateType> = template.params.iter().map(|p| p.ty.clone()).collect();
+        if let Some(bindings) = infer_type_bindings(&template.type_params, &param_types, &arg_types) {
+            return template
+                .ret
+                .as_ref()
+                .map(|t| substitute_type(t, &bindings))
+                .unwrap_or(IntermediateType::Indeterminate);
+        }
+    }
+    IntermediateType::Indeterminate
+}
+
+/// The return type of the overload of `name` whose parameter types exactly match `arg_types`, or
+/// `Indeterminate` if none matches.
+fn resolve_overload_ret(
+    ctx: &AnalysisContext,
+    name: &str,
+    arg_types: &[IntermediateType],
+) -> IntermediateType {
+    ctx.overloads
+        .get(name)
+        .and_then(|entries| entries.iter().find(|e| e.params == arg_types))
+        .and_then(|e| ctx.function_table.get(&e.link))
+        .and_then(|sig| sig.ret.clone())
+        .unwrap_or(IntermediateType::Indeterminate)
+}
+
+/// Infer generic type-parameter bindings by unifying declared parameter or field types against the
+/// concrete argument types. Returns `None` if any parameter cannot be inferred or a conflict arises.
+fn infer_type_bindings(
+    type_params: &[TypeParam],
+    declared: &[IntermediateType],
+    args: &[IntermediateType],
+) -> Option<HashMap<String, IntermediateType>> {
+    let names: HashSet<String> = type_params.iter().map(|tp| tp.name.clone()).collect();
+    let mut bindings = HashMap::new();
+    for (decl, arg) in declared.iter().zip(args.iter()) {
+        unify_type_params(decl, arg, &names, &mut bindings).ok()?;
+    }
+    if type_params.iter().all(|tp| bindings.contains_key(&tp.name)) {
+        Some(bindings)
+    } else {
+        None
+    }
 }
 
 pub fn create_scopes_map_ast(
@@ -3950,7 +4083,7 @@ pub fn create_scopes_map_ast(
 
                 // Resolve the iterable's type before lowering to choose how to acquire the iterator,
                 // then bind it once so it is evaluated a single time.
-                let seq_type = resolve_expr_type(iterable, ctx, sid);
+                let seq_type = resolve_expr_type(iterable, ctx);
 
                 let iter_expr = match seq_type {
                     IntermediateType::Array { .. } | IntermediateType::List { .. } => {

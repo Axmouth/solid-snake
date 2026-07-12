@@ -448,7 +448,14 @@ impl ExprKind {
                 let mut left = left.normalized();
                 let mut right = right.normalized();
 
-                if !op.is_commutative_and_associative() {
+                // `+` is commutative for numbers but not for strings: `a + b` concatenates in order.
+                // Reordering is a numeric constant-folding aid, so it must not touch an expression
+                // that could be string concatenation. A string literal operand is the syntactic
+                // signal, so leave those operands in source order.
+                let involves_string = matches!(left.kind, ExprKind::String(_))
+                    || matches!(right.kind, ExprKind::String(_));
+
+                if !op.is_commutative_and_associative() || involves_string {
                     return ExprKind::BinaryOp {
                         left: Box::new(left.normalized()),
                         op: *op,

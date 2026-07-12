@@ -184,6 +184,11 @@ pub enum Builtin {
     ListGet,
     /// `push(xs, x)`, appending to a growable list. Effect-only.
     Push,
+    /// `int_to_str(x)`, `float_to_str(x)`, `bool_to_str(x)`: low-level number-to-string conversions
+    /// returning a fresh string. The `str` overloads in the prelude call these.
+    IntToStr,
+    FloatToStr,
+    BoolToStr,
 }
 
 impl Builtin {
@@ -194,6 +199,9 @@ impl Builtin {
             "read_int" => Some(Builtin::ReadInt),
             "len" => Some(Builtin::Len),
             "push" => Some(Builtin::Push),
+            "int_to_str" => Some(Builtin::IntToStr),
+            "float_to_str" => Some(Builtin::FloatToStr),
+            "bool_to_str" => Some(Builtin::BoolToStr),
             _ => None,
         }
     }
@@ -207,6 +215,9 @@ impl Builtin {
             Builtin::ArrayGet => "<index>",
             Builtin::ListGet => "<index>",
             Builtin::Push => "push",
+            Builtin::IntToStr => "int_to_str",
+            Builtin::FloatToStr => "float_to_str",
+            Builtin::BoolToStr => "bool_to_str",
         }
     }
 
@@ -219,6 +230,7 @@ impl Builtin {
             Builtin::Len => Some(1),
             Builtin::ArrayGet | Builtin::ListGet => Some(2),
             Builtin::Push => Some(2),
+            Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => Some(1),
         }
     }
 
@@ -233,6 +245,9 @@ impl Builtin {
             Builtin::Len => Some(IntermediateType::Int),
             Builtin::ArrayGet | Builtin::ListGet => None,
             Builtin::Push => None,
+            Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => {
+                Some(IntermediateType::String)
+            }
         }
     }
 }

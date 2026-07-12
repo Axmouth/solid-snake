@@ -28,6 +28,9 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::ListGet) => builtin_list_get(executor),
         Some(BuiltinFn::ListPush) => builtin_list_push(executor),
         Some(BuiltinFn::StrEq) => builtin_str_eq(executor),
+        Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
+        Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
+        Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -223,6 +226,46 @@ fn builtin_write_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     };
     executor.write_output(&text);
     Ok(())
+}
+
+/// Allocate a fresh reference-counted string holding `text` and return its section index in R0. The
+/// low-level conversion the number-to-string builtins share.
+fn return_new_string(
+    executor: &mut VmInterpretedExecutor,
+    text: &str,
+) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+    let section = alloc_rc_string(executor, text.as_bytes())?;
+    executor.registers_mut().raw[0] = section as u64;
+    Ok(())
+}
+
+/// `int_to_str`: format the signed integer in R1 as decimal and return a fresh string in R0.
+fn builtin_int_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let val = executor.registers().raw[1] as i64;
+    return_new_string(executor, &val.to_string())
+}
+
+/// `float_to_str`: format the float in R1 (a whole value keeps a trailing `.0`, like the writer) and
+/// return a fresh string in R0.
+fn builtin_float_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let val = f64::from_bits(executor.registers().raw[1]);
+    let text = if val.is_finite() && val.fract() == 0.0 {
+        format!("{val:.1}")
+    } else {
+        format!("{val}")
+    };
+    return_new_string(executor, &text)
+}
+
+/// `bool_to_str`: format the boolean in R1 as `true`/`false` and return a fresh string in R0.
+fn builtin_bool_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let text = if executor.registers().raw[1] != 0 {
+        "true"
+    } else {
+        "false"
+    };
+    return_new_string(executor, text)
 }
 
 /// The bytes of a reference-counted string section, read from its length header and byte payload.

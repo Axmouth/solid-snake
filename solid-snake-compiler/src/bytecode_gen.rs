@@ -669,7 +669,10 @@ fn lower_body(
                 | Builtin::Len
                 | Builtin::ArrayGet
                 | Builtin::ListGet
-                | Builtin::Push => {
+                | Builtin::Push
+                | Builtin::IntToStr
+                | Builtin::FloatToStr
+                | Builtin::BoolToStr => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -684,6 +687,9 @@ fn lower_body(
                         Builtin::ArrayGet => BuiltinFn::ArrayGet,
                         Builtin::ListGet => BuiltinFn::ListGet,
                         Builtin::Push => BuiltinFn::ListPush,
+                        Builtin::IntToStr => BuiltinFn::IntToStr,
+                        Builtin::FloatToStr => BuiltinFn::FloatToStr,
+                        Builtin::BoolToStr => BuiltinFn::BoolToStr,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1353,6 +1359,29 @@ mod codegen_tests {
             "fn greet(name: String) -> String:\n    return \"hello \" + name\n\nlet who = \"george\"\nprint(greet(who))\nprint(greet(\"world\"))\n",
         );
         assert_eq!(out, "hello george\nhello world\n");
+    }
+
+    #[test]
+    fn number_to_string_conversions() {
+        let (_, out) = run_src(
+            "print(int_to_str(42))\nprint(float_to_str(3.5))\nprint(bool_to_str(1 < 2))\n",
+        );
+        assert_eq!(out, "42\n3.5\ntrue\n");
+    }
+
+    #[test]
+    fn string_concat_preserves_operand_order() {
+        // Regression: `+` normalization used to push a constant operand left, which is valid for
+        // numbers but reverses string concatenation. A converted number then a literal must stay in
+        // order. Runs under both fold modes.
+        let (_, out) = run_src("let s = int_to_str(7) + \"!\"\nprint(s)\n");
+        assert_eq!(out, "7!\n");
+    }
+
+    #[test]
+    fn converted_number_concatenates_into_message() {
+        let (_, out) = run_src("let n = 3\nprint(\"n = \" + int_to_str(n))\n");
+        assert_eq!(out, "n = 3\n");
     }
 
     #[test]

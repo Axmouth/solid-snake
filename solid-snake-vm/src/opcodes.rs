@@ -71,6 +71,13 @@ pub enum BuiltinFn {
     /// Compare the two reference-counted strings in R1 and R2 by content, returning 1 in R0 if their
     /// bytes are equal and 0 otherwise. String equality is by value, not by heap identity.
     StrEq = 12,
+    /// Format the signed 64-bit integer in R1 as decimal text and return its reference-counted string
+    /// section index in R0.
+    IntToStr = 13,
+    /// Format the 64-bit float in R1 as text and return its reference-counted string section in R0.
+    FloatToStr = 14,
+    /// Format the boolean in R1 as `true` or `false` and return its reference-counted string in R0.
+    BoolToStr = 15,
 }
 
 impl BuiltinFn {

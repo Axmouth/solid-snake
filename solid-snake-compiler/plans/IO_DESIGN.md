@@ -1,180 +1,277 @@
 # I/O and concurrency design
 
-The purpose of this doc is to decide the shape of the I/O primitives and the concurrency model
-*before* writing file or network builtins, because that choice is hard to change later and quietly
-dictates whether the language can grow an async story without rewriting every caller. It is meant to
-be read cold.
+This decides the shape of the I/O primitives and the concurrency model *before* writing file or
+network builtins, because the choice is hard to change later and quietly dictates whether the language
+can grow an async story without rewriting every caller. Meant to be read cold.
 
-The core realization: **"async" is not really about `async`/`await`. It is about doing I/O
-concurrently — serving many connections without a thread per connection.** That is the real problem.
-`async`/`await` is one *surface* for it, not the problem itself. So the design question splits cleanly
-into two layers that can be decided somewhat independently:
+The reframe that makes the rest fall out: **"async" is not about `async`/`await`. It is about doing
+I/O concurrently — serving many connections without a thread per connection.** `async`/`await` is one
+*surface* for that, not the problem. So the design has two layers decided almost independently: the
+**readiness substrate** (the primitive way the VM waits for I/O) and the **concurrency surface** (how
+the language expresses "run these I/O tasks together").
 
-1. **The syscall substrate** — the primitive operations the VM exposes.
-2. **The concurrency surface** — how the language expresses "do these I/O tasks concurrently".
+## The readiness model (the core)
 
-## Layered architecture (the settled shape)
+Every I/O operation resolves to one of two outcomes:
+
+- **Ready(value)** — it completed now.
+- **Pending** — it would block; it is not ready yet.
+
+And there is exactly one primitive that ever *waits*: **`poll(handles, timeout)`**, which sleeps until
+one of the given handles is ready (or the timeout elapses). Everything else is non-blocking and
+returns immediately as Ready or Pending. In this VM the two outcomes are carried by the fallible-
+builtin status convention (`plans/BUILTINS.md`): `__status()` returns `0` for Ready, `1` for Pending,
+`2+` for a real error.
+
+The whole point: **`poll` is the one thing a runtime is built around, and the runtime — not the I/O
+op — decides what "Pending" means.** The op's contract (Ready/Pending, plus a handle you can poll) is
+identical in every runtime; only the reaction to Pending differs:
+
+- **Synchronous runtime:** on Pending, call `poll([this_handle], forever)` to wait for just this one,
+  then retry. One task at a time, the thread parked in the kernel.
+- **Asynchronous runtime:** on Pending, register the handle with a central poller and **yield the
+  task**; the scheduler calls `poll([all parked handles], timeout)` once and resumes whichever tasks
+  became ready. Many tasks, one parked thread.
+
+Same Ready/Pending contract, same `poll` primitive; the only difference is wait-for-one versus
+yield-to-scheduler. That single seam is where sync becomes async, and nothing above it changes.
+
+## How blocking I/O actually works (so the substrate is grounded)
+
+A blocking `read` on a socket is **not** a busy-wait. It is a `recv()` syscall; if no data is ready,
+the kernel **deschedules the thread** (marks it waiting on that socket, off the run queue) and it uses
+**zero CPU**; when a packet arrives the kernel wakes it. Blocking I/O is efficient *per operation* —
+its only cost is that it ties up a whole thread per waiting op, which is why thread-per-connection
+does not scale, and why async exists (not because blocking wastes CPU — it does not).
+
+`poll(2)`/`epoll_wait(2)` is the *same kind of wait* — it parks the thread — but on a *set* of fds,
+returning when any is ready. So one parked thread waits on thousands of sockets; then you do
+non-blocking reads on the ready ones. That is the reactor, and it is why async scales.
+
+Consequence for us: the "blocking" prelude loop below is **not busy-waiting**. `__poll` is
+`epoll_wait`/`poll(2)` — it kernel-parks exactly like a blocking `recv` would, so the single-connection
+server is as efficient as plain blocking sockets, already in the async-ready shape.
+
+```
+while true:
+    let data = __tcp_recv(handle, max)   # non-blocking: Ready(data) or Pending
+    if ready:    return data
+    if pending:  __poll(handle, forever) # kernel-parks the thread, zero CPU, retry on wake
+```
+
+## Layered architecture
 
 ```
 protocol libraries        HTTP Request/Response, routing, framing   (language code)
   |
 blocking-looking API      Connection, Listener, File, Bytes         (language types)
   |
-I/O capability / backend  a swappable implementation (test, native, wasm, later async)
+runtime seam              on Pending: wait-for-one (sync) | yield-to-scheduler (async)
   |
 syscall primitives        non-blocking socket ops + poll; blocking file ops   (builtins)
 ```
 
-Two principles hold regardless of the concurrency choice:
+Two principles hold regardless of the concurrency surface:
 
-- **Thin primitives.** Builtins are the syscall boundary and nothing above it: TCP `listen`/`accept`/
-  `read`/`write`/`close`, file `open`/`read`/`write`/`close`, a raw byte buffer. HTTP, framing, and
-  the `Request`/`Response`/`Bytes` types are ordinary language code. If HTTP needs a new builtin, the
-  primitive set was too high-level.
-- **The language API is behind types, not raw fds.** User and library code talks to `Connection`,
-  `Listener`, `File`, `Bytes` with methods, never a raw integer fd or the `poll` primitive. That
-  boundary is what lets the backend swap without touching callers.
+- **Thin primitives.** Builtins are the syscall boundary and nothing above it. If HTTP needs a new
+  builtin, the primitive set was too high-level. For a web server the builtin surface is TCP + a byte
+  buffer; HTTP is a library.
+- **The language API is behind types, not raw handles.** User and library code talks to `Connection`,
+  `Listener`, `File`, `Bytes` with methods, never a raw handle or `poll`. That boundary is what lets
+  the runtime seam swap without touching callers.
 
 ## The substrate: non-blocking + poll (decided)
 
-Sockets are **non-blocking**. `accept`/`read`/`write` return a distinct **would-block** result (not a
-trap, not a hidden wait), and one `poll(handles, timeout) -> ready` primitive reports readiness. This
-is the epoll/kqueue model and is the substrate *every* async runtime is built on.
+Sockets are non-blocking; `accept`/`recv`/`send` return Ready or Pending; one `poll(handles, timeout)`
+reports readiness. Files are the **deliberate exception**: genuinely async file I/O needs io_uring
+(Linux-only), so no one does it portably — even mature runtimes run file ops on a blocking thread
+pool. File primitives are therefore plain blocking `open`/`read`/`write`/`close`, and the async-file
+story is thread-pool offload, a runtime concern, not a primitive concern. We do not over-build files.
 
-- "Blocking" is then a thin language layer: `read()` = `poll([h]); read_nb(h)`. A one-connection-at-a-
-  time server uses this today.
-- A concurrent backend later reuses the exact same primitives: it polls the handles of all parked
-  tasks and resumes the ready ones. **The syscall surface never changes** when concurrency arrives;
-  only the thing sitting above `poll` does.
+The syscall backend is a **swappable capability** on the executor (`Real` native / `Virtual` scripted
+for tests / `Denied` for wasm), so tests and the browser build select a different implementation of
+the same primitives.
 
-**Files are the deliberate exception.** Genuinely async file I/O needs io_uring (Linux-only), so no
-one does it portably — even mature async runtimes run file ops on a blocking thread pool. File
-primitives are therefore plain blocking `open`/`read`/`write`/`close`, and the "async file" story is
-thread-pool offload, a runtime concern, not a primitive concern. We do not over-build files.
+## The surface: colorless, with a swappable backend
 
-## The surface: the open decision
+This is the open decision; all candidates sit on the same readiness substrate and differ only in
+whether adding async **colors** functions (forces existing callers to change).
 
-This is where the real weighing is. All of these sit on the same non-blocking + poll substrate; they
-differ in how the *language* expresses concurrency, and specifically in whether they suffer the
-**function-coloring** problem (does adding async force existing callers to change?).
+- **A. `async`/`await`** (Rust, JS) — colored, stackless. Cheap tasks and explicit suspension points,
+  but `async` infects the whole call graph: shipping blocking `conn.read()` now and adding async later
+  rewrites every caller and the HTTP library (`conn.read()` -> `await conn.read()`). The trap this doc
+  exists to avoid.
+- **B. Green threads** (Go, Erlang) — colorless, implicit, stackful. Blocking-looking code *is* the
+  concurrent code (the runtime parks a task at its `poll` point and resumes it), so nothing is
+  rewritten; the most invisible, python-like surface. Costs a scheduler plus stackful coroutines in
+  the runtime (save/restore the VM frame stack per task); on a single-threaded VM the scheduling is
+  only cooperative (park at I/O points), which is simpler.
+- **C. I/O as a capability** (Zig's evolving direction) — colorless, explicit. I/O goes through an
+  `Io` value passed in; concurrency (`spawn`/`await`) are methods on it; the same function works with
+  any backend (blocking, thread-pool, event-loop) chosen by whoever supplies the `Io`. Lean runtime,
+  excellent for tests and the wasm/native split, but threads an `io` parameter through I/O code.
+- **D. Effects** (OCaml 5, Koka) — colorless and general (the scheduler is a handler), but a large,
+  research-adjacent language feature far beyond the current type system. Noted, not proposed.
+- **E. Thread-per-connection** — does not scale and wasm is single-threaded; rejected as the model
+  (a native build may still use a small thread pool *under* the capability for file offload).
 
-### A. `async`/`await` (Rust, JavaScript, C#) — colored, stackless
+Constraints that prune the space: the VM is single-threaded and wasm has no threads or sockets, so
+concurrency must degrade to cooperative single-thread scheduling and the browser must run through a
+different backend — which favors a swappable backend regardless of surface. And "reliable python,
+invisible plumbing, avoid coloring if we can be happy" pushes away from A and toward B/C.
 
-Functions are marked `async`, return futures, and callers `await`. The compiler rewrites an async
-function into a state machine; an executor drives the futures.
+**Recommendation: a B-style *surface* (invisible, blocking-looking, with a `spawn`) over a C-style
+*swappable backend* at the VM boundary. Reject `async`/`await` for its coloring cost.** In practice
+this means: Solid Snake code never sees an `io` value (B, ambient), while the swap points are the VM
+`Network`/`FileSystem` capability (for real/test/wasm syscalls) and the `poll`/`spawn` runtime seam
+(for sync-vs-async) — both invisible to language code. We can still expose an explicit handle later
+(pass a scheduler to run a subtree under a different backend, for testing), but the default surface is
+invisible. The concurrency *implementation* (the scheduler + coroutines) is deferred; the blocking
+implementation built now is byte-for-byte forward-compatible.
 
-- Strong: no per-task stack (stackless, cheap to have millions of tasks); explicit suspension points
-  (you can see where you yield and where cancellation can happen); no runtime-managed growable stacks.
-- Weak: **coloring.** `async` infects the whole call graph; a sync function cannot call an async one
-  without becoming async. Shipping blocking `conn.read()` now and adding async later **rewrites every
-  caller and the entire HTTP library** (`conn.read()` -> `await conn.read()`). The ecosystem splits
-  into sync and async versions of everything. The compiler machinery (state-machine transform,
-  self-referential/`Pin`-like concerns) is heavy. This is the trap this doc exists to avoid.
+## What it looks like in practice
 
-### B. Green threads / goroutines (Go, Erlang) — colorless, implicit, stackful
+### Builtins (Rust, in the VM) — thin, non-blocking, one syscall each
 
-Every function may block; a runtime scheduler multiplexes tasks onto the (here single) OS thread, and
-a blocking I/O call transparently parks the task while a netpoller (`poll`) resumes it when ready.
+```
+__tcp_listen(port) -> handle        # non-blocking listening socket, handle into a socket table
+__tcp_accept(listener) -> handle    # Ready(conn handle) or Pending (no pending connection)
+__tcp_recv(conn, max) -> String     # Ready(bytes) or Pending (no data)
+__tcp_send(conn, data) -> Int       # Ready(count written) or Pending (not writable)
+__tcp_close(handle)
+__poll(handle, timeout) -> Int      # the only blocking call: kernel-park until ready / timeout
+__file_read(path) -> String         # files stay blocking
+__file_write(path, data) -> Int
+```
 
-- Strong: **colorless** — blocking-looking code *is* the concurrent code, so nothing is rewritten
-  when async arrives; the most "invisible"/python-like surface; a single `spawn` to start a task.
-  Fits the language's invisible-plumbing philosophy.
-- Weak: needs a **scheduler plus stackful coroutines** baked into the runtime (save/restore the VM's
-  frame stack per task, growable stacks). That is a real runtime feature, though on a single-threaded
-  VM the scheduling is only cooperative (park at I/O points), which is simpler. Some overhead per
-  task (a stack); preemption of CPU-bound tasks is a known hard part (we can start cooperative-only).
+The builtins have no concurrency awareness. Each does one non-blocking syscall through the swappable
+`Network` capability and reports Ready/Pending via the status:
 
-### C. I/O as a capability parameter (Zig's evolving direction) — colorless, explicit
+```rust
+match executor.network.recv_nb(conn, max) {          // Real / Virtual / Denied
+    Ok(bytes)       => { executor.last_status = 0; alloc_rc_string(bytes) -> R0 }   // Ready
+    Err(WouldBlock) => { executor.last_status = 1; empty -> R0 }                    // Pending
+    Err(other)      => { executor.last_status = other.code(); empty -> R0 }
+}
+```
 
-Rather than coloring functions, I/O goes through an `Io` interface value that is passed in, and
-concurrency (`async`/`await`, or a `spawn`) becomes *methods on that value*. The same function works
-with any backend — blocking, thread-pool, event-loop, io_uring — chosen by whoever supplies the `Io`.
-(Zig removed its original colored async around 0.11 and is rebuilding it around exactly this
-pass-the-`Io` idea; treat the specifics as a direction, not a fixed spec.)
+### Prelude types (Solid Snake) — where blocking is synthesized (the seam)
 
-- Strong: **colorless and backend-agnostic** — no `async` keyword on functions, and the concurrency
-  implementation is a swappable value, not baked into the language runtime. Excellent for testing
-  (inject a scripted `Io`) and for the WASM-vs-native split (WASM has no sockets, so it gets a
-  different `Io`). The runtime stays lean.
-- Weak: the `Io` value has to be **threaded through** every function that does I/O — explicit
-  dependency injection, some boilerplate. Less "invisible" than green threads, though more honest.
+```
+type Connection:
+    handle: Int
 
-### D. Algebraic effects / effect handlers (OCaml 5, Koka) — colorless, powerful
+    fn read(self, max: Int) -> Result[String, Error]:
+        while true:
+            let data = __tcp_recv(self.handle, max)
+            let s = __status()
+            if s == 0:                        # Ready
+                return Ok(data)
+            if s == 1:                        # Pending
+                __poll(self.handle, 0 - 1)    # <-- the runtime seam. today: kernel-park
+            else:
+                return Err(Invalid("recv"))
 
-I/O is an *effect*; a handler (the scheduler) interprets it. Colorless and very general (the same
-code runs under different handlers).
+    fn write(self, data: String) -> Result[Int, Error]:
+        ... same poll-then-send loop ...
 
-- Strong: the most flexible; the scheduler is just a handler; colorless.
-- Weak: a large, research-adjacent language feature (typed effects, delimited continuations) far
-  beyond the current type system; overkill for a first async story. Noted for completeness, not
-  proposed now.
+    fn close(self):
+        __tcp_close(self.handle)
 
-### E. Thread-per-connection (blocking + OS threads)
+type Listener:
+    handle: Int
+    fn accept(self) -> Result[Connection, Error]:
+        while true:
+            let h = __tcp_accept(self.handle)
+            let s = __status()
+            if s == 0: return Ok(Connection(h))
+            if s == 1: __poll(self.handle, 0 - 1)
+            else: return Err(Invalid("accept"))
 
-Simple, but does not scale (a stack per connection) and the WASM target is single-threaded, so it is
-not a viable concurrency answer here. Rejected as the model, though a native build may still use a
-small thread pool *under* a capability backend (e.g. for files).
+fn listen(port: Int) -> Result[Listener, Error]:
+    let h = __tcp_listen(port)
+    if __status() == 0:
+        return Ok(Listener(h))
+    return Err(PermissionDenied)
+```
 
-## Analysis for this language
+### User code (a sample program, all language) — blocking-looking
 
-Fixed constraints that prune the space:
+```
+fn handle(conn: Connection) -> Result[Int, Error]:
+    let request = conn.read(4096)?          # blocking-looking; ? bails on error
+    let response = build_response(request)  # pure string/Bytes work, no I/O primitives
+    let n = conn.write(response)?
+    conn.close()
+    return Ok(n)
 
-- **Single-threaded VM, and WASM has no threads or sockets at all.** Whatever we pick must degrade to
-  cooperative scheduling on one thread, and the browser build must run everything through a different
-  I/O backend (or deny it). This strongly favors a **swappable backend** (C's key idea) regardless of
-  the surface, and it means the concurrency is cooperative, which simplifies B and C.
-- **"Reliable python", invisible memory management, avoid coloring "if we can be happy".** This
-  pushes away from A (coloring is the opposite of invisible) and toward B or C.
-- **Keep the runtime lean and shippable in stages.** The scheduler/coroutines are the expensive part;
-  we want to *not build them yet* while *not precluding them*.
+fn main():
+    match listen(8080):
+        case Ok(server):
+            while true:
+                match server.accept():
+                    case Ok(conn): handle(conn)      # one connection at a time, today
+                    case Err(e): print("accept failed")
+        case Err(e): print("cannot bind")
+```
 
-The synthesis these constraints point to:
+HTTP parsing, `Request`/`Response`, and `Bytes` are ordinary types over `read`/`write` — no HTTP
+builtins.
 
-- **Substrate:** non-blocking sockets + `poll`, blocking files. (Decided above.)
-- **Backend is a swappable capability** (from C / the host-capability idea already in FILE_IO.md and
-  TCP_NETWORKING.md): a value that provides the I/O operations, selected per environment (native,
-  virtual/test, wasm-denied, and later an async scheduler backend). This is what makes tests and WASM
-  work and keeps the async decision reversible.
-- **Surface:** a **colorless, blocking-looking API** (`Connection`/`Listener`/`File` methods returning
-  `Result`). Whether that is delivered as green threads (B, implicit) or a threaded `Io` capability
-  (C, explicit) is the remaining choice — but *both* keep callers unchanged when async arrives, so
-  either is safe to build a blocking implementation against **now**.
-- **Concurrency implementation is deferred.** Today: one connection at a time, blocking wrapper over
-  poll+read_nb. The scheduler (green threads) or the async `Io` backend is a later, additive step that
-  reuses the substrate.
+### What changes when async arrives
 
-Recommendation: **aim the surface at colorless (B or C), reject `async`/`await` (A) for its coloring
-cost, and build the blocking implementation now behind swappable-capability types.** The choice
-between B (implicit green threads) and C (explicit `Io` capability) does not have to be made to start:
-a blocking `Connection.read()` looks identical under both. Lean B for maximum invisibility if we are
-willing to invest in a scheduler later; lean C if we prefer a lean runtime and explicit, testable
-injection. My mild lean is **C for the backend mechanism (swappable, testable, wasm-friendly) with a
-B-flavored implicit/ambient default so ordinary code does not thread `io` by hand** — i.e. capability
-under the hood, invisible on the surface.
+The builtins do not change. The `Connection`/`Listener` API does not change. `handle()` does not
+change. Only two things move, both invisible to user code:
 
-## What to build now vs defer
+1. **The `__poll` seam** inside the prelude methods. Today `__poll` kernel-parks the whole VM. With a
+   green-thread scheduler it becomes "yield *this* task; the scheduler polls *all* parked tasks'
+   handles at once and resumes the ready one." Same call site, the C-style swap now at the scheduling
+   level.
+2. **One `spawn`,** and the server loop gains exactly one word:
+
+```
+                    case Ok(conn): spawn handle(conn)   # the only delta to go concurrent
+```
+
+`spawn` starts a green thread; `handle` runs unchanged, its `read`/`write` transparently parking on
+I/O. That is the colorless win: `handle` was never rewritten, no function was colored, no `await` was
+added.
+
+## The wasm wrinkle
+
+On native, `__poll` kernel-parks the thread — efficient. In the browser you **cannot block the main
+thread** (it hangs the page) and there is no epoll — only the JS event loop — so "Pending" there must
+mean "yield to the event loop," never "block." This is the one place a purely-blocking implementation
+genuinely cannot exist, and a real reason the scheduler backend matters *eventually*. It does not
+affect the web server, which is native-only (browsers do not do raw TCP; the wasm build denies
+networking). But it is why the readiness model is the right foundation: the same Solid Snake code can
+target both later — native parks, wasm yields — without the code knowing.
+
+## Build now vs defer
 
 Now (async-ready, no scheduler):
-- The non-blocking socket primitives + `poll`, and blocking file primitives, as builtins, fallible
-  via the status convention (`plans/BUILTINS.md`).
-- The swappable I/O capability on the executor (native / virtual-test / wasm-denied), mirroring the
-  `FileSystem`/`Network` capabilities already sketched in `FILE_IO.md` / `TCP_NETWORKING.md`.
+- The non-blocking socket primitives + `__poll`, and blocking file primitives, as builtins, fallible
+  via the status convention.
+- The swappable `Network`/`FileSystem` capability on the executor (`Real` / `Virtual` / `Denied`),
+  mirroring the sketches in `FILE_IO.md` / `TCP_NETWORKING.md`.
 - The blocking-looking `File`, `Connection`, `Listener`, and `Bytes` language types with `Result`
   methods, one connection at a time.
 - An `examples/web_server.ss` on top, single-connection.
 
-Deferred (additive, reuses the substrate):
-- The concurrency backend: a cooperative green-thread scheduler (B) or an async `Io` backend (C),
-  plus a `spawn`. This is where the surface decision fully lands; nothing built now precludes it.
+Deferred (additive, reuses the substrate; user code unchanged):
+- The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
+  where B's implicit surface fully lands; nothing built now precludes it.
 - A native thread pool under the capability for file offload.
 - io_uring or platform-specific fast paths.
 
 ## Open questions for a follow-up pass
 
-- B vs C for the eventual concurrency backend (implicit scheduler vs explicit/ambient capability).
-- Whether the I/O capability is threaded explicitly, ambient/dynamically-scoped, or global-per-VM.
-- The `Bytes`/buffer type's exact shape (over `Array[Byte]`, or a dedicated growable byte buffer).
-- Cancellation and timeouts (poll already takes a timeout; task cancellation waits on the scheduler).
+- Confirm the B-surface / C-backend recommendation, and whether any explicit `Io`/scheduler handle is
+  exposed for testing subtrees.
+- Green-thread implementation in this VM: stackful coroutines = save/restore the frame stack per task;
+  cost and API of `spawn`.
+- The `poll` handle-set passing shape (a small array of handles), and cancellation/timeouts.
+- The `Bytes`/buffer type's shape (over `Array[Byte]`, or a dedicated growable byte buffer).
 
-Until those are decided, everything under "build now" is safe: it is blocking-looking code over a
-swappable capability on a non-blocking substrate, which is common to every candidate surface.
+Everything under "build now" is safe regardless of those: it is blocking-looking code over a swappable
+capability on a non-blocking readiness substrate, common to every candidate surface.

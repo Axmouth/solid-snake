@@ -6,5 +6,6 @@ pub mod parser;
 pub mod prelude;
 pub mod preprocessor;
 pub mod runner;
+pub mod type_system;
 #[cfg(test)]
 pub mod test_util;

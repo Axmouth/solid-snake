@@ -11,6 +11,10 @@ use crate::{
         Span, StructField, TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
+    type_system::{
+        mangle_instance, mangle_overload, method_fn_name, substitute_type, unify_type_params,
+        VarTypeMap,
+    },
 };
 
 /// Object header size in bytes: the descriptor id at offset 0 and the reference count at offset
@@ -1025,121 +1029,6 @@ impl VarConstValMap {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct VarTypeMap {
-    map: BTreeMap<usize, VarTypeMapData>,
-}
-
-impl VarTypeMap {
-    pub fn new() -> Self {
-        Self {
-            map: BTreeMap::new(),
-        }
-    }
-
-    pub fn get_type(&self, id: usize) -> IntermediateType {
-        self.map
-            .get(&id)
-            .cloned()
-            .map(|v| v.typ)
-            .unwrap_or(IntermediateType::Indeterminate)
-    }
-
-    pub fn get_repeat_entered_at(&self, id: usize) -> Option<usize> {
-        self.map.get(&id).cloned().and_then(|v| v.repeat_entered_at)
-    }
-
-    pub fn get_repeat_write_at(&self, id: usize) -> Option<usize> {
-        self.map.get(&id).cloned().and_then(|v| v.repeat_write_at)
-    }
-
-    pub fn set_type(
-        &mut self,
-        id: usize,
-        typ: IntermediateType,
-        span: Span,
-        ctx: &mut AnalysisContext,
-    ) {
-        let initial_typ = self.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            match var.typ.try_apply_type_hint(&typ, span) {
-                Ok(new_typ) => {
-                    var.typ = new_typ;
-                }
-                Err(error) => {
-                    ctx.errors.push_error(error);
-                }
-            }
-        } else {
-            let data = VarTypeMapData {
-                typ,
-                last_accessed: None,
-                repeat_write_at: None,
-                repeat_entered_at: None,
-                scope_id: 0,
-            };
-            self.map.insert(id, data);
-        }
-    }
-
-    pub fn set_last_accessed(&mut self, id: usize, accessed: usize) {
-        let initial_typ = self.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.last_accessed = Some(accessed);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: Some(accessed),
-                repeat_write_at: None,
-                repeat_entered_at: None,
-                scope_id: 0,
-            };
-            self.map.insert(id, data);
-        }
-    }
-
-    pub fn set_last_repeat_entered_at(&mut self, id: usize, entered: usize) {
-        let initial_typ = self.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.repeat_entered_at = Some(entered);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: Some(entered),
-                repeat_write_at: None,
-                repeat_entered_at: Some(entered),
-                scope_id: 0,
-            };
-            self.map.insert(id, data);
-        }
-    }
-
-    pub fn set_last_repeat_write_at(&mut self, id: usize, written: usize) {
-        let initial_typ = self.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.repeat_write_at = Some(written);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: Some(written),
-                repeat_write_at: Some(written),
-                repeat_entered_at: None,
-                scope_id: 0,
-            };
-            self.map.insert(id, data);
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
-pub struct VarTypeMapData {
-    pub typ: IntermediateType,
-    pub scope_id: usize,
-    pub last_accessed: Option<usize>,
-    pub repeat_entered_at: Option<usize>,
-    pub repeat_write_at: Option<usize>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct ScopeTree {
     pub scopes: Vec<Scope>,
@@ -1622,119 +1511,41 @@ impl AnalysisContext {
     }
 
     pub fn get_type(&self, id: usize) -> IntermediateType {
-        self.var_type_map
-            .map
-            .get(&id)
-            .cloned()
-            .map(|v| v.typ)
-            .unwrap_or(IntermediateType::Indeterminate)
+        self.var_type_map.get_type(id)
     }
 
     pub fn set_type(&mut self, id: usize, typ: IntermediateType, span: Span) {
-        let initial_typ = self.var_type_map.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            match var.typ.try_apply_type_hint(&typ, span) {
-                Ok(new_typ) => {
-                    var.typ = new_typ;
-                }
-                Err(error) => {
-                    self.errors.push_error(error);
-                }
-            }
-        } else {
-            let data = VarTypeMapData {
-                typ,
-                last_accessed: None,
-                repeat_entered_at: None,
-                repeat_write_at: None,
-                scope_id: 0,
-            };
-            self.var_type_map.map.insert(id, data);
+        if let Err(error) = self.var_type_map.set_type(id, typ, span) {
+            self.errors.push_error(error);
         }
     }
 
     pub fn set_last_accessed(&mut self, id: usize, accessed: usize) {
-        let initial_typ = self.var_type_map.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.last_accessed = Some(accessed);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: Some(accessed),
-                repeat_entered_at: None,
-                repeat_write_at: None,
-                scope_id: 0,
-            };
-            self.var_type_map.map.insert(id, data);
-        }
+        self.var_type_map.set_last_accessed(id, accessed);
     }
 
     pub fn get_var_scope_id(&self, id: usize) -> Option<usize> {
-        self.var_type_map.map.get(&id).cloned().map(|v| v.scope_id)
+        self.var_type_map.get_var_scope_id(id)
     }
 
     pub fn get_repeat_entered_at(&self, id: usize) -> Option<usize> {
-        self.var_type_map
-            .map
-            .get(&id)
-            .cloned()
-            .and_then(|v| v.repeat_entered_at)
+        self.var_type_map.get_repeat_entered_at(id)
     }
 
     pub fn get_repeat_write_at(&self, id: usize) -> Option<usize> {
-        self.var_type_map
-            .map
-            .get(&id)
-            .cloned()
-            .and_then(|v| v.repeat_write_at)
+        self.var_type_map.get_repeat_write_at(id)
     }
 
     pub fn set_repeat_entered_at(&mut self, id: usize, entered: usize) {
-        let initial_typ = self.var_type_map.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.repeat_entered_at = Some(entered);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: None,
-                repeat_write_at: None,
-                repeat_entered_at: Some(entered),
-                scope_id: 0,
-            };
-            self.var_type_map.map.insert(id, data);
-        }
+        self.var_type_map.set_repeat_entered_at(id, entered);
     }
 
     pub fn set_repeat_write_at(&mut self, id: usize, written: usize) {
-        let initial_typ = self.var_type_map.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.repeat_write_at = Some(written);
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: Some(written),
-                repeat_write_at: Some(written),
-                repeat_entered_at: None,
-                scope_id: 0,
-            };
-            self.var_type_map.map.insert(id, data);
-        }
+        self.var_type_map.set_repeat_write_at(id, written);
     }
 
     pub fn set_scope_id(&mut self, id: usize, scope_id: usize) {
-        let initial_typ = self.var_type_map.map.get_mut(&id);
-        if let Some(var) = initial_typ {
-            var.scope_id = scope_id;
-        } else {
-            let data = VarTypeMapData {
-                typ: IntermediateType::Indeterminate,
-                last_accessed: None,
-                repeat_write_at: None,
-                repeat_entered_at: None,
-                scope_id,
-            };
-            self.var_type_map.map.insert(id, data);
-        }
+        self.var_type_map.set_scope_id(id, scope_id);
     }
 }
 
@@ -2016,13 +1827,6 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
         }
     }
     result
-}
-
-/// The internal function-table key for a method, mangling the owning type into the name. Method
-/// identifiers cannot contain a dot, so this never collides with a free function. Method calls
-/// compute the same key from the receiver's type.
-pub fn method_fn_name(type_name: &str, method_name: &str) -> String {
-    format!("{type_name}.{method_name}")
 }
 
 /// Hoist methods written in a type body out to top-level functions, so they reuse the whole
@@ -2398,17 +2202,6 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     }
 }
 
-/// The function-table link name for an overload, the name with each parameter type appended. A type
-/// cannot contain `$` in its display, so this does not collide with a plain name.
-fn mangle_overload(name: &str, params: &[IntermediateType]) -> String {
-    let mut out = name.to_string();
-    for p in params {
-        out.push('$');
-        out.push_str(&p.to_string());
-    }
-    out
-}
-
 /// The link name a function definition lowers to, resolved from its parameter types through the
 /// overload table (the name itself when it is not overloaded).
 fn def_link_name(ctx: &AnalysisContext, name: &str, params: &[Param]) -> String {
@@ -2624,105 +2417,6 @@ fn instantiate_generic_type(
     Some(mangled)
 }
 
-/// Substitute bound type parameters within a type, recursing through containers so a parameter nested
-/// anywhere is replaced. A bare type parameter appears as `Custom { name }`; an applied reference such
-/// as `Iterator[T]` appears as `Generic`, whose arguments are substituted in place.
-fn substitute_type(ty: &IntermediateType, bindings: &HashMap<String, IntermediateType>) -> IntermediateType {
-    match ty {
-        IntermediateType::Custom { name } => {
-            bindings.get(name).cloned().unwrap_or_else(|| ty.clone())
-        }
-        IntermediateType::Generic { name, args } => IntermediateType::Generic {
-            name: name.clone(),
-            args: args.iter().map(|a| substitute_type(a, bindings)).collect(),
-        },
-        IntermediateType::Array { inner } => IntermediateType::Array {
-            inner: Box::new(substitute_type(inner, bindings)),
-        },
-        IntermediateType::List { inner } => IntermediateType::List {
-            inner: Box::new(substitute_type(inner, bindings)),
-        },
-        IntermediateType::Tuple { inner } => IntermediateType::Tuple {
-            inner: inner.iter().map(|t| substitute_type(t, bindings)).collect(),
-        },
-        IntermediateType::Object { properties } => IntermediateType::Object {
-            properties: properties
-                .iter()
-                .map(|(k, v)| (k.clone(), substitute_type(v, bindings)))
-                .collect(),
-        },
-        IntermediateType::Indirect { target } => IntermediateType::Indirect {
-            target: Box::new(substitute_type(target, bindings)),
-        },
-        other => other.clone(),
-    }
-}
-
-/// Infer type-parameter bindings by matching a template type against a concrete one, recursing
-/// through containers. A template `Array[T]` against a concrete `Array[Int]` binds `T = Int`. A
-/// conflicting binding for the same parameter is an error the caller surfaces.
-fn unify_type_params(
-    template: &IntermediateType,
-    concrete: &IntermediateType,
-    type_param_names: &HashSet<String>,
-    bindings: &mut HashMap<String, IntermediateType>,
-) -> Result<(), (String, IntermediateType, IntermediateType)> {
-    match template {
-        IntermediateType::Custom { name } if type_param_names.contains(name) => {
-            match bindings.get(name) {
-                Some(existing) if existing != concrete => {
-                    Err((name.clone(), existing.clone(), concrete.clone()))
-                }
-                _ => {
-                    bindings.insert(name.clone(), concrete.clone());
-                    Ok(())
-                }
-            }
-        }
-        IntermediateType::Array { inner: t } => {
-            if let IntermediateType::Array { inner: c } = concrete {
-                unify_type_params(t, c, type_param_names, bindings)
-            } else {
-                Ok(())
-            }
-        }
-        IntermediateType::List { inner: t } => {
-            if let IntermediateType::List { inner: c } = concrete {
-                unify_type_params(t, c, type_param_names, bindings)
-            } else {
-                Ok(())
-            }
-        }
-        IntermediateType::Generic { args: t_args, .. } => {
-            if let IntermediateType::Generic { args: c_args, .. } = concrete {
-                for (t, c) in t_args.iter().zip(c_args.iter()) {
-                    unify_type_params(t, c, type_param_names, bindings)?;
-                }
-            }
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The function-table key for a generic instance, the template name with each type argument appended
-/// in parameter order.
-fn mangle_instance(
-    template_name: &str,
-    type_params: &[TypeParam],
-    bindings: &HashMap<String, IntermediateType>,
-) -> String {
-    let mut out = template_name.to_string();
-    for tp in type_params {
-        let arg = bindings
-            .get(&tp.name)
-            .map(|t| t.to_string())
-            .unwrap_or_else(|| "?".to_string());
-        out.push('$');
-        out.push_str(&arg);
-    }
-    out
-}
 
 /// A fresh temporary of an exact type, for synthesized values (such as a list's length field) that
 /// have no source expression to infer from.

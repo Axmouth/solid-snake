@@ -13,7 +13,7 @@ use crate::{
     error_reporting::{CompileError, CompileErrorList},
     type_system::{
         mangle_instance, mangle_overload, method_fn_name, substitute_type, unify_type_params,
-        VarTypeMap,
+        ProtocolMethod, ProtocolRegistry, VarTypeMap, DELETE_PROTOCOL,
     },
 };
 
@@ -1199,10 +1199,8 @@ pub struct AnalysisContext {
     /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
     /// access can resolve forward references.
     struct_table: HashMap<String, StructLayout>,
-    /// Protocol method requirements, keyed by protocol name.
-    protocol_table: HashMap<String, Vec<ProtocolMethod>>,
-    /// Which protocols each type conforms to, by type name. Populated and checked during analysis.
-    conformances: HashMap<String, HashSet<String>>,
+    /// Protocols in scope and which types conform to them.
+    protocols: ProtocolRegistry,
     /// Overload resolution: each function name maps to its concrete overloads, used to pick the
     /// link name to call from the argument types. A non-overloaded name has a single entry whose
     /// link name is the name itself.
@@ -1276,16 +1274,6 @@ struct PendingInstance {
     statement_id: usize,
 }
 
-/// One method a protocol requires: its name, the explicit parameter types (not counting `self`),
-/// and its return type. A conforming type must provide a matching method.
-#[derive(Debug, Clone)]
-pub struct ProtocolMethod {
-    pub name: String,
-    pub params: Vec<IntermediateType>,
-    pub ret: Option<IntermediateType>,
-    pub span: Span,
-}
-
 /// A function's resolved-enough signature for call sites and codegen registry order.
 #[derive(Debug, Clone)]
 pub struct FuncSig {
@@ -1317,8 +1305,7 @@ impl AnalysisContext {
             current_fn_ret: None,
             current_fn_scope: None,
             current_fn_is_finalizer: false,
-            protocol_table: HashMap::new(),
-            conformances: HashMap::new(),
+            protocols: ProtocolRegistry::new(),
             overloads: HashMap::new(),
             generic_templates: HashMap::new(),
             generic_type_templates: HashMap::new(),
@@ -1398,11 +1385,7 @@ impl AnalysisContext {
         for (name, layout) in self.struct_table.iter() {
             // A type conforming to the well-known Delete protocol has its `delete` method run as the
             // finalizer when the object is reclaimed.
-            let finalizer = if self
-                .conformances
-                .get(name)
-                .is_some_and(|s| s.contains(DELETE_PROTOCOL))
-            {
+            let finalizer = if self.protocols.conforms(name, DELETE_PROTOCOL) {
                 self.function_table
                     .get(&method_fn_name(name, "delete"))
                     .map(|sig| sig.id.raw() as u64)
@@ -1905,34 +1888,12 @@ fn hoist_one_method(
     })
 }
 
-/// The well-known finalizer protocol. A conforming type's `delete(self)` is recorded as its
-/// descriptor's finalizer and run by the runtime when the object is reclaimed, never called directly.
-pub const DELETE_PROTOCOL: &str = "Delete";
-
 /// Record protocol declarations: each protocol's required methods, with the explicit parameter
-/// types (dropping `self`) and the return type. A conforming type must provide a matching method.
+/// types (dropping `self`) and the return type. A conforming type must provide a matching method. The
+/// built-in `Delete` protocol is already seeded in the registry.
 fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
-    // Seed the built-in Delete protocol so `type T(Delete):` resolves. Reserved: a user protocol
-    // named Delete then reports a redefinition.
-    ctx.protocol_table.insert(
-        DELETE_PROTOCOL.to_string(),
-        vec![ProtocolMethod {
-            name: "delete".to_string(),
-            params: Vec::new(),
-            ret: None,
-            span: Span::default(),
-        }],
-    );
-
     for node_c in ast {
         if let ASTNode::ProtocolDef { name, type_params: _, methods } = &node_c.node {
-            if ctx.protocol_table.contains_key(name) {
-                ctx.errors.push_error(CompileError::unexpected_error(
-                    format!("protocol '{name}' is already defined"),
-                    node_c.span,
-                ));
-                continue;
-            }
             let methods = methods
                 .iter()
                 .map(|m| ProtocolMethod {
@@ -1947,7 +1908,12 @@ fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                     span: m.span,
                 })
                 .collect();
-            ctx.protocol_table.insert(name.clone(), methods);
+            if !ctx.protocols.register_protocol(name.clone(), methods) {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("protocol '{name}' is already defined"),
+                    node_c.span,
+                ));
+            }
         }
     }
 }
@@ -1993,7 +1959,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             ));
             continue;
         }
-        let Some(methods) = ctx.protocol_table.get(&proto_name).cloned() else {
+        let Some(methods) = ctx.protocols.protocol_methods(&proto_name).cloned() else {
             ctx.errors.push_error(CompileError::unexpected_error(
                 format!("unknown protocol '{proto_name}'"),
                 span,
@@ -2022,10 +1988,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             }
         }
 
-        ctx.conformances
-            .entry(type_name)
-            .or_default()
-            .insert(proto_name);
+        ctx.protocols.record_conformance(&type_name, &proto_name);
     }
 }
 
@@ -2230,10 +2193,7 @@ fn instantiate_generic(
         };
         for bound in &tp.bounds {
             let conforms = match concrete {
-                IntermediateType::Custom { name } => ctx
-                    .conformances
-                    .get(name)
-                    .is_some_and(|s| s.contains(bound)),
+                IntermediateType::Custom { name } => ctx.protocols.conforms(name, bound),
                 _ => false,
             };
             if !conforms {
@@ -2305,9 +2265,7 @@ fn instantiate_generic_type(
         };
         for bound in &tp.bounds {
             let conforms = match concrete {
-                IntermediateType::Custom { name } => {
-                    ctx.conformances.get(name).is_some_and(|s| s.contains(bound))
-                }
+                IntermediateType::Custom { name } => ctx.protocols.conforms(name, bound),
                 _ => false,
             };
             if !conforms {
@@ -2348,11 +2306,8 @@ fn instantiate_generic_type(
     );
 
     // Carry the instance's protocol conformances (bare protocol names for now).
-    if !template.conformances.is_empty() {
-        let set = ctx.conformances.entry(mangled.clone()).or_default();
-        for p in &template.conformances {
-            set.insert(p.clone());
-        }
+    for p in &template.conformances {
+        ctx.protocols.record_conformance(&mangled, p);
     }
 
     // Hoist each method for this instance: substitute the type parameters, type `self` as the
@@ -3523,7 +3478,7 @@ fn lower_function_unit(
     // A `Type.delete` on a Delete-conforming type is the finalizer; its `self` is borrowed.
     ctx.current_fn_is_finalizer = name
         .strip_suffix(".delete")
-        .is_some_and(|t| ctx.conformances.get(t).is_some_and(|s| s.contains(DELETE_PROTOCOL)));
+        .is_some_and(|t| ctx.protocols.conforms(t, DELETE_PROTOCOL));
     ctx.current_scope = fn_scope;
     ctx.current_fn_ret = ret.clone();
     ctx.current_fn_scope = Some(fn_scope);

@@ -113,6 +113,80 @@ impl VarTypeMapData {
     }
 }
 
+/// The well-known finalizer protocol. A conforming type's `delete(self)` is recorded as its
+/// descriptor's finalizer and run by the runtime when the object is reclaimed, never called directly.
+pub const DELETE_PROTOCOL: &str = "Delete";
+
+/// One method a protocol requires: its name, the explicit parameter types (not counting `self`), and
+/// its return type. A conforming type must provide a matching method.
+#[derive(Debug, Clone)]
+pub struct ProtocolMethod {
+    pub name: String,
+    pub params: Vec<IntermediateType>,
+    pub ret: Option<IntermediateType>,
+    pub span: Span,
+}
+
+/// The protocols in scope and which types conform to them. Conformance is nominal, recorded by name
+/// during analysis and consulted for generic bound checks and the `Delete` finalizer.
+#[derive(Debug, Clone, Default)]
+pub struct ProtocolRegistry {
+    protocol_table: HashMap<String, Vec<ProtocolMethod>>,
+    conformances: HashMap<String, HashSet<String>>,
+}
+
+impl ProtocolRegistry {
+    /// A registry seeded with the built-in `Delete` protocol so `type T(Delete):` resolves.
+    pub fn new() -> Self {
+        let mut protocol_table = HashMap::new();
+        protocol_table.insert(
+            DELETE_PROTOCOL.to_string(),
+            vec![ProtocolMethod {
+                name: "delete".to_string(),
+                params: Vec::new(),
+                ret: None,
+                span: Span::default(),
+            }],
+        );
+        Self {
+            protocol_table,
+            conformances: HashMap::new(),
+        }
+    }
+
+    pub fn has_protocol(&self, name: &str) -> bool {
+        self.protocol_table.contains_key(name)
+    }
+
+    /// Register a protocol's required methods. Returns false if the name is already taken.
+    pub fn register_protocol(&mut self, name: String, methods: Vec<ProtocolMethod>) -> bool {
+        if self.protocol_table.contains_key(&name) {
+            return false;
+        }
+        self.protocol_table.insert(name, methods);
+        true
+    }
+
+    pub fn protocol_methods(&self, name: &str) -> Option<&Vec<ProtocolMethod>> {
+        self.protocol_table.get(name)
+    }
+
+    /// Record that a type conforms to a protocol.
+    pub fn record_conformance(&mut self, type_name: &str, protocol: &str) {
+        self.conformances
+            .entry(type_name.to_string())
+            .or_default()
+            .insert(protocol.to_string());
+    }
+
+    /// Whether a type conforms to a protocol.
+    pub fn conforms(&self, type_name: &str, protocol: &str) -> bool {
+        self.conformances
+            .get(type_name)
+            .is_some_and(|s| s.contains(protocol))
+    }
+}
+
 /// The internal function-table key for a method, mangling the owning type into the name. Method
 /// identifiers cannot contain a dot, so this never collides with a free function. Method calls
 /// compute the same key from the receiver's type.

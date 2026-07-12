@@ -103,10 +103,18 @@ With runtime strings and generic types in place, the library becomes worth assem
     `push`, say) is deliberately not done by an ad-hoc scan: doing it properly, unifying across all
     uses rather than guessing from one, belongs to the dedicated inference pass tracked in
     `GENERIC_TYPES.md`, not a special case here.
-  - `List[T]` and `Map[K, V]` as generic types written in the standard tree. Lists are currently a
-    compiler-special type with native builtins; rewriting `List[T]` in the language would need array
-    primitives (allocate, set, grow) exposed to the language first. `Map[K, V]` is new (hashing and
-    collision handling).
+  - `Map[K, V]` is done for string keys: a native, hashed, open-addressing map (`IntermediateType::Map`,
+    a `Map` keyword). `map()` builds an empty map (key and value types from the annotation), `set`
+    inserts or updates, `m[k]` reads, `has` tests membership, `len` counts. Keys and values are
+    reference counted: `set` retains the key and (for reference values) the value, releasing a
+    replaced one; a universal map descriptor with an `is_map` flag drives release, tracing every
+    entry's key and its value when values are references. Whether values are references is stored in
+    the map object, so one descriptor serves all maps. Non-string keys (`Int`, arbitrary `K`) need a
+    hash and equality mechanism (a `Hash`/`Eq` protocol) and are a noted extension. Iterating a map
+    (keys, values, pairs) is not built yet.
+  - `List[T]`/`Map[K,V]` as generic types written in the language (rather than compiler-special) would
+    need array primitives (allocate, set, grow) exposed to the language first, plus, for a language
+    `Map`, the hash/equality protocols above.
 
 ## Phase D: overloaded constructors (reuses the overload table)
 

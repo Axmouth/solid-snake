@@ -98,7 +98,19 @@ Growable lists are done: `list(array)` builds a `List` (a small `{len, cap, back
 reusing `StructNew` and one universal list descriptor whose backing field is traced), `push(xs, x)`
 appends with amortized doubling, `xs[i]` and `len` work, and freeing releases the backing and its
 elements. Arrays back the list storage; the backing's length field tracks valid elements so RC
-tracing is correct.
+tracing is correct. `pop(xs)` (transfers ownership), `set(xs, i, x)` (releases old, retains new), and
+empty `list()` (element type from a `let xs: List[T] = list()` annotation) are also done.
+
+String-keyed `Map[K, V]` is done: a native, hashed, open-addressing map (`IntermediateType::Map`, a
+`Map` keyword). `map()` builds an empty map (types from the annotation), `set(m, k, v)` inserts or
+updates, `m[k]` reads, `has(m, k)`, `len(m)`. Keys and values are reference counted via a universal
+map descriptor with an `is_map` flag; `release_cascade` traces each entry's key and (when values are
+references, a flag stored in the map object) its value, then frees the entries table. `set`/`len`
+dispatch to the map builtins when the receiver is a Map (`builtin_for_call`). Non-string keys and map
+iteration are not built yet.
+
+`let`-type annotations (`let x: T = expr`) parse an optional declared type, checked against the
+initializer and used as a construction hint (this is what unblocks the empty `list()`/`map()`).
 
 Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` and
 `ROADMAP_GENERICS_STDLIB.md`):

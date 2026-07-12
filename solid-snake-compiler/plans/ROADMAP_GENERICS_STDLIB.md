@@ -63,11 +63,22 @@ The prerequisite for formatting and most of the standard library.
   operands (behind A1) and tested, and fix the string-parameter type gap so functions can take and
   return `String` and pass strings through calls. Medium.
 - **A3. Number-to-string builtins.** `IntToStr`, `FloatToStr`, `BoolToStr` as native builtins that
-  allocate a headered string, reusing the digit logic already in the write handlers. These are the
-  low-level conversions the language layer builds on. Medium.
-- **A4. Formatting in the language.** With A2 and A3, a `str(x)` conversion and simple formatting
-  become expressible over raw `Write` plus the conversions, rather than the typed `Write*`
-  intermediates. This sets up Phase B's migration.
+  allocate a headered string, reusing the digit logic already in the write handlers. These names are
+  the low-level native identifiers, not a user-facing surface: the language layer builds one unified
+  `str` on top of them (A4). Medium.
+- **A4. A unified `str` surface, over the builtins.** The user-facing conversion is a single name,
+  not three. Two layers, both in the language:
+  - Overloaded `str(x)` in the prelude for the scalars, each calling its builtin: `fn str(x: Int) ->
+    String`, `fn str(x: Float) -> String`, `fn str(x: Bool) -> String`, and `fn str(x: String) ->
+    String` (identity). This reuses the overload table, so `str(anything scalar)` resolves by type.
+  - A `Display` (or `Show`) protocol, `fn str(self) -> String`, so user types participate in the same
+    surface by implementing `str(self)`. The scalar `str` overloads are the built-in conformances
+    that call the builtins; a struct's `str(customValue)` resolves to its method. This is the
+    "shared protocol that calls builtins" shape: the protocol is the extensible face, the builtins
+    are what the scalar conformances call underneath.
+  - With `str` in place, simple formatting (`print`, string interpolation later) is expressible over
+    raw `Write` plus `str`, rather than the typed `Write*` intermediates, setting up Phase B's
+    migration.
 
 ## Phase B: the standard library
 
@@ -83,6 +94,28 @@ With runtime strings and generic types in place, the library becomes worth assem
   (element type from the annotation), list `pop` and `set`, and `List[T]` / `Map[K, V]` written as
   generic types in the standard tree.
 
+## Phase D: overloaded constructors (reuses the overload table)
+
+Today construction is a single implicit positional constructor: a call whose callee names a type
+matches its arguments against the fields in order. Overloading is a natural fit for giving a type
+more than one way to be built (`Point(x, y)` and `Point(scalar)` making a diagonal, say).
+
+Approach, building on the existing overload machinery:
+- Register the implicit all-fields constructor as an overload entry under the type name, keyed by the
+  ordered field types, so construction resolves through the same overload table as functions and
+  methods.
+- Allow user-defined constructor overloads under the type name, resolved by argument types. A
+  convenience constructor ultimately calls the implicit all-fields constructor to build the object
+  (for example `fn Point(r: Float) -> Point: return Point(r, r)`, where the inner call resolves to
+  the field constructor keyed by `(Float, Float)`).
+- Resolution picks the overload whose parameter types match the call, exactly as elsewhere. A user
+  constructor whose argument types collide with the field constructor is ambiguous and rejected.
+
+Open design points to settle when starting: the syntax for declaring extra constructors (a free
+function named after the type versus an `init`-style member in the type body), and how this reads for
+generic types, where the field constructor is per instantiation. Independent of the string and
+std-lib work, so it can land whenever convenient.
+
 ## Phase C: generic protocol conformance checking (smaller, fits anywhere)
 
 Parameterized protocol references in `type`/`extend` headers (`type Range(Iterator[Int])`), checked
@@ -93,9 +126,11 @@ is structural by name, so it was not required for unified iteration; it is type-
 ## Recommended order
 
 1. Phase A: A1 (no-fold flag), then A2 (runtime concat + string params), then A3 (number-to-string),
-   then A4 (formatting).
+   then A4 (the unified `str` surface, overloaded scalars plus the `Display` protocol).
 2. Phase B: B1, B2, B3.
-3. Phase C wherever convenient.
+3. Phases C (generic protocol conformance) and D (overloaded constructors) wherever convenient; both
+   are independent of the string and std-lib work. D pairs naturally with A4, since the `Display`
+   protocol and the constructor overloads both lean on the same overload table.
 
 ## Deferred on purpose
 

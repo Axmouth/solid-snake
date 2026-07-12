@@ -670,6 +670,8 @@ fn lower_body(
                 | Builtin::ArrayGet
                 | Builtin::ListGet
                 | Builtin::Push
+                | Builtin::Pop
+                | Builtin::Set
                 | Builtin::IntToStr
                 | Builtin::FloatToStr
                 | Builtin::BoolToStr => {
@@ -687,6 +689,8 @@ fn lower_body(
                         Builtin::ArrayGet => BuiltinFn::ArrayGet,
                         Builtin::ListGet => BuiltinFn::ListGet,
                         Builtin::Push => BuiltinFn::ListPush,
+                        Builtin::Pop => BuiltinFn::ListPop,
+                        Builtin::Set => BuiltinFn::ListSet,
                         Builtin::IntToStr => BuiltinFn::IntToStr,
                         Builtin::FloatToStr => BuiltinFn::FloatToStr,
                         Builtin::BoolToStr => BuiltinFn::BoolToStr,
@@ -1512,6 +1516,28 @@ mod codegen_tests {
             "let xs = list([\"a\"])\npush(xs, \"b\")\npush(xs, \"c\")\nprint(xs[0])\nprint(xs[2])\nprint(len(xs))\n",
         );
         assert_eq!(out, "a\nc\n3\n");
+    }
+
+    #[test]
+    fn list_pop_and_set() {
+        let (_, out) = run_src(
+            "let xs = list([1, 2, 3])\nset(xs, 0, 10)\nprint(xs[0])\nlet last = pop(xs)\nprint(last)\nprint(len(xs))\n",
+        );
+        assert_eq!(out, "10\n3\n2\n");
+    }
+
+    #[test]
+    fn list_pop_and_set_on_references_do_not_leak() {
+        // set releases the old element and retains the new; pop transfers ownership. Repeating with
+        // string elements keeps the heap bounded, so neither leaks nor double-frees.
+        let (vm, _) = run_src_no_opt(
+            "let i = 0\nwhile i < 50:\n    let xs = list([\"a\", \"b\"])\n    set(xs, 0, \"c\")\n    let top = pop(xs)\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected balanced counts, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

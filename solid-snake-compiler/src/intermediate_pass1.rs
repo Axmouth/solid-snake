@@ -184,6 +184,11 @@ pub enum Builtin {
     ListGet,
     /// `push(xs, x)`, appending to a growable list. Effect-only.
     Push,
+    /// `pop(xs)`, removing and returning a growable list's last element. Its result type is the
+    /// element type, set at the lowering site rather than by `ret_type`.
+    Pop,
+    /// `set(xs, i, x)`, overwriting a growable list element. Effect-only.
+    Set,
     /// `int_to_str(x)`, `float_to_str(x)`, `bool_to_str(x)`: low-level number-to-string conversions
     /// returning a fresh string. The `str` overloads in the prelude call these.
     IntToStr,
@@ -199,6 +204,8 @@ impl Builtin {
             "read_int" => Some(Builtin::ReadInt),
             "len" => Some(Builtin::Len),
             "push" => Some(Builtin::Push),
+            "pop" => Some(Builtin::Pop),
+            "set" => Some(Builtin::Set),
             "int_to_str" => Some(Builtin::IntToStr),
             "float_to_str" => Some(Builtin::FloatToStr),
             "bool_to_str" => Some(Builtin::BoolToStr),
@@ -215,6 +222,8 @@ impl Builtin {
             Builtin::ArrayGet => "<index>",
             Builtin::ListGet => "<index>",
             Builtin::Push => "push",
+            Builtin::Pop => "pop",
+            Builtin::Set => "set",
             Builtin::IntToStr => "int_to_str",
             Builtin::FloatToStr => "float_to_str",
             Builtin::BoolToStr => "bool_to_str",
@@ -230,6 +239,8 @@ impl Builtin {
             Builtin::Len => Some(1),
             Builtin::ArrayGet | Builtin::ListGet => Some(2),
             Builtin::Push => Some(2),
+            Builtin::Pop => Some(1),
+            Builtin::Set => Some(3),
             Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => Some(1),
         }
     }
@@ -244,7 +255,8 @@ impl Builtin {
             Builtin::ReadInt => Some(IntermediateType::Int),
             Builtin::Len => Some(IntermediateType::Int),
             Builtin::ArrayGet | Builtin::ListGet => None,
-            Builtin::Push => None,
+            // `pop`'s result type is the list's element type, set where the call is lowered.
+            Builtin::Push | Builtin::Pop | Builtin::Set => None,
             Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => {
                 Some(IntermediateType::String)
             }
@@ -2699,14 +2711,32 @@ pub fn flatten_expr_to_var(
             // A call to a value-returning builtin (for example `read_int()`) lowers to a
             // `CallBuiltin` with a destination, typed from the builtin's return.
             if let Some(builtin) = Builtin::from_name(&fn_name) {
-                let Some(ret) = builtin.ret_type() else {
-                    return Err(CompileError::unexpected_error(
-                        format!(
-                            "'{}' does not return a value and cannot be used in an expression",
-                            builtin.name()
-                        ),
-                        expr.span,
-                    ));
+                // `pop`'s result is the element type of its list argument, resolved here rather than
+                // by a fixed `ret_type`.
+                let ret = if builtin == Builtin::Pop {
+                    match args.first().map(|a| infer_expr_type(a, ctx)) {
+                        Some(IntermediateType::List { inner })
+                        | Some(IntermediateType::Array { inner }) => *inner,
+                        _ => {
+                            return Err(CompileError::unexpected_error(
+                                "'pop' expects a list argument".to_string(),
+                                expr.span,
+                            ));
+                        }
+                    }
+                } else {
+                    match builtin.ret_type() {
+                        Some(r) => r,
+                        None => {
+                            return Err(CompileError::unexpected_error(
+                                format!(
+                                    "'{}' does not return a value and cannot be used in an expression",
+                                    builtin.name()
+                                ),
+                                expr.span,
+                            ));
+                        }
+                    }
                 };
                 if let Some(arity) = builtin.arity() {
                     if args.len() != arity {

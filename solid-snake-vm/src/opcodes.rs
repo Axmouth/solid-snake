@@ -78,6 +78,13 @@ pub enum BuiltinFn {
     FloatToStr = 14,
     /// Format the boolean in R1 as `true` or `false` and return its reference-counted string in R0.
     BoolToStr = 15,
+    /// Remove the last element of the growable list in R1 and return it in R0, transferring ownership
+    /// to the caller (no refcount change: the list gives up its reference). Popping an empty list
+    /// traps.
+    ListPop = 16,
+    /// Set element R2 of the growable list in R1 to the value in R3, bounds-checked against the list's
+    /// length. A reference element release the old value and retains the new one.
+    ListSet = 17,
 }
 
 impl BuiltinFn {

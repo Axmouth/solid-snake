@@ -27,6 +27,8 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::ArrayGet) => builtin_array_get(executor),
         Some(BuiltinFn::ListGet) => builtin_list_get(executor),
         Some(BuiltinFn::ListPush) => builtin_list_push(executor),
+        Some(BuiltinFn::ListPop) => builtin_list_pop(executor),
+        Some(BuiltinFn::ListSet) => builtin_list_set(executor),
         Some(BuiltinFn::StrEq) => builtin_str_eq(executor),
         Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
         Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
@@ -99,6 +101,61 @@ fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
         adjust_refcount(executor, value as usize, 1)?;
     }
     write_header_u64(executor, list, LIST_LEN_OFFSET, (len + 1) as u64)?;
+    Ok(())
+}
+
+/// `list_pop`: remove and return the last element of the list in R1, in R0. Ownership transfers to
+/// the caller, so a reference element's count is unchanged (the list drops its reference as the
+/// caller takes it). Popping an empty list traps.
+fn builtin_list_pop(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+    };
+    let list = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)? as usize;
+    if len == 0 {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let elem = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + (len - 1) * 8)?;
+    // Shrink both lengths so the popped slot is no longer traced or freed with the list.
+    write_header_u64(executor, list, LIST_LEN_OFFSET, (len - 1) as u64)?;
+    write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len - 1) as u64)?;
+    executor.registers_mut().raw[0] = elem;
+    Ok(())
+}
+
+/// `list_set`: set element R2 of the list in R1 to R3, bounds-checked. A reference element releases
+/// the old value and retains the new one, so counts stay balanced.
+fn builtin_list_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        adjust_refcount, release_cascade, ARRAY_DATA_OFFSET, DESCRIPTOR_OFFSET, LIST_BACKING_OFFSET,
+        LIST_LEN_OFFSET,
+    };
+    let list = executor.registers().raw[1] as usize;
+    let index = executor.registers().raw[2];
+    let value = executor.registers().raw[3];
+    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)?;
+    if index >= len {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing_desc = read_header_u64(executor, backing, DESCRIPTOR_OFFSET)?;
+    let elem_is_ref = executor
+        .descriptor(backing_desc as usize)
+        .and_then(|d| d.array_elem_ref)
+        .unwrap_or(false);
+    let slot = ARRAY_DATA_OFFSET + index as usize * 8;
+    if elem_is_ref {
+        let old = read_header_u64(executor, backing, slot)?;
+        // Retain the incoming value, then fully release the replaced one (a plain decrement would
+        // not free it at zero, leaking it and its children).
+        adjust_refcount(executor, value as usize, 1)?;
+        write_header_u64(executor, backing, slot, value)?;
+        release_cascade(executor, old as usize)?;
+    } else {
+        write_header_u64(executor, backing, slot, value)?;
+    }
     Ok(())
 }
 

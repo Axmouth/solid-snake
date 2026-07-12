@@ -150,7 +150,7 @@ pub fn decref_handler(
 /// Decrement the root's count and, when an object reaches zero, release the reference fields its
 /// descriptor names before freeing it, cascading into them. Uses an explicit worklist rather than
 /// native recursion so a long chain cannot overflow the host stack.
-fn release_cascade(
+pub(crate) fn release_cascade(
     executor: &mut VmInterpretedExecutor,
     root: usize,
 ) -> Result<(), VmExecutionError> {

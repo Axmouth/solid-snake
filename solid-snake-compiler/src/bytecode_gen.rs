@@ -1524,6 +1524,28 @@ mod codegen_tests {
     }
 
     #[test]
+    #[ignore = "known bug: early return with >=2 reference params corrupts a param (KNOWN_BUGS.md)"]
+    fn bug_early_return_ref_params() {
+        let (_, out) = run_src(
+            "fn m(s: String, p: String) -> Int:\n    if len(s) > 100:\n        return 1\n    return len(s) + len(p)\n\nprint(m(\"hi\", \"yo\"))\n",
+        );
+        assert_eq!(out, "4\n");
+    }
+
+    #[test]
+    #[ignore = "known bug: a complex uncalled function leaks iterators in unrelated code (KNOWN_BUGS.md)"]
+    fn bug_complex_fn_leaks_iterators() {
+        let (vm, _) = run_src(
+            "fn parse(s: String) -> Int:\n    let result = 0\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b > 47:\n            if b < 58:\n                result = result * 10 + b - 48\n        i = i + 1\n    return result\n\nlet n = 0\nwhile n < 30:\n    for i in range(3):\n        n = n + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "iterators leaked, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn string_byte_at_and_substring() {
         let (_, out) = run_src(
             "let s = \"hello world\"\nprint(byte_at(s, 0))\nprint(substring(s, 0, 5))\nprint(substring(s, 6, 11))\n",

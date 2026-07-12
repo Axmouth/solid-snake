@@ -76,3 +76,62 @@ type ListIter[T]:
         let value = self.seq[self.idx]
         self.idx = self.idx + 1
         return value
+
+# String processing, over the `byte_at`, `substring`, and `len` primitives: the tools for parsing
+# text such as an HTTP request or a config file. Written single-return where an early return in a
+# function with reference parameters would hit the bug tracked in plans/KNOWN_BUGS.md.
+
+# The one-character string at index `i`.
+fn char_at(s: String, i: Int) -> String:
+    return substring(s, i, i + 1)
+
+# Parse a decimal integer, honoring a leading `-`. Non-digit characters are skipped.
+fn str_to_int(s: String) -> Int:
+    let sign = 1
+    let i = 0
+    if len(s) > 0:
+        if byte_at(s, 0) == 45:
+            sign = 0 - 1
+            i = 1
+    let result = 0
+    while i < len(s):
+        let b = byte_at(s, i)
+        if b >= 48 and b <= 57:
+            result = result * 10 + b - 48
+        i = i + 1
+    return sign * result
+
+# Whether `s` begins with `prefix`.
+fn starts_with(s: String, prefix: String) -> Bool:
+    let result = false
+    if len(prefix) <= len(s):
+        result = substring(s, 0, len(prefix)) == prefix
+    return result
+
+# The index of the first occurrence of the one-character `c`, or -1 if absent.
+fn index_of(s: String, c: String) -> Int:
+    let found = 0 - 1
+    let i = 0
+    while i < len(s):
+        if char_at(s, i) == c:
+            if found < 0:
+                found = i
+        i = i + 1
+    return found
+
+# Split `s` on each occurrence of the one-character separator `sep`, returning the pieces.
+fn split(s: String, sep: String) -> List[String]:
+    let parts: List[String] = list()
+    let start = 0
+    let i = 0
+    while i < len(s):
+        if char_at(s, i) == sep:
+            push(parts, substring(s, start, i))
+            start = i + 1
+        i = i + 1
+    push(parts, substring(s, start, len(s)))
+    return parts
+
+# Read one line of input and parse it as an integer.
+fn read_int() -> Int:
+    return str_to_int(read_line())

@@ -217,7 +217,7 @@ impl Builtin {
         match name {
             "print" => Some(Builtin::Print),
             "read_line" => Some(Builtin::ReadLine),
-            "read_int" => Some(Builtin::ReadInt),
+            // `read_int` is a prelude function over `read_line` and `str_to_int`.
             "len" => Some(Builtin::Len),
             "push" => Some(Builtin::Push),
             "pop" => Some(Builtin::Pop),

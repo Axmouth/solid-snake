@@ -82,6 +82,18 @@ never reaches codegen.
 Overloading covers free functions and methods, by parameter types, with concrete overloads
 specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
 
+Runtime strings and formatting are done (Phase A of `plans/ROADMAP_GENERICS_STDLIB.md`). A `--no-opt`
+flag (`AnalysisOptions { fold_constants }`, threaded through `compile_with_opts`/`analyze_ast_with_opts`)
+disables constant folding so runtime string paths run instead of being folded away; source-based
+tests now run under both fold modes and assert identical output, catching mode divergences. Runtime
+string concat, string parameters, and string returns work. Number-to-string is `IntToStr`/`FloatToStr`/
+`BoolToStr` builtins, exposed as `int_to_str`/`float_to_str`/`bool_to_str` intrinsics; the user-facing
+surface is a single `str(x)` in the prelude (scalar overloads over the builtins, plus a `Display`
+protocol and a generic bridge `str[T: Display]` routing user types to `x.str()`). Two real bugs the
+no-fold flag surfaced were fixed: string `==`/`!=` compared heap identity not content (now a `StrEq`
+builtin), and `+` normalization pushed a constant operand left (valid for numbers, reversed string
+concat) so it now leaves string-literal operands in source order.
+
 Growable lists are done: `list(array)` builds a `List` (a small `{len, cap, backing-array}` object
 reusing `StructNew` and one universal list descriptor whose backing field is traced), `push(xs, x)`
 appends with amortized doubling, `xs[i]` and `len` work, and freeing releases the backing and its
@@ -91,18 +103,16 @@ tracing is correct.
 Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` and
 `ROADMAP_GENERICS_STDLIB.md`):
 
-1. Type-checker carve-out: extract a dedicated typing/inference pass from the mega-pass, now that
-   generic types and unified iteration are in and fully tested to guard the refactor. Fold in generic
-   protocol conformance checking (parameterized protocol references in `type`/`extend` headers), which
-   was deferred since dispatch is structural.
-2. Runtime strings and formatting: `IntToStr`/`FloatToStr`/`BoolToStr` builtins, reachable and tested
-   `emit_string_concat` (add a no-fold debug flag), string parameters. Prerequisite for the std lib
-   and closes the folding-masks-reality gap.
-3. Std lib assembly: grow the prelude into a small embedded std tree, move `Write*`/`ReadInt` into the
-   language, `list[T]()` empty constructor (now unblocked by generic types), `List[T]`/`Map[K,V]`.
-4. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
-   representation.
-5. Polish: list `pop`/`set`.
+1. Phase B, std lib assembly: grow the prelude into a small embedded std tree, move `Write*`/`ReadInt`
+   into the language over the thin builtin layer, `list[T]()` empty constructor (now unblocked by
+   generic types), list `pop`/`set`, `List[T]`/`Map[K,V]`.
+2. Phase C: generic protocol conformance checking (parameterized protocol references in `type`/
+   `extend` headers). Type-checking polish, folds into `ProtocolRegistry`.
+3. Phase D: overloaded constructors, reusing the overload table (register the implicit all-fields
+   constructor as an overload, allow user constructor overloads).
+4. The type-checker carve-out's remaining core (a literal pre-lowering typing pass) is deferred and
+   scoped in `plans/GENERIC_TYPES.md`; the inference engine and module extractions are done.
+5. Dynamic dispatch (vtables); list polish already noted above.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
 parameter types, resolved by exact match (no conversions), with a concrete overload specializing a

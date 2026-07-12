@@ -1541,12 +1541,33 @@ mod codegen_tests {
     }
 
     #[test]
+    fn prelude_option_result_methods() {
+        // The prelude Option/Result/Error enums and their methods work end to end, including a
+        // method call on a value returned across a function boundary and the Err path.
+        let (_, out) = run_src(
+            "fn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn divide(a: Int, b: Int) -> Result[Int, Error]:\n    if b == 0:\n        return Err(Invalid(\"divide by zero\"))\n    return Ok(a / b)\n\nprint(find_digit(\"ab7\").unwrap_or(0))\nprint(find_digit(\"abc\").is_some())\nprint(divide(10, 2).unwrap_or(0))\nprint(divide(10, 0).unwrap_or(-1))\nprint(divide(10, 0).is_err())\n",
+        );
+        assert_eq!(out, "7\nfalse\n5\n-1\ntrue\n");
+    }
+
+    #[test]
+    fn enum_method_does_not_collide_with_returning_function() {
+        // Regression: a function returning a generic enum with a method used to share the enum
+        // method's function id (the id was assigned before the return type was resolved, which
+        // registers the method), so calling the function jumped to the method and trapped.
+        let (_, out) = run_src(
+            "enum Box[T]:\n    Full(T)\n    Empty\n\n    fn tag(self) -> Int:\n        return match self:\n            case Full(v): 1\n            case Empty: 0\n\nfn make() -> Box[Int]:\n    return Full(9)\n\nlet b = make()\nlet r = match b:\n    case Full(v): v\n    case Empty: 0\nprint(r)\n",
+        );
+        assert_eq!(out, "9\n");
+    }
+
+    #[test]
     fn generic_enum_across_function_signatures() {
         // A generic enum as a function parameter and return type is monomorphized in the signature,
         // so a function can return `Option[Int]` (including a bare `None`) and another can match on
         // an `Option[Int]` parameter.
         let (_, out) = run_src(
-            "enum Option[T]:\n    Some(T)\n    None\n\nfn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): \"found \" + str(v)\n        case None: \"no digit\"\n\nprint(show(find_digit(\"abc7de\")))\nprint(show(find_digit(\"hello\")))\n",
+            "fn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): \"found \" + str(v)\n        case None: \"no digit\"\n\nprint(show(find_digit(\"abc7de\")))\nprint(show(find_digit(\"hello\")))\n",
         );
         assert_eq!(out, "found 7\nno digit\n");
     }
@@ -1589,7 +1610,7 @@ mod codegen_tests {
         // A computed arm value (`v * 10`, not a bare binding) still gives the match result its type,
         // so a later use like printing it resolves the right overload instead of an untyped value.
         let (_, out) = run_src(
-            "enum Option[T]:\n    Some(T)\n    None\n\nlet a: Option[Int] = Some(7)\nlet x = match a:\n    case Some(v): v * 10\n    case None: 0\nprint(x)\n",
+            "let a: Option[Int] = Some(7)\nlet x = match a:\n    case Some(v): v * 10\n    case None: 0\nprint(x)\n",
         );
         assert_eq!(out, "70\n");
     }
@@ -1627,7 +1648,7 @@ mod codegen_tests {
         // Constructing variants of a generic enum instantiates the concrete instance with a backing
         // layout per variant. The annotation completes the type parameter the payload does not fix.
         let ctx = analyze_source(
-            "enum Result[T, E]:\n    Ok(T)\n    Err(E)\n\nlet a: Result[Int, String] = Ok(5)\nlet b: Result[Int, String] = Err(\"bad\")\n",
+            "let a: Result[Int, String] = Ok(5)\nlet b: Result[Int, String] = Err(\"bad\")\n",
         );
         assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
         let inst = ctx

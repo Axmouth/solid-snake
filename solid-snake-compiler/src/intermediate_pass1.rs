@@ -2287,10 +2287,14 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             } else {
                 name.clone()
             };
-            let id = FuncId::new(ctx.function_table.len() + 1);
+            // Resolve the return type before assigning this function's id: a generic return
+            // (`-> Result[Int, E]`) instantiates the type and may register its methods, which take
+            // the next function ids. Computing the id first would collide this function with one of
+            // those methods.
             let ret_ty = ret
                 .as_ref()
                 .map(|t| resolve_declared_type(ctx, t, node_c.span));
+            let id = FuncId::new(ctx.function_table.len() + 1);
             ctx.function_table.insert(
                 link.clone(),
                 FuncSig {

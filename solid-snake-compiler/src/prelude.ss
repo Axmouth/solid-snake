@@ -134,3 +134,53 @@ fn split(s: String, sep: String) -> List[String]:
 # Read one line of input and parse it as an integer.
 fn read_int() -> Int:
     return str_to_int(read_line())
+
+# Errors-as-values. `Option[T]` is a value that may be absent; `Result[T, E]` is a value or an error.
+# Fallible operations return these instead of trapping, so a program recovers rather than aborting.
+# `Error` is the standard error type: a small set of failure kinds a library can return and a caller
+# can match on.
+
+enum Option[T]:
+    Some(T)
+    None
+
+    fn is_some(self) -> Bool:
+        return match self:
+            case Some(v): true
+            case None: false
+
+    fn is_none(self) -> Bool:
+        return match self:
+            case Some(v): false
+            case None: true
+
+    # The contained value, or `fallback` when absent.
+    fn unwrap_or(self, fallback: T) -> T:
+        return match self:
+            case Some(v): v
+            case None: fallback
+
+enum Result[T, E]:
+    Ok(T)
+    Err(E)
+
+    fn is_ok(self) -> Bool:
+        return match self:
+            case Ok(v): true
+            case Err(e): false
+
+    fn is_err(self) -> Bool:
+        return match self:
+            case Ok(v): false
+            case Err(e): true
+
+    # The success value, or `fallback` when this is an error.
+    fn unwrap_or(self, fallback: T) -> T:
+        return match self:
+            case Ok(v): v
+            case Err(e): fallback
+
+enum Error:
+    NotFound
+    PermissionDenied
+    Invalid(String)

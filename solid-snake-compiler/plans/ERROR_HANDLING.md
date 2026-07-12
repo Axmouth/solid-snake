@@ -270,7 +270,20 @@ a wildcard `case _`, and nested/literal patterns.
 7. Tests: statement and expression match over `Option`/`Result`; payload binding; a reference payload
    matched and used; exhaustiveness error on a missing arm; both fold modes.
 
-## Phase 4: prelude `Option`, `Result`, `Error`
+## Phase 4: prelude `Option`, `Result`, `Error` — DONE
+
+Landed: `prelude.ss` defines `enum Option[T]` (Some/None), `enum Result[T, E]` (Ok/Err), and a
+non-generic `enum Error` (NotFound/PermissionDenied/Invalid(String)), with methods `is_some`/`is_none`/
+`unwrap_or` on Option and `is_ok`/`is_err`/`unwrap_or` on Result (each over `match self`). Generic-enum
+methods are hoisted per instance (already built in `instantiate_generic_enum`). A function-id
+collision fixed here: a function returning a generic enum with a method got the method's id, because
+the id was assigned before the return type was resolved (which registers the method) — the return type
+is now resolved first. Tests `prelude_option_result_methods`,
+`enum_method_does_not_collide_with_returning_function`. Deferred: `unwrap`/`expect` (need a
+trap-with-message), `map`/`and_then` (need generic method return-type inference), non-generic enum
+methods (Error has none yet; `hoist_methods` has no `EnumDef` arm).
+
+Original notes follow.
 
 1. In `prelude.ss` (already supports generic types): declare `enum Option[T]: Some(T); None`,
    `enum Result[T, E]: Ok(T); Err(E)`, and `enum Error: NotFound; PermissionDenied; Invalid(String)`.

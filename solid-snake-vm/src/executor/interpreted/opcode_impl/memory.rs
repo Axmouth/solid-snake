@@ -57,6 +57,19 @@ pub const LIST_CAP_OFFSET: usize = 24;
 pub const LIST_BACKING_OFFSET: usize = 32;
 pub const LIST_SIZE: usize = 40;
 
+/// A hash map `[descriptor][refcount][size][cap][value_ref][entries]`. `size` is the number of
+/// occupied entries and `cap` the slot count (a power of two). `value_ref` is 1 when values are
+/// reference-counted (so one descriptor serves maps of any value type). `entries` is the section
+/// index of a raw open-addressing table of `cap` slots, each two u64s (key section index, value),
+/// with `MAP_EMPTY_KEY` marking a free slot.
+pub const MAP_SIZE_OFFSET: usize = 16;
+pub const MAP_CAP_OFFSET: usize = 24;
+pub const MAP_VALUE_REF_OFFSET: usize = 32;
+pub const MAP_ENTRIES_OFFSET: usize = 40;
+pub const MAP_OBJ_SIZE: usize = 48;
+/// Sentinel key marking an empty slot. No heap section index is `u64::MAX`.
+pub const MAP_EMPTY_KEY: u64 = u64::MAX;
+
 /// Allocate a reference-counted string section holding `bytes`, with the shared object header
 /// (`[descriptor id][refcount][byte length][bytes]`) and a refcount of 1. Returns the section index.
 /// Shared by string-literal materialization (`StoreConstantArray`) and the read builtins.
@@ -163,13 +176,19 @@ pub(crate) fn release_cascade(
 
         // Gather the reference children (named by the descriptor) before freeing the parent.
         let desc_id = read_u64_at(executor, idx, DESCRIPTOR_OFFSET)? as usize;
-        let (offsets, finalizer, array_elem_ref): (Vec<usize>, Option<u64>, Option<bool>) = executor
+        let (offsets, finalizer, array_elem_ref, is_map): (
+            Vec<usize>,
+            Option<u64>,
+            Option<bool>,
+            bool,
+        ) = executor
             .descriptor(desc_id)
             .map(|d| {
                 (
                     d.ref_field_offsets.iter().map(|o| *o as usize).collect(),
                     d.finalizer,
                     d.array_elem_ref,
+                    d.is_map,
                 )
             })
             .unwrap_or_default();
@@ -179,20 +198,38 @@ pub(crate) fn release_cascade(
             executor.invoke_finalizer(func_id, idx)?;
         }
 
-        // Collect the reference children to release: an array traces its inline elements (when they
-        // are references), a struct traces the named reference fields.
+        // Collect the reference children to release: a map traces every entry's key (a string) and,
+        // when its values are references, each value, then frees its entries storage; an array traces
+        // its inline elements (when they are references); a struct traces the named reference fields.
         let mut children = Vec::new();
-        match array_elem_ref {
-            Some(true) => {
-                let len = read_u64_at(executor, idx, ARRAY_LENGTH_OFFSET)? as usize;
-                for i in 0..len {
-                    children.push(read_u64_at(executor, idx, ARRAY_DATA_OFFSET + i * 8)? as usize);
+        if is_map {
+            let cap = read_u64_at(executor, idx, MAP_CAP_OFFSET)? as usize;
+            let value_ref = read_u64_at(executor, idx, MAP_VALUE_REF_OFFSET)? != 0;
+            let entries = read_u64_at(executor, idx, MAP_ENTRIES_OFFSET)? as usize;
+            for i in 0..cap {
+                let key = read_u64_at(executor, entries, i * 16)?;
+                if key != MAP_EMPTY_KEY {
+                    children.push(key as usize);
+                    if value_ref {
+                        children.push(read_u64_at(executor, entries, i * 16 + 8)? as usize);
+                    }
                 }
             }
-            Some(false) => {}
-            None => {
-                for off in offsets {
-                    children.push(read_u64_at(executor, idx, off)? as usize);
+            executor.heap_mut().free(entries)?;
+        } else {
+            match array_elem_ref {
+                Some(true) => {
+                    let len = read_u64_at(executor, idx, ARRAY_LENGTH_OFFSET)? as usize;
+                    for i in 0..len {
+                        children
+                            .push(read_u64_at(executor, idx, ARRAY_DATA_OFFSET + i * 8)? as usize);
+                    }
+                }
+                Some(false) => {}
+                None => {
+                    for off in offsets {
+                        children.push(read_u64_at(executor, idx, off)? as usize);
+                    }
                 }
             }
         }

@@ -137,6 +137,8 @@ pub enum LogosToken<'source> {
     List,
     #[token("Array", word_callback)]
     Array,
+    #[token("Map", word_callback)]
+    Map,
     #[token("Byte", word_callback)]
     ByteType,
 

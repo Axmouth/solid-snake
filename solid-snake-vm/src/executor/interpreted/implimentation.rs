@@ -334,6 +334,11 @@ pub struct Descriptor {
     /// `ARRAY_LENGTH_OFFSET`, elements from `ARRAY_DATA_OFFSET`) are the trace map instead of
     /// `ref_field_offsets`. `None` for a struct.
     pub array_elem_ref: Option<bool>,
+    /// Marks the universal map descriptor: on free the runtime releases each entry's key (always a
+    /// string) and, when the map's own value-reference flag is set, its value, then frees the entries
+    /// storage. Whether values are references is read from the map object, so one descriptor serves
+    /// every map.
+    pub is_map: bool,
 }
 
 /// Where program output (the print opcodes) goes. One pluggable sink covers every consumer:

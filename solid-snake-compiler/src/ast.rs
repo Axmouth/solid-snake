@@ -926,6 +926,11 @@ pub enum IntermediateType {
     List {
         inner: Box<IntermediateType>,
     },
+    /// A hash map `Map[K, V]`. Keys are `String` in the current implementation.
+    Map {
+        key: Box<IntermediateType>,
+        value: Box<IntermediateType>,
+    },
     Object {
         properties: BTreeMap<String, IntermediateType>,
     },
@@ -965,6 +970,7 @@ impl std::fmt::Display for IntermediateType {
             }
             IntermediateType::Array { inner: _ } => write!(f, "[]"),
             IntermediateType::List { inner: _ } => write!(f, "[,]"),
+            IntermediateType::Map { key, value } => write!(f, "Map[{key}, {value}]"),
             IntermediateType::Object { properties: _ } => write!(f, "{{}}"),
             IntermediateType::Tuple { inner: _ } => write!(f, "()"),
             IntermediateType::Indirect { target } => write!(f, "->{}", target),
@@ -1000,6 +1006,10 @@ pub enum ProcessedType {
     List {
         inner: Box<ProcessedType>,
     },
+    Map {
+        key: Box<ProcessedType>,
+        value: Box<ProcessedType>,
+    },
     Object {
         properties: BTreeMap<String, ProcessedType>,
     },
@@ -1030,6 +1040,7 @@ impl std::fmt::Display for ProcessedType {
             ProcessedType::Float => write!(f, "Float"),
             ProcessedType::Array { inner: _ } => write!(f, "[]"),
             ProcessedType::List { inner: _ } => write!(f, "[,]"),
+            ProcessedType::Map { key, value } => write!(f, "Map[{key}, {value}]"),
             ProcessedType::Object { properties: _ } => write!(f, "{{}}"),
             ProcessedType::Tuple { inner: _ } => write!(f, "()"),
             ProcessedType::Indirect { target } => write!(f, "->{}", target),
@@ -1062,6 +1073,10 @@ impl IntermediateType {
                     }),
             IntermediateType::List { inner } => Ok(ProcessedType::List {
                         inner: Box::new(inner.try_to_processed(span)?),
+                    }),
+            IntermediateType::Map { key, value } => Ok(ProcessedType::Map {
+                        key: Box::new(key.try_to_processed(span)?),
+                        value: Box::new(value.try_to_processed(span)?),
                     }),
             IntermediateType::Object { properties } => Ok(ProcessedType::Object {
                         properties: properties

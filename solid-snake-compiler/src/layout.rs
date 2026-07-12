@@ -54,6 +54,7 @@ fn is_reference(typ: &IntermediateType) -> bool {
             | IntermediateType::String
             | IntermediateType::Array { .. }
             | IntermediateType::List { .. }
+            | IntermediateType::Map { .. }
     )
 }
 
@@ -66,6 +67,7 @@ pub struct LayoutRegistry {
     struct_table: HashMap<String, StructLayout>,
     arrays: Vec<ArrayDescriptor>,
     list_descriptor: Option<usize>,
+    map_descriptor: Option<usize>,
     next_descriptor_id: usize,
 }
 
@@ -116,6 +118,17 @@ impl LayoutRegistry {
         id
     }
 
+    /// The universal descriptor id for maps, allocated on first use. One descriptor serves every map;
+    /// whether values are references is stored in each map object, and keys are always strings.
+    pub fn map_descriptor_id(&mut self) -> usize {
+        if let Some(id) = self.map_descriptor {
+            return id;
+        }
+        let id = self.alloc_descriptor_id();
+        self.map_descriptor = Some(id);
+        id
+    }
+
     /// Descriptor id for an array with the given element type, creating one on first use.
     pub fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
         if let Some(existing) = self.arrays.iter().find(|a| &a.inner == inner) {
@@ -135,7 +148,7 @@ impl LayoutRegistry {
     /// the protocol and function registries.
     pub fn descriptors(&self, finalizer_for: impl Fn(&str) -> Option<u64>) -> Vec<Descriptor> {
         use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
-            LIST_BACKING_OFFSET, LIST_SIZE,
+            LIST_BACKING_OFFSET, LIST_SIZE, MAP_OBJ_SIZE,
         };
 
         // Descriptors are placed by id into a dense table, sized to the highest id handed out.
@@ -146,6 +159,7 @@ impl LayoutRegistry {
                 ref_field_offsets: Vec::new(),
                 finalizer: None,
                 array_elem_ref: None,
+                is_map: false,
             };
             total
         ];
@@ -160,6 +174,7 @@ impl LayoutRegistry {
                     .collect(),
                 finalizer: finalizer_for(name),
                 array_elem_ref: None,
+                is_map: false,
             };
         }
         // The one list descriptor, placed at its allocated id if any list was built.
@@ -169,6 +184,18 @@ impl LayoutRegistry {
                 ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
                 finalizer: None,
                 array_elem_ref: None,
+                is_map: false,
+            };
+        }
+        // The one map descriptor. Its release traces the entries table (keys, and values when they
+        // are references), read from the map object rather than the descriptor.
+        if let Some(map_id) = self.map_descriptor {
+            descriptors[map_id] = Descriptor {
+                size: MAP_OBJ_SIZE as u32,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+                array_elem_ref: None,
+                is_map: true,
             };
         }
         // Array descriptors, each at its allocated id, recording whether elements are references.
@@ -178,6 +205,7 @@ impl LayoutRegistry {
                 ref_field_offsets: Vec::new(),
                 finalizer: None,
                 array_elem_ref: Some(array.elem_ref),
+                is_map: false,
             };
         }
         descriptors

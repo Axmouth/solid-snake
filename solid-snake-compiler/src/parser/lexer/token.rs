@@ -35,6 +35,7 @@ pub enum Token<'source> {
     StringType,
     List,
     Array,
+    Map,
     Enum,
     ByteType,
 
@@ -111,6 +112,7 @@ impl Token<'_> {
             Token::ByteType => "type 'Byte'".into(),
             Token::List => "type constructor 'List'".into(),
             Token::Array => "type constructor 'Array'".into(),
+            Token::Map => "type constructor 'Map'".into(),
             Token::Enum => "keyword 'enum'".into(),
             Token::EqEq => "'=='".into(),
             Token::NotEq => "'!='".into(),

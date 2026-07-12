@@ -30,6 +30,11 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::ListPop) => builtin_list_pop(executor),
         Some(BuiltinFn::ListSet) => builtin_list_set(executor),
         Some(BuiltinFn::StrEq) => builtin_str_eq(executor),
+        Some(BuiltinFn::MapNew) => builtin_map_new(executor),
+        Some(BuiltinFn::MapSet) => builtin_map_set(executor),
+        Some(BuiltinFn::MapGet) => builtin_map_get(executor),
+        Some(BuiltinFn::MapHas) => builtin_map_has(executor),
+        Some(BuiltinFn::MapLen) => builtin_map_len(executor),
         Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
         Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
         Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
@@ -156,6 +161,181 @@ fn builtin_list_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     } else {
         write_header_u64(executor, backing, slot, value)?;
     }
+    Ok(())
+}
+
+/// FNV-1a hash of the bytes, for map key placement.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+const MAP_INITIAL_CAP: usize = 8;
+
+/// Allocate a fresh open-addressing table of `cap` slots (two u64s each), every key slot marked
+/// empty. Returns the section index.
+fn alloc_map_entries(
+    executor: &mut VmInterpretedExecutor,
+    cap: usize,
+) -> Result<usize, VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::MAP_EMPTY_KEY;
+    let entries = executor.heap_mut().alloc(cap * 16)?;
+    for i in 0..cap {
+        write_header_u64(executor, entries, i * 16, MAP_EMPTY_KEY)?;
+        write_header_u64(executor, entries, i * 16 + 8, 0)?;
+    }
+    Ok(entries)
+}
+
+/// Locate the slot for `key` in the `cap`-slot table at `entries`: the slot whose key equals `key`
+/// by content, or the first empty slot. Returns `(slot, found)`.
+fn map_probe(
+    executor: &VmInterpretedExecutor,
+    entries: usize,
+    cap: usize,
+    key: usize,
+) -> Result<(usize, bool), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::MAP_EMPTY_KEY;
+    let key_bytes = string_bytes(executor, key)?;
+    let mask = cap - 1;
+    let mut i = (fnv1a(&key_bytes) as usize) & mask;
+    loop {
+        let slot_key = read_header_u64(executor, entries, i * 16)?;
+        if slot_key == MAP_EMPTY_KEY {
+            return Ok((i, false));
+        }
+        if string_bytes(executor, slot_key as usize)? == key_bytes {
+            return Ok((i, true));
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+/// Double the map's table and rehash its entries into it. Refcounts are unchanged: the same keys and
+/// values move to new slots.
+fn map_grow(executor: &mut VmInterpretedExecutor, map: usize) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        MAP_CAP_OFFSET, MAP_EMPTY_KEY, MAP_ENTRIES_OFFSET,
+    };
+    let old_cap = read_header_u64(executor, map, MAP_CAP_OFFSET)? as usize;
+    let old_entries = read_header_u64(executor, map, MAP_ENTRIES_OFFSET)? as usize;
+    let new_cap = old_cap * 2;
+    let new_entries = alloc_map_entries(executor, new_cap)?;
+    for i in 0..old_cap {
+        let key = read_header_u64(executor, old_entries, i * 16)?;
+        if key != MAP_EMPTY_KEY {
+            let value = read_header_u64(executor, old_entries, i * 16 + 8)?;
+            let (slot, _) = map_probe(executor, new_entries, new_cap, key as usize)?;
+            write_header_u64(executor, new_entries, slot * 16, key)?;
+            write_header_u64(executor, new_entries, slot * 16 + 8, value)?;
+        }
+    }
+    executor.heap_mut().free(old_entries)?;
+    write_header_u64(executor, map, MAP_CAP_OFFSET, new_cap as u64)?;
+    write_header_u64(executor, map, MAP_ENTRIES_OFFSET, new_entries as u64)?;
+    Ok(())
+}
+
+/// `map_new`: create an empty string-keyed map. R1 = 1 when values are references, R2 = the map
+/// descriptor id. Returns the map in R0.
+fn builtin_map_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        DESCRIPTOR_OFFSET, MAP_CAP_OFFSET, MAP_ENTRIES_OFFSET, MAP_OBJ_SIZE, MAP_SIZE_OFFSET,
+        MAP_VALUE_REF_OFFSET, REFCOUNT_OFFSET,
+    };
+    let value_ref = executor.registers().raw[1];
+    let desc_id = executor.registers().raw[2];
+    let entries = alloc_map_entries(executor, MAP_INITIAL_CAP)?;
+    let map = executor.heap_mut().alloc(MAP_OBJ_SIZE)?;
+    write_header_u64(executor, map, DESCRIPTOR_OFFSET, desc_id)?;
+    write_header_u64(executor, map, REFCOUNT_OFFSET, 1)?;
+    write_header_u64(executor, map, MAP_SIZE_OFFSET, 0)?;
+    write_header_u64(executor, map, MAP_CAP_OFFSET, MAP_INITIAL_CAP as u64)?;
+    write_header_u64(executor, map, MAP_VALUE_REF_OFFSET, value_ref)?;
+    write_header_u64(executor, map, MAP_ENTRIES_OFFSET, entries as u64)?;
+    executor.registers_mut().raw[0] = map as u64;
+    Ok(())
+}
+
+/// `map_set`: set the value for string key R2 in map R1 to R3. Retains the key and (for reference
+/// values) the value, releasing a replaced value.
+fn builtin_map_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        adjust_refcount, release_cascade, MAP_CAP_OFFSET, MAP_ENTRIES_OFFSET, MAP_SIZE_OFFSET,
+        MAP_VALUE_REF_OFFSET,
+    };
+    let map = executor.registers().raw[1] as usize;
+    let key = executor.registers().raw[2];
+    let value = executor.registers().raw[3];
+    let value_ref = read_header_u64(executor, map, MAP_VALUE_REF_OFFSET)? != 0;
+    let size = read_header_u64(executor, map, MAP_SIZE_OFFSET)?;
+    let cap = read_header_u64(executor, map, MAP_CAP_OFFSET)? as usize;
+    let entries = read_header_u64(executor, map, MAP_ENTRIES_OFFSET)? as usize;
+    let (slot, found) = map_probe(executor, entries, cap, key as usize)?;
+    if found {
+        if value_ref {
+            let old = read_header_u64(executor, entries, slot * 16 + 8)?;
+            adjust_refcount(executor, value as usize, 1)?;
+            write_header_u64(executor, entries, slot * 16 + 8, value)?;
+            release_cascade(executor, old as usize)?;
+        } else {
+            write_header_u64(executor, entries, slot * 16 + 8, value)?;
+        }
+        return Ok(());
+    }
+    // A new entry: the map now owns the key (always a string) and, for reference values, the value.
+    adjust_refcount(executor, key as usize, 1)?;
+    if value_ref {
+        adjust_refcount(executor, value as usize, 1)?;
+    }
+    write_header_u64(executor, entries, slot * 16, key)?;
+    write_header_u64(executor, entries, slot * 16 + 8, value)?;
+    write_header_u64(executor, map, MAP_SIZE_OFFSET, size + 1)?;
+    // Keep the load factor under about 0.7 by doubling when it would be exceeded.
+    if (size + 1) as usize * 10 >= cap * 7 {
+        map_grow(executor, map)?;
+    }
+    Ok(())
+}
+
+/// `map_get`: return the value for string key R2 in map R1, in R0. A missing key traps.
+fn builtin_map_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{MAP_CAP_OFFSET, MAP_ENTRIES_OFFSET};
+    let map = executor.registers().raw[1] as usize;
+    let key = executor.registers().raw[2] as usize;
+    let cap = read_header_u64(executor, map, MAP_CAP_OFFSET)? as usize;
+    let entries = read_header_u64(executor, map, MAP_ENTRIES_OFFSET)? as usize;
+    let (slot, found) = map_probe(executor, entries, cap, key)?;
+    if !found {
+        return Err(VmExecutionError::InvalidMemoryAccess);
+    }
+    let value = read_header_u64(executor, entries, slot * 16 + 8)?;
+    executor.registers_mut().raw[0] = value;
+    Ok(())
+}
+
+/// `map_has`: return 1 in R0 if map R1 has the string key R2, else 0.
+fn builtin_map_has(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{MAP_CAP_OFFSET, MAP_ENTRIES_OFFSET};
+    let map = executor.registers().raw[1] as usize;
+    let key = executor.registers().raw[2] as usize;
+    let cap = read_header_u64(executor, map, MAP_CAP_OFFSET)? as usize;
+    let entries = read_header_u64(executor, map, MAP_ENTRIES_OFFSET)? as usize;
+    let (_, found) = map_probe(executor, entries, cap, key)?;
+    executor.registers_mut().raw[0] = found as u64;
+    Ok(())
+}
+
+/// `map_len`: return the number of entries in map R1, in R0.
+fn builtin_map_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::MAP_SIZE_OFFSET;
+    let map = executor.registers().raw[1] as usize;
+    let size = read_header_u64(executor, map, MAP_SIZE_OFFSET)?;
+    executor.registers_mut().raw[0] = size;
     Ok(())
 }
 

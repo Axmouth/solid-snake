@@ -84,6 +84,17 @@ fn parse_type_inner(stream: &mut TokenStream, ctx: &mut ParseContext) -> Interme
                 inner: Box::new(inner),
             }
         }
+        Token::Map => {
+            passret!(stream.expect(&Token::LBracket), ctx);
+            let key = parse_type_inner(stream, ctx);
+            passret!(stream.expect(&Token::Comma), ctx);
+            let value = parse_type_inner(stream, ctx);
+            passret!(stream.expect(&Token::RBracket), ctx);
+            IntermediateType::Map {
+                key: Box::new(key),
+                value: Box::new(value),
+            }
+        }
         Token::LBrace => {
             let mut props = BTreeMap::new();
 
@@ -543,12 +554,24 @@ mod tests {
 
     #[test]
     fn test_generic_reference_multiple_args() {
-        let (ty, _) = parse_type_from_str("Map[String, Int]");
+        let (ty, _) = parse_type_from_str("Pair[String, Int]");
         assert_eq!(
             ty,
             IntermediateType::Generic {
-                name: "Map".to_string(),
+                name: "Pair".to_string(),
                 args: vec![IntermediateType::String, IntermediateType::Int],
+            }
+        );
+    }
+
+    #[test]
+    fn test_map_type() {
+        let (ty, _) = parse_type_from_str("Map[String, Int]");
+        assert_eq!(
+            ty,
+            IntermediateType::Map {
+                key: Box::new(IntermediateType::String),
+                value: Box::new(IntermediateType::Int),
             }
         );
     }

@@ -50,6 +50,8 @@ impl BCType {
             // An array or list value is a heap section index, carried in a u64 register.
             ProcessedType::Array { inner: _ } => Self::U64,
             ProcessedType::List { inner: _ } => Self::U64,
+            // A map value is a heap section index, carried in a u64 register.
+            ProcessedType::Map { .. } => Self::U64,
             ProcessedType::Object { properties } => todo!(),
             ProcessedType::Tuple { inner } => todo!(),
             ProcessedType::Indirect { target } => todo!(),
@@ -546,6 +548,7 @@ fn is_rc(typ: &ProcessedType) -> bool {
             | ProcessedType::String
             | ProcessedType::Array { .. }
             | ProcessedType::List { .. }
+            | ProcessedType::Map { .. }
     )
 }
 
@@ -674,7 +677,12 @@ fn lower_body(
                 | Builtin::Set
                 | Builtin::IntToStr
                 | Builtin::FloatToStr
-                | Builtin::BoolToStr => {
+                | Builtin::BoolToStr
+                | Builtin::MapNew
+                | Builtin::MapSet
+                | Builtin::MapGet
+                | Builtin::MapHas
+                | Builtin::MapLen => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -694,6 +702,11 @@ fn lower_body(
                         Builtin::IntToStr => BuiltinFn::IntToStr,
                         Builtin::FloatToStr => BuiltinFn::FloatToStr,
                         Builtin::BoolToStr => BuiltinFn::BoolToStr,
+                        Builtin::MapNew => BuiltinFn::MapNew,
+                        Builtin::MapSet => BuiltinFn::MapSet,
+                        Builtin::MapGet => BuiltinFn::MapGet,
+                        Builtin::MapHas => BuiltinFn::MapHas,
+                        Builtin::MapLen => BuiltinFn::MapLen,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -701,9 +714,10 @@ fn lower_body(
                         let (dreg, instrs) = get_var_register(dest.id(), reg_alloc)?;
                         instructions.extend_from_slice(&instrs);
                         instructions.push(UnprocessedInstruction::MoveU64((dreg.into(), 0u8.into())));
-                        // An indexed element is a borrowed reference, so retain it. (read_line returns
-                        // a fresh string already owning its one reference, so it is not retained.)
-                        if matches!(builtin, Builtin::ArrayGet | Builtin::ListGet) {
+                        // An indexed element or a map value is a borrowed reference, so retain it.
+                        // (read_line and the conversions return a fresh string already owning its one
+                        // reference, so they are not retained.)
+                        if matches!(builtin, Builtin::ArrayGet | Builtin::ListGet | Builtin::MapGet) {
                             emit_retain(dest.typ(), dreg, &mut instructions);
                         }
                     }
@@ -1516,6 +1530,48 @@ mod codegen_tests {
             "let xs = list([\"a\"])\npush(xs, \"b\")\npush(xs, \"c\")\nprint(xs[0])\nprint(xs[2])\nprint(len(xs))\n",
         );
         assert_eq!(out, "a\nc\n3\n");
+    }
+
+    #[test]
+    fn map_set_get_update_has_len() {
+        let (_, out) = run_src(
+            "let m: Map[String, Int] = map()\nset(m, \"a\", 1)\nset(m, \"b\", 2)\nset(m, \"a\", 10)\nprint(len(m))\nprint(m[\"a\"])\nprint(m[\"b\"])\nif has(m, \"a\"):\n    print(\"yes\")\nif has(m, \"z\"):\n    print(\"no\")\nprint(\"end\")\n",
+        );
+        assert_eq!(out, "2\n10\n2\nyes\nend\n");
+    }
+
+    #[test]
+    fn map_of_strings_updates_value() {
+        let (_, out) = run_src(
+            "let m: Map[String, String] = map()\nset(m, \"k\", \"first\")\nset(m, \"k\", \"second\")\nprint(m[\"k\"])\nprint(len(m))\n",
+        );
+        assert_eq!(out, "second\n1\n");
+    }
+
+    #[test]
+    fn map_grows_past_initial_capacity() {
+        // Insert more entries than the initial table holds, forcing a rehash, then read them back.
+        let (_, out) = run_src(
+            "let m: Map[String, Int] = map()\nlet i = 0\nwhile i < 30:\n    set(m, int_to_str(i), i)\n    i = i + 1\nprint(len(m))\nprint(m[\"7\"])\nprint(m[\"29\"])\n",
+        );
+        assert_eq!(out, "30\n7\n29\n");
+    }
+
+    #[test]
+    fn map_of_references_does_not_leak() {
+        // Each iteration builds a map whose keys and values are both references, then drops it.
+        // `heap_section_count` is the peak simultaneous section usage, so a real leak accumulates and
+        // grows it with iteration count while a correct release keeps it flat. Four entries keep the
+        // peak small so the bound is tight. (Growth's transient double-backing is exercised by
+        // map_grows_past_initial_capacity.)
+        let (vm, _) = run_src_no_opt(
+            "let n = 0\nwhile n < 40:\n    let m: Map[String, String] = map()\n    set(m, \"a\", \"1\")\n    set(m, \"b\", \"2\")\n    set(m, \"c\", \"3\")\n    set(m, \"d\", \"4\")\n    n = n + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 12,
+            "expected maps and their keys/values freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

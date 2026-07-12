@@ -85,6 +85,19 @@ pub enum BuiltinFn {
     /// Set element R2 of the growable list in R1 to the value in R3, bounds-checked against the list's
     /// length. A reference element release the old value and retains the new one.
     ListSet = 17,
+    /// Create an empty string-keyed hash map and return it in R0. R1 is 1 when values are references
+    /// (reference counted), 0 otherwise.
+    MapNew = 18,
+    /// Set the value for a string key in the map in R1: R2 = key, R3 = value. Retains the key and
+    /// (when values are references) the value, releasing a replaced value.
+    MapSet = 19,
+    /// Return the value for the string key R2 in the map R1, in R0. A missing key traps, so guard
+    /// with `MapHas` first.
+    MapGet = 20,
+    /// Return 1 in R0 if the map in R1 contains the string key R2, else 0.
+    MapHas = 21,
+    /// Return the number of entries in the map in R1, in R0.
+    MapLen = 22,
 }
 
 impl BuiltinFn {

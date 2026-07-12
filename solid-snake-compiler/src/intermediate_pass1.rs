@@ -194,6 +194,14 @@ pub enum Builtin {
     IntToStr,
     FloatToStr,
     BoolToStr,
+    /// Map operations, dispatched by receiver type rather than `from_name`. `MapNew` builds an empty
+    /// map (its args are the value-reference flag and the map descriptor id); `MapGet`'s result type
+    /// is the map's value type, set at the lowering site.
+    MapNew,
+    MapSet,
+    MapGet,
+    MapHas,
+    MapLen,
 }
 
 impl Builtin {
@@ -227,6 +235,11 @@ impl Builtin {
             Builtin::IntToStr => "int_to_str",
             Builtin::FloatToStr => "float_to_str",
             Builtin::BoolToStr => "bool_to_str",
+            Builtin::MapNew => "map",
+            Builtin::MapSet => "set",
+            Builtin::MapGet => "<index>",
+            Builtin::MapHas => "has",
+            Builtin::MapLen => "len",
         }
     }
 
@@ -242,6 +255,10 @@ impl Builtin {
             Builtin::Pop => Some(1),
             Builtin::Set => Some(3),
             Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => Some(1),
+            Builtin::MapNew => Some(2),
+            Builtin::MapSet => Some(3),
+            Builtin::MapGet | Builtin::MapHas => Some(2),
+            Builtin::MapLen => Some(1),
         }
     }
 
@@ -260,6 +277,10 @@ impl Builtin {
             Builtin::IntToStr | Builtin::FloatToStr | Builtin::BoolToStr => {
                 Some(IntermediateType::String)
             }
+            // MapNew and MapGet return types depend on the map and are set at the lowering site.
+            Builtin::MapNew | Builtin::MapGet | Builtin::MapSet => None,
+            Builtin::MapHas => Some(IntermediateType::Boolean),
+            Builtin::MapLen => Some(IntermediateType::Int),
         }
     }
 }
@@ -2668,6 +2689,7 @@ pub fn flatten_expr_to_var(
                             | IntermediateType::String
                             | IntermediateType::Array { .. }
                             | IntermediateType::List { .. }
+                | IntermediateType::Map { .. }
                     );
                     let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
                     let mut all_instrs = Vec::new();
@@ -2794,9 +2816,89 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
+            // `map()` builds an empty string-keyed hash map; its key and value types come from the
+            // declared type (`let m: Map[String, Int] = map()`). The native builtin needs the value
+            // reference-ness and the map descriptor id, passed as arguments.
+            if fn_name == "map" {
+                if !args.is_empty() {
+                    return Err(CompileError::unexpected_error(
+                        format!("'map' takes no arguments, got {}", args.len()),
+                        expr.span,
+                    ));
+                }
+                let (key, value) = match hint {
+                    Some(IntermediateType::Map { key, value }) => {
+                        ((**key).clone(), (**value).clone())
+                    }
+                    _ => {
+                        return Err(CompileError::unexpected_error(
+                            "cannot infer the type of 'map()'; annotate it, for example 'let m: Map[String, Int] = map()'".to_string(),
+                            expr.span,
+                        ));
+                    }
+                };
+                if key != IntermediateType::String {
+                    return Err(CompileError::unexpected_error(
+                        format!("map keys must be String, got {key}"),
+                        expr.span,
+                    ));
+                }
+                let value_ref = matches!(
+                    value,
+                    IntermediateType::Custom { .. }
+                        | IntermediateType::String
+                        | IntermediateType::Array { .. }
+                        | IntermediateType::List { .. }
+                        | IntermediateType::Map { .. }
+                );
+                let desc_id = ctx.layout.map_descriptor_id();
+
+                let mut all_instrs = Vec::new();
+                let value_ref_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Assign {
+                        target: value_ref_arg.clone(),
+                        value: IRExpr::Int(value_ref as i64),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+                let desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Assign {
+                        target: desc_arg.clone(),
+                        value: IRExpr::Int(desc_id as i64),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::Map {
+                        key: Box::new(key),
+                        value: Box::new(value),
+                    },
+                    expr.span,
+                );
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::CallBuiltin {
+                        builtin: Builtin::MapNew,
+                        args: vec![value_ref_arg, desc_arg],
+                        dest: Some(target.clone()),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+                return Ok((target, all_instrs));
+            }
+
             // A call to a value-returning builtin (for example `read_int()`) lowers to a
             // `CallBuiltin` with a destination, typed from the builtin's return.
-            if let Some(builtin) = Builtin::from_name(&fn_name) {
+            if let Some(builtin) = builtin_for_call(&fn_name, args, ctx) {
                 // `pop`'s result is the element type of its list argument, resolved here rather than
                 // by a fixed `ret_type`.
                 let ret = if builtin == Builtin::Pop {
@@ -3241,6 +3343,7 @@ pub fn flatten_expr_to_var(
                 | IntermediateType::String
                 | IntermediateType::Array { .. }
                 | IntermediateType::List { .. }
+                | IntermediateType::Map { .. }
             );
             let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
             ctx.set_type(
@@ -3275,9 +3378,12 @@ pub fn flatten_expr_to_var(
             let (base_var, mut instrs) =
                 flatten_expr_to_var(base, ctx, base_temp, None, statement_id)?;
 
-            let (elem_ty, getter) = match ctx.get_type(base_var.id()) {
-                IntermediateType::Array { inner } => (*inner, Builtin::ArrayGet),
-                IntermediateType::List { inner } => (*inner, Builtin::ListGet),
+            // The element type and getter depend on the container. A map is indexed by its key (a
+            // string); an array or list by an integer.
+            let (elem_ty, getter, index_hint) = match ctx.get_type(base_var.id()) {
+                IntermediateType::Array { inner } => (*inner, Builtin::ArrayGet, IntermediateType::Int),
+                IntermediateType::List { inner } => (*inner, Builtin::ListGet, IntermediateType::Int),
+                IntermediateType::Map { key, value } => (*value, Builtin::MapGet, *key),
                 other => {
                     return Err(CompileError::unexpected_error(
                         format!("cannot index a value of type {other}"),
@@ -3286,10 +3392,10 @@ pub fn flatten_expr_to_var(
                 }
             };
 
-            let (idx_temp, _) = fresh_temp_var(index, ctx, Some(&IntermediateType::Int));
+            let (idx_temp, _) = fresh_temp_var(index, ctx, Some(&index_hint));
             ctx.set_scope_id(idx_temp.id(), ctx.current_scope);
             let (idx_var, idx_instrs) =
-                flatten_expr_to_var(index, ctx, idx_temp, Some(&IntermediateType::Int), statement_id)?;
+                flatten_expr_to_var(index, ctx, idx_temp, Some(&index_hint), statement_id)?;
             instrs.extend(idx_instrs);
 
             ctx.set_type(target.id(), elem_ty, expr.span);
@@ -3316,6 +3422,27 @@ pub fn flatten_expr_to_var(
             Ok((target, instrs))
         }
         ExprKind::Invalid => Ok((target, vec![])),
+    }
+}
+
+/// Resolve a call name to a builtin, dispatching the collection operations that a map shares with a
+/// list (`set`, `len`) by the receiver type, and recognizing the map-only `has`. Returns `None` for
+/// anything that is not a builtin (a user function call). `map()` construction is handled separately.
+fn builtin_for_call(fn_name: &str, args: &[Expr], ctx: &AnalysisContext) -> Option<Builtin> {
+    let arg0_is_map = args
+        .first()
+        .map(|a| matches!(infer_expr_type(a, ctx), IntermediateType::Map { .. }))
+        .unwrap_or(false);
+    if let Some(b) = Builtin::from_name(fn_name) {
+        return Some(match b {
+            Builtin::Set if arg0_is_map => Builtin::MapSet,
+            Builtin::Len if arg0_is_map => Builtin::MapLen,
+            other => other,
+        });
+    }
+    match fn_name {
+        "has" if arg0_is_map => Some(Builtin::MapHas),
+        _ => None,
     }
 }
 
@@ -3449,7 +3576,8 @@ fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>
         if matches!(typ, IntermediateType::Custom { .. }
                 | IntermediateType::String
                 | IntermediateType::Array { .. }
-                | IntermediateType::List { .. }) {
+                | IntermediateType::List { .. }
+                | IntermediateType::Map { .. }) {
             let var = IRVar::Var {
                 metadata: v.metadata(typ, span),
             };
@@ -3847,8 +3975,8 @@ pub fn create_scopes_map_ast(
                 create_scopes_map_expr(expr, ctx, node_c.statement_id);
 
                 let builtin = match &expr.kind {
-                    ExprKind::Call { callee, .. } => match &callee.kind {
-                        ExprKind::Variable(name) => Builtin::from_name(name.name()),
+                    ExprKind::Call { callee, args } => match &callee.kind {
+                        ExprKind::Variable(name) => builtin_for_call(name.name(), args, ctx),
                         _ => None,
                     },
                     _ => None,

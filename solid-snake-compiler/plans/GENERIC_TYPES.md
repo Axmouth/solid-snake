@@ -53,6 +53,19 @@ Instantiated-type mangling mirrors the function scheme (`mangle_instance`): the 
 each concrete argument appended in order, joined by `$`, so `Box[Int]` becomes `Box$Int`. Nominal
 identity is by mangled name, so two `Box[Int]` uses share one descriptor.
 
+## Status
+
+Unified iteration is done. `for x in seq:` desugars to one path for every iterable: acquire an
+iterator, then loop on `has_next`/`next`. Arrays and lists get prelude generic iterators
+(`ArrayIter[T]`, `ListIter[T]`) constructed at the loop, so iterating an array or list of any element
+type (including user structs) types the loop variable correctly and dispatches its methods. The old
+index-loop special-case is deleted.
+
+Done: steps 1 (syntax and representation), 3 (generic type monomorphization, including the descriptor
+id refactor), 5 (prelude iterators), and 6 (unified `for`). Deferred: step 4 (generic protocol
+conformance checking) is type-checking polish, not required because method dispatch is structural by
+name. Remaining: step 2 (type-checker carve-out) and step 7 (final cleanup).
+
 ## Milestone: unify iteration. Ordered steps
 
 Each step is independently committable and keeps the tree green.

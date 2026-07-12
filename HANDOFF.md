@@ -58,16 +58,26 @@ Arrays are done: literal `[a, b, c]`, indexing `arr[i]` (bounds-checked, out-of-
 and reference counting including reference elements (the VM `Descriptor` gained `array_elem_ref` so
 `release_cascade` traces inline elements). Arrays are fixed-size (inline elements after the header).
 
-`for` over arrays and lists is done. `for x in seq:` resolves the iterable's static type before
-lowering (a side-effect-free probe: `resolve_expr_type` flattens into a throwaway temp and rolls back
-diagnostics) and branches: arrays and lists take an index loop (`for_over_indexed`), everything else
-keeps the `Iterator` protocol path (`for_over_iterator`). The whole desugar lowers in one
+`for` over anything is unified through the iterator protocol (`solid-snake-compiler/plans/GENERIC_TYPES.md`).
+`for x in seq:` desugars to `let it = <iter>; while it.has_next(): let x = it.next(); body`, one path
+for every iterable. A user iterable supplies `iter()`; arrays and lists get prelude generic iterators
+`ArrayIter[T]` / `ListIter[T]` (built on `len` and indexing), constructed at the loop since the
+built-in collections are not method receivers. So iterating an array or list of any element type,
+including user structs, types the loop variable correctly and dispatches its methods (verified: an
+array of a user `Point` type calling `p.sum()` in the loop). The whole desugar lowers in one
 `create_scopes_map_ast` pass inside a dedicated scope so temporaries drop once (calling it twice on
-one scope double-drops, since scope-end drops fire per call). This is a stopgap until protocols are
-generic, at which point collections become `Iterator`-iterable and the two paths merge. Along the
-way, `emit_assign_var` now carries the source type across variable-to-variable assignment
-(`let b = a`), which the collection probe and later indexing rely on. See the roadmap in
-`solid-snake-compiler/plans/ROADMAP_GENERICS_STDLIB.md`.
+one scope double-drops, since scope-end drops fire per call). `emit_assign_var` carries the source
+type across variable-to-variable assignment (`let b = a`), which the iterable probe and indexing rely
+on.
+
+Generics cover functions AND types now. Generic types (`type Box[T]:`) are monomorphized: type args
+inferred from constructor arguments (with nested unification, so `ArrayIter(arr, 0)` infers `T` from
+`Array[T]` vs `Array[Int]`), instances registered per concrete argument with a descriptor and hoisted
+methods, and reference counting works through substituted field types. Descriptor ids for arrays, the
+list, and generic type instances come from a monotonic counter (`alloc_descriptor_id`) so late
+registration during lowering never shifts ids. A parameterized type reference is
+`IntermediateType::Generic { name, args }`, collapsed to a mangled `Custom` at instantiation, so it
+never reaches codegen.
 
 Overloading covers free functions and methods, by parameter types, with concrete overloads
 specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
@@ -78,17 +88,21 @@ appends with amortized doubling, `xs[i]` and `len` work, and freeing releases th
 elements. Arrays back the list storage; the backing's length field tracks valid elements so RC
 tracing is correct.
 
-Open work, in priority order (see `solid-snake-compiler/plans/ROADMAP_GENERICS_STDLIB.md`):
+Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` and
+`ROADMAP_GENERICS_STDLIB.md`):
 
-1. Runtime strings and formatting: `IntToStr`/`FloatToStr`/`BoolToStr` builtins, reachable and tested
+1. Type-checker carve-out: extract a dedicated typing/inference pass from the mega-pass, now that
+   generic types and unified iteration are in and fully tested to guard the refactor. Fold in generic
+   protocol conformance checking (parameterized protocol references in `type`/`extend` headers), which
+   was deferred since dispatch is structural.
+2. Runtime strings and formatting: `IntToStr`/`FloatToStr`/`BoolToStr` builtins, reachable and tested
    `emit_string_concat` (add a no-fold debug flag), string parameters. Prerequisite for the std lib
    and closes the folding-masks-reality gap.
-2. Generic types and generic protocols via monomorphization, carving a real type-checker out of the
-   mega-pass while doing it. Unlocks `List[T]`/`Map[K,V]`, `list()` empty, and uniform iteration
-   (folds the array/list `for` path back onto the `Iterator` protocol).
-3. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
+3. Std lib assembly: grow the prelude into a small embedded std tree, move `Write*`/`ReadInt` into the
+   language, `list[T]()` empty constructor (now unblocked by generic types), `List[T]`/`Map[K,V]`.
+4. Dynamic dispatch (vtables) when heterogeneous collections need it. Needs a fat-pointer
    representation.
-4. Polish: list `pop`/`set`.
+5. Polish: list `pop`/`set`.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
 parameter types, resolved by exact match (no conversions), with a concrete overload specializing a

@@ -82,7 +82,26 @@ Each step is independently committable and keeps the tree green.
   mirror, `BCType::from_ir_type`, the `is_rc` set, pretty-printing). A fully concrete `Generic`
   reaching codegen is a compiler error, since monomorphization should have collapsed it to `Custom`.
 
-### Step 2: type-checker carve-out (done last)
+### Step 2: type-checker carve-out (in progress, incremental)
+
+Increment 1 (done): a self-contained `type_system` module holds the per-variable type environment
+(`VarTypeMap`, previously entangled with `AnalysisContext`, including a circular `set_type` that took
+`&mut AnalysisContext` only to push errors, now returning `Result` so the caller owns error
+reporting) and the pure type operations (`substitute_type`, `unify_type_params`, `mangle_instance`,
+`mangle_overload`, `method_fn_name`), each with unit tests. The mega-pass delegates to it.
+
+Remaining increments, in rough order of value against coupling:
+- Protocol and conformance registry (`protocol_table`, `conformances`, `collect_protocol_decls`,
+  `check_conformances`, the bound checks duplicated across the two instantiation functions) into a
+  cohesive unit, folding in generic protocol conformance checking (the deferred step 4).
+- Struct layout and descriptor allocation (`StructLayout`, `struct_table`, descriptor ids,
+  `descriptors()`) into a layout module.
+- Monomorphization (`instantiate_generic`, `instantiate_generic_type`, inference call sites) into the
+  type system, so generic resolution stops being a side effect of lowering.
+- The larger goal: a distinct typing pass that resolves and checks all types before lowering, rather
+  than resolving them lazily during lowering. This is the major rewrite the increments build toward.
+
+### Step 2 (original framing): type-checker carve-out (done last)
 
 Extract a dedicated typing pass from `intermediate_pass1.rs`. Generic-type resolution, substitution,
 and element-type inference live here rather than in the lenient side channel that lowering resolves

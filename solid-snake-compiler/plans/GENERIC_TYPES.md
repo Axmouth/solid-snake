@@ -69,12 +69,18 @@ Each step is independently committable and keeps the tree green.
   mirror, `BCType::from_ir_type`, the `is_rc` set, pretty-printing). A fully concrete `Generic`
   reaching codegen is a compiler error, since monomorphization should have collapsed it to `Custom`.
 
-### Step 2: type-checker carve-out
+### Step 2: type-checker carve-out (done last)
 
 Extract a dedicated typing pass from `intermediate_pass1.rs`. Generic-type resolution, substitution,
 and element-type inference live here rather than in the lenient side channel that lowering resolves
 as a side effect. Scope this as a real seam with a typed surface, not a rename. It may be decomposed
 further once its shape is clear. This is the front-end debt paydown that generic types justify.
+
+Ordering: the generics functionality (steps 3 through 6) is built inside the existing mega-pass
+first, since generic functions already live there and extending the instance machinery to types is a
+natural fit. The carve-out then runs last, as the consolidation, with the full generics test suite as
+a regression net and a clear target shape to extract. So the working order is 1, 3, 4, 5, 6, then 2,
+then 7.
 
 ### Step 3: generic type monomorphization
 

@@ -1325,11 +1325,24 @@ pub struct AnalysisContext {
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
     /// body calls further generics).
     pending_instances: Vec<PendingInstance>,
-    /// Element types of the array descriptors assigned so far, in id order (descriptor id is the
-    /// struct count plus the index here). Deduplicated by element type.
-    array_inner_types: Vec<IntermediateType>,
-    /// Whether each array descriptor's elements are references, parallel to `array_inner_types`.
-    array_elem_refs: Vec<bool>,
+    /// Array descriptors assigned so far, deduplicated by element type. Each carries the descriptor
+    /// id it was allocated from the monotonic counter, so ids stay stable even when generic type
+    /// instances are registered mid-lowering.
+    arrays: Vec<ArrayDescriptor>,
+    /// The one list descriptor's id, allocated on first use.
+    list_descriptor: Option<usize>,
+    /// The next descriptor id to hand out for a dynamically discovered descriptor (arrays, the list,
+    /// generic type instances). Seeded past the up-front struct descriptors once those are collected.
+    next_descriptor_id: usize,
+}
+
+/// A registered array descriptor: its element type, the descriptor id it holds, and whether elements
+/// are references (so the runtime traces them on free).
+#[derive(Debug, Clone)]
+struct ArrayDescriptor {
+    inner: IntermediateType,
+    id: usize,
+    elem_ref: bool,
 }
 
 /// One concrete overload of a function name: the parameter types to match a call against, and the
@@ -1407,8 +1420,9 @@ impl AnalysisContext {
             generic_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
-            array_inner_types: Vec::new(),
-            array_elem_refs: Vec::new(),
+            arrays: Vec::new(),
+            list_descriptor: None,
+            next_descriptor_id: 0,
             struct_table: HashMap::new(),
         }
     }
@@ -1418,36 +1432,56 @@ impl AnalysisContext {
         self.struct_table.get(name)
     }
 
-    /// The reserved descriptor id for growable lists. One universal descriptor serves every element
-    /// type: a list's only reference field is its backing array, whose own descriptor traces the
-    /// elements. It sits right after the struct descriptors, before the array descriptors.
-    fn list_descriptor_id(&self) -> usize {
-        self.struct_table.len()
+    /// Allocate the next descriptor id from the monotonic counter. Used for every descriptor not
+    /// assigned up front (arrays, the list, generic type instances), so ids never collide or shift
+    /// as new ones are discovered during lowering.
+    fn alloc_descriptor_id(&mut self) -> usize {
+        let id = self.next_descriptor_id;
+        self.next_descriptor_id += 1;
+        id
     }
 
-    /// Descriptor id for an array with the given element type, creating one on first use. Array
-    /// descriptor ids follow the struct descriptors and the one list descriptor. Whether elements
-    /// are references determines whether the runtime traces them on free.
-    fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
-        let base = self.struct_table.len() + 1;
-        if let Some(pos) = self.array_inner_types.iter().position(|t| t == inner) {
-            return base + pos;
+    /// The universal descriptor id for growable lists, allocated on first use. One descriptor serves
+    /// every element type: a list's only reference field is its backing array, whose own descriptor
+    /// traces the elements.
+    fn list_descriptor_id(&mut self) -> usize {
+        if let Some(id) = self.list_descriptor {
+            return id;
         }
-        let pos = self.array_inner_types.len();
-        self.array_inner_types.push(inner.clone());
-        self.array_elem_refs.push(matches!(
+        let id = self.alloc_descriptor_id();
+        self.list_descriptor = Some(id);
+        id
+    }
+
+    /// Descriptor id for an array with the given element type, creating one on first use. Whether
+    /// elements are references determines whether the runtime traces them on free.
+    fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
+        if let Some(existing) = self.arrays.iter().find(|a| &a.inner == inner) {
+            return existing.id;
+        }
+        let id = self.alloc_descriptor_id();
+        let elem_ref = matches!(
             inner,
             IntermediateType::Custom { .. }
                 | IntermediateType::String
                 | IntermediateType::Array { .. }
                 | IntermediateType::List { .. }
-        ));
-        base + pos
+        );
+        self.arrays.push(ArrayDescriptor {
+            inner: inner.clone(),
+            id,
+            elem_ref,
+        });
+        id
     }
 
     /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
     /// (recursive release on free, later finalizers and tracing).
     pub fn descriptors(&self) -> Vec<Descriptor> {
+        // Descriptors are placed by id into a dense table. Structs occupy the up-front ids; the list
+        // and arrays (and generic type instances, which live in the struct table) take ids from the
+        // monotonic counter, so the table is sized to the highest id handed out.
+        let total = self.next_descriptor_id.max(self.struct_table.len());
         let mut descriptors = vec![
             Descriptor {
                 size: 0,
@@ -1455,7 +1489,7 @@ impl AnalysisContext {
                 finalizer: None,
                 array_elem_ref: None,
             };
-            self.struct_table.len()
+            total
         ];
         for (name, layout) in self.struct_table.iter() {
             // A type conforming to the well-known Delete protocol has its `delete` method run as the
@@ -1489,27 +1523,29 @@ impl AnalysisContext {
                 array_elem_ref: None,
             };
         }
-        // The one list descriptor sits right after the struct descriptors. A list's only reference
-        // field is its backing array (at LIST_BACKING_OFFSET), traced on free.
-        descriptors.push(Descriptor {
-            size: solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_SIZE as u32,
-            ref_field_offsets: vec![
-                solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET
-                    as u32,
-            ],
-            finalizer: None,
-            array_elem_ref: None,
-        });
+        // The one list descriptor, placed at its allocated id if any list was built. A list's only
+        // reference field is its backing array (at LIST_BACKING_OFFSET), traced on free.
+        if let Some(list_id) = self.list_descriptor {
+            descriptors[list_id] = Descriptor {
+                size: solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_SIZE as u32,
+                ref_field_offsets: vec![
+                    solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET
+                        as u32,
+                ],
+                finalizer: None,
+                array_elem_ref: None,
+            };
+        }
 
-        // Array descriptors follow, in the order they were assigned. Each records whether its
-        // elements are references so the runtime traces them on free.
-        for &elem_is_ref in &self.array_elem_refs {
-            descriptors.push(Descriptor {
+        // Array descriptors, each at its allocated id. Each records whether its elements are
+        // references so the runtime traces them on free.
+        for array in &self.arrays {
+            descriptors[array.id] = Descriptor {
                 size: OBJECT_HEADER_SIZE as u32 + std::mem::size_of::<u64>() as u32,
                 ref_field_offsets: Vec::new(),
                 finalizer: None,
-                array_elem_ref: Some(elem_is_ref),
-            });
+                array_elem_ref: Some(array.elem_ref),
+            };
         }
         descriptors
     }
@@ -2185,6 +2221,9 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     let ast = &expanded;
 
     collect_struct_decls(ast, &mut ctx);
+    // Dynamically discovered descriptors (arrays, the list, generic type instances) take ids after
+    // the up-front struct descriptors.
+    ctx.next_descriptor_id = ctx.struct_table.len();
     collect_protocol_decls(ast, &mut ctx);
     collect_function_decls(ast, &mut ctx);
     check_conformances(ast, &mut ctx);

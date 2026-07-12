@@ -597,6 +597,7 @@ fn lower_body(
     reg_alloc: &mut RegisterAllocator,
     constants: &mut Vec<Vec<u8>>,
     func_ids: &HashMap<String, u64>,
+    has_spill_table: bool,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
     let mut instructions = Vec::with_capacity(ir.len());
 
@@ -968,6 +969,11 @@ fn lower_body(
                     instructions.extend_from_slice(&instrs);
                     instructions.push(UnprocessedInstruction::MoveU64((0u8.into(), reg.into())));
                 }
+                // The return value is already in R0, so freeing the spill table (a separate
+                // register) here reclaims it on every return path, not just the fall-through.
+                if has_spill_table {
+                    instructions.push(UnprocessedInstruction::Deallocate((SPILL_TABLE_REG.into(),)));
+                }
                 instructions.push(UnprocessedInstruction::Return(()));
             }
         }
@@ -992,11 +998,12 @@ pub fn lower_program(
         func_ids.insert(f.name.clone(), f.id.raw() as u64);
     }
 
-    // Main, at byte offset 0.
+    // Main, at byte offset 0. Main runs once and ends in Halt, so its spill table (if any) is
+    // reclaimed at VM teardown rather than per call, and needs no explicit free.
     {
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
         program.extend(maybe_spillage_table_init(&mut reg_alloc, main.var_count)?);
-        program.extend(lower_body(&main.body, &mut reg_alloc, &mut constants, &func_ids)?);
+        program.extend(lower_body(&main.body, &mut reg_alloc, &mut constants, &func_ids, false)?);
         program.push(UnprocessedInstruction::Halt((0,)));
     }
 
@@ -1005,6 +1012,7 @@ pub fn lower_program(
         program.push(UnprocessedInstruction::Label((function_entry_label(f.id.raw()),)));
 
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
+        let has_spill_table = frame_spills(f.var_count);
         program.extend(maybe_spillage_table_init(&mut reg_alloc, f.var_count)?);
 
         // Move incoming arguments from R1.. into the parameters' local registers.
@@ -1015,8 +1023,18 @@ pub fn lower_program(
             program.push(UnprocessedInstruction::MoveU64((reg.into(), arg_reg.into())));
         }
 
-        program.extend(lower_body(&f.body, &mut reg_alloc, &mut constants, &func_ids)?);
-        // Fallthrough terminator for functions whose control reaches the end without a return.
+        program.extend(lower_body(
+            &f.body,
+            &mut reg_alloc,
+            &mut constants,
+            &func_ids,
+            has_spill_table,
+        )?);
+        // Fallthrough terminator for functions whose control reaches the end without a return,
+        // freeing the spill table on that path too.
+        if has_spill_table {
+            program.push(UnprocessedInstruction::Deallocate((SPILL_TABLE_REG.into(),)));
+        }
         program.push(UnprocessedInstruction::Return(()));
     }
 
@@ -1057,12 +1075,18 @@ fn function_entry_label(func_id: usize) -> String {
 /// than there are usable registers. Skipping it for small functions avoids a heap allocation per
 /// call, which would otherwise leak on deep or repeated calls since the table is not freed on
 /// return.
+/// Whether a frame with this many variables can spill, i.e. it needs a spill table. The single
+/// source of truth for both allocating the table (prologue) and freeing it (every return path).
+fn frame_spills(var_count: usize) -> bool {
+    let usable = MAX_REGISTERS - FIRST_USABLE_REG as usize;
+    var_count > usable
+}
+
 fn maybe_spillage_table_init(
     reg_alloc: &mut RegisterAllocator,
     var_count: usize,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
-    let usable = MAX_REGISTERS - FIRST_USABLE_REG as usize;
-    if var_count <= usable {
+    if !frame_spills(var_count) {
         return Ok(Vec::new());
     }
     let scratch = reg_alloc.scratch_pool.take().ok_or_else(|| {
@@ -1316,6 +1340,47 @@ mod codegen_tests {
         vm.execute_processeded_bytecode().unwrap();
         let output = String::from_utf8(vm.take_output()).expect("utf8 output");
         (vm, output)
+    }
+
+    /// Compile a source string to its decoded instruction stream for structural inspection.
+    fn decoded_for(src: &str) -> Vec<DecodedInstruction> {
+        let pre = preprocess_indentation(src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+        let ctx = analyze_ast_with_opts(&ast, AnalysisOptions::default());
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+        let main = ctx.main_function();
+        let funcs = ctx.functions().to_vec();
+        let (decoded, _, _) = lower_program(&main, &funcs).expect("lower_program");
+        decoded
+    }
+
+    #[test]
+    fn non_spilling_function_emits_no_spill_table_free() {
+        // A function well under the register threshold allocates no spill table, so it must emit no
+        // Deallocate: the table is freed only when one was actually allocated.
+        let decoded = decoded_for("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+        assert!(
+            !decoded
+                .iter()
+                .any(|i| matches!(i, DecodedInstruction::Deallocate(_))),
+            "a non-spilling function should not free a spill table it never allocated"
+        );
+    }
+
+    #[test]
+    fn frame_spills_boundary() {
+        // The shared predicate: a frame spills exactly when it has more variables than usable
+        // registers, and this same answer gates both allocating the table and freeing it.
+        let usable =
+            solid_snake_vm::executor::interpreted::implimentation::MAX_REGISTERS - super::FIRST_USABLE_REG as usize;
+        assert!(!super::frame_spills(usable));
+        assert!(super::frame_spills(usable + 1));
     }
 
     #[test]

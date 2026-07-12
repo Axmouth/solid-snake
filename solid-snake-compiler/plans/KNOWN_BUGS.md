@@ -36,12 +36,30 @@ iterators never being freed. `var_count` is now computed per function (`function
 function that does not need to spill allocates no table. The regression test is
 `complex_fn_does_not_leak_iterators_elsewhere`.
 
-Residual (rare, still open): a function that genuinely has more than ~117 distinct variables does
-allocate a spill table, and that table is still not freed on return, so it leaks per call. Fixing it
-means freeing the spill table in the function epilogue (or allocating it lazily on the first real
-spill). Rare in practice, tracked here.
+Residual leak (FIXED): a function that genuinely has more than ~117 distinct variables allocates a
+spill table, and that table used to leak because it was never freed on return. The epilogue now emits
+`Deallocate` for the spill-table register on every return path (the in-body returns and the
+fall-through), gated on the same `frame_spills` predicate that decides whether to allocate one, so a
+table is freed if and only if it was allocated. The return value is already in R0 before the free, so
+reclaiming the table register does not touch it. Tests: `non_spilling_function_emits_no_spill_table_free`
+and `frame_spills_boundary`.
 
-Original description follows.
+## Spilling is broken beyond the leak (open, deeper)
+
+Fixing the leak surfaced that spilling does not actually work: a function with more live variables
+than usable registers fails to compile with "Not enough scratch registers to restore spilled var".
+When a spilled variable is read, `get_var_register` restores it into a scratch register and parks it
+there (`register_restored`) until the variable is freed, but it never returns that scratch register
+to the pool. With only a handful of scratch registers (`SCRATCH_REGS`), a function that keeps several
+spilled variables live at once exhausts them. So no program that genuinely spills can compile today,
+which is why the residual leak above was never actually reachable at runtime.
+
+A real fix is proper spill/reload: restore into a usable register by evicting (spilling) a victim
+variable, rather than permanently consuming a scratch register per live spilled variable. This is the
+deferred fragile-spill-path work noted in the handoff. Until then, the practical variable ceiling per
+function is the usable-register count.
+
+Original Bug 2 description follows.
 
 ## Bug 2 (original): a complex function body leaks reference-counted objects in unrelated code
 

@@ -110,6 +110,13 @@ fn parse_var_decl(
     let (name, ident_span) = expect_identifier(stream, "variable name")?;
     let name = VarName::new(name, ident_span);
 
+    // An optional type annotation, `let xs: List[Int] = ...`, gives the declared type.
+    let annotation = if consume_if(stream, &Token::Colon).is_some() {
+        Some(parse_type(stream, ctx))
+    } else {
+        None
+    };
+
     let expr = if consume_if(stream, &Token::Assign).is_some() {
         Some(parse_expr(stream, ctx)?)
     } else {
@@ -124,7 +131,7 @@ fn parse_var_decl(
     };
 
     Ok(ASTNodeContainer {
-        node: ASTNode::VarDecl(name, expr),
+        node: ASTNode::VarDecl(name, annotation, expr),
         span,
         statement_id: id,
     })

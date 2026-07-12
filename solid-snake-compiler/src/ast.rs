@@ -521,7 +521,9 @@ pub struct IfGroup {
 // TODO refactor to struct variants
 #[derive(Debug, Clone)]
 pub enum ASTNode {
-    VarDecl(VarName, Option<Expr>),
+    /// `let name [: Type] [= expr]`. The optional type annotation is the declared type, used to check
+    /// the initializer and as a construction hint (for example the element type of an empty `list()`).
+    VarDecl(VarName, Option<IntermediateType>, Option<Expr>),
     // TODO named
     Assignment(VarName, Expr), // assignment = name = expr (we keep expr simple for now)
     // Assignment to a struct field: `object.field = value`.
@@ -660,10 +662,18 @@ impl ASTNode {
     pub fn pretty(&self, indent: usize) -> String {
         let indentation = "    ".repeat(indent);
         match self {
-            ASTNode::VarDecl(name, Some(expr)) => {
-                        format!("{}let {} = {}", indentation, name.name, expr.pretty())
+            ASTNode::VarDecl(name, annotation, expr) => {
+                        let ann = match annotation {
+                            Some(ty) => format!(": {ty}"),
+                            None => String::new(),
+                        };
+                        match expr {
+                            Some(expr) => {
+                                format!("{}let {}{} = {}", indentation, name.name, ann, expr.pretty())
+                            }
+                            None => format!("{}let {}{}", indentation, name.name, ann),
+                        }
                     }
-            ASTNode::VarDecl(name, None) => format!("{}let {}", indentation, name.name),
             ASTNode::Assignment(name, expr) => {
                         format!("{}{} = {}", indentation, name.name, expr.pretty())
                     }

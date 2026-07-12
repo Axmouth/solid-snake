@@ -2648,9 +2648,95 @@ pub fn flatten_expr_to_var(
                 use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
                     LIST_BACKING_OFFSET, LIST_CAP_OFFSET, LIST_LEN_OFFSET, LIST_SIZE,
                 };
+
+                // `list()` with no argument is an empty list; its element type comes from the
+                // declared type (`let xs: List[Int] = list()`), since there is nothing to infer it
+                // from. It is built as an empty backing array wrapped in a zero-length list.
+                if args.is_empty() {
+                    let inner = match hint {
+                        Some(IntermediateType::List { inner }) => (**inner).clone(),
+                        _ => {
+                            return Err(CompileError::unexpected_error(
+                                "cannot infer the element type of an empty 'list()'; annotate it, for example 'let xs: List[Int] = list()'".to_string(),
+                                expr.span,
+                            ));
+                        }
+                    };
+                    let elem_is_ref = matches!(
+                        inner,
+                        IntermediateType::Custom { .. }
+                            | IntermediateType::String
+                            | IntermediateType::Array { .. }
+                            | IntermediateType::List { .. }
+                    );
+                    let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
+                    let mut all_instrs = Vec::new();
+
+                    // An empty backing array of the element type. Its descriptor carries the element
+                    // reference-ness, so a later push retains reference elements correctly.
+                    let backing = fresh_temp_of_type(
+                        ctx,
+                        IntermediateType::Array {
+                            inner: Box::new(inner.clone()),
+                        },
+                        expr.span,
+                    );
+                    all_instrs.push(IRInstruction {
+                        kind: IRStmt::ArrayNew {
+                            dest: backing.clone(),
+                            descriptor,
+                            elem_is_ref,
+                            elements: Vec::new(),
+                        },
+                        span: expr.span,
+                        statement_id,
+                        scope_id: ctx.current_scope,
+                    });
+
+                    // Length and capacity both start at zero.
+                    let zero = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                    all_instrs.push(IRInstruction {
+                        kind: IRStmt::Assign {
+                            target: zero.clone(),
+                            value: IRExpr::Int(0),
+                        },
+                        span: expr.span,
+                        statement_id,
+                        scope_id: ctx.current_scope,
+                    });
+
+                    ctx.set_type(
+                        target.id(),
+                        IntermediateType::List {
+                            inner: Box::new(inner),
+                        },
+                        expr.span,
+                    );
+                    all_instrs.push(IRInstruction {
+                        kind: IRStmt::StructNew {
+                            dest: target.clone(),
+                            descriptor: ctx.layout.list_descriptor_id(),
+                            size: LIST_SIZE,
+                            offsets: vec![LIST_LEN_OFFSET, LIST_CAP_OFFSET, LIST_BACKING_OFFSET],
+                            args: vec![zero.clone(), zero.clone(), backing.clone()],
+                        },
+                        span: expr.span,
+                        statement_id,
+                        scope_id: ctx.current_scope,
+                    });
+                    // StructNew retained the backing array; drop the source temp to balance.
+                    all_instrs.push(IRInstruction::drop(
+                        backing,
+                        expr.span,
+                        statement_id,
+                        ctx.current_scope,
+                    ));
+                    return Ok((target, all_instrs));
+                }
+
                 if args.len() != 1 {
                     return Err(CompileError::unexpected_error(
-                        format!("'list' expects 1 argument (an array), got {}", args.len()),
+                        format!("'list' expects an array argument or none, got {}", args.len()),
                         expr.span,
                     ));
                 }
@@ -3471,7 +3557,7 @@ fn for_loop_nodes(
     let it_name = format!("$it_{sid}");
 
     let let_it = ASTNodeContainer {
-        node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_expr)),
+        node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), None, Some(iter_expr)),
         span,
         statement_id: sid,
     };
@@ -3499,7 +3585,7 @@ fn for_loop_nodes(
         sid,
     );
     let mut while_body = vec![ASTNodeContainer {
-        node: ASTNode::VarDecl(VarName::new(var.to_string(), span), Some(next_call)),
+        node: ASTNode::VarDecl(VarName::new(var.to_string(), span), None, Some(next_call)),
         span,
         statement_id: sid,
     }];
@@ -3883,18 +3969,21 @@ pub fn create_scopes_map_ast(
                 }
                 ctx.ir_output.extend(instrs);
             }
-            ASTNode::VarDecl(varname, expr) => {
+            ASTNode::VarDecl(varname, annotation, expr) => {
                                 if let Some(decl_expr) = expr {
                                     create_scopes_map_expr(decl_expr, ctx, node_c.statement_id);
                                 }
-                                // Resolve the declared type up front from the initializer, so it is
-                                // known before the value is lowered rather than back-patched during
-                                // lowering. Unresolved (Indeterminate) types are still settled by the
-                                // assignment's type propagation.
-                                let typ = expr
-                                    .as_ref()
-                                    .map(|assign_expr| infer_expr_type(assign_expr, ctx))
-                                    .unwrap_or(IntermediateType::Indeterminate);
+                                // The declared type is the annotation when written, otherwise inferred
+                                // from the initializer. Resolving it up front (rather than
+                                // back-patching during lowering) lets it guide construction, such as
+                                // the element type of an empty `list()`.
+                                let typ = match annotation {
+                                    Some(ann) => ann.clone(),
+                                    None => expr
+                                        .as_ref()
+                                        .map(|assign_expr| infer_expr_type(assign_expr, ctx))
+                                        .unwrap_or(IntermediateType::Indeterminate),
+                                };
                                 let vinfo = VariableInfo {
                                     name: varname.name().to_string(),
                                     id: ctx.var_counter,
@@ -4192,6 +4281,7 @@ pub fn create_scopes_map_ast(
                 let mut nodes = vec![ASTNodeContainer {
                     node: ASTNode::VarDecl(
                         VarName::new(seq_name.clone(), span),
+                        None,
                         Some(iterable.clone()),
                     ),
                     span,

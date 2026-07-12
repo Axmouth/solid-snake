@@ -1519,6 +1519,33 @@ mod codegen_tests {
     }
 
     #[test]
+    fn let_type_annotation_on_scalar() {
+        let (_, out) = run_src("let x: Int = 5\nlet y: String = \"hi\"\nprint(x)\nprint(y)\n");
+        assert_eq!(out, "5\nhi\n");
+    }
+
+    #[test]
+    fn empty_list_from_annotation() {
+        // `list()` with no argument takes its element type from the annotation, then grows by push.
+        let (_, out) = run_src(
+            "let xs: List[Int] = list()\npush(xs, 1)\npush(xs, 2)\npush(xs, 3)\nprint(len(xs))\nlet s = 0\nfor v in xs:\n    s = s + v\nprint(s)\n",
+        );
+        assert_eq!(out, "3\n6\n");
+    }
+
+    #[test]
+    fn empty_list_of_references_does_not_leak() {
+        let (vm, _) = run_src_no_opt(
+            "let i = 0\nwhile i < 50:\n    let xs: List[String] = list()\n    push(xs, \"x\")\n    push(xs, \"y\")\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected empty lists and elements freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn list_pop_and_set() {
         let (_, out) = run_src(
             "let xs = list([1, 2, 3])\nset(xs, 0, 10)\nprint(xs[0])\nlet last = pop(xs)\nprint(last)\nprint(len(xs))\n",

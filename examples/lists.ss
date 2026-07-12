@@ -20,8 +20,9 @@ for v in xs:
     total = total + v
 print("sum:", total)
 
-# Building a list incrementally from a single element.
-let words = list(["hello"])
+# An empty list needs its element type named, since there is nothing to infer it from.
+let words: List[String] = list()
+push(words, "hello")
 push(words, "growable")
 push(words, "world")
 for w in words:

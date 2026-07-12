@@ -17,7 +17,8 @@ use std::process::exit;
 use clap::Parser;
 use colored::Colorize;
 use error_reporting::report_error;
-use runner::compile;
+use intermediate_pass1::AnalysisOptions;
+use runner::compile_with_opts;
 
 use solid_snake_vm::executor::{
     ext::VmExecutorExt,
@@ -45,6 +46,10 @@ struct Cli {
     /// Print the lowered IR and decoded bytecode
     #[arg(short, long)]
     verbose: bool,
+
+    /// Disable optimizations (constant folding), so runtime paths run instead of being folded away
+    #[arg(long = "no-opt")]
+    no_opt: bool,
 }
 
 fn main() {
@@ -66,19 +71,23 @@ fn main() {
         },
     };
 
+    let opts = AnalysisOptions {
+        fold_constants: !cli.no_opt,
+    };
+
     // Run the injected program first, then optionally stay in an interactive session, so the
     // session continues from a process that has already executed the given code.
-    compile_and_run(&source, &label, cli.verbose);
+    compile_and_run(&source, &label, cli.verbose, opts);
 
     if cli.interactive {
-        repl(cli.verbose);
+        repl(cli.verbose, opts);
     }
 }
 
 /// Compile one source string and run it on a fresh VM (output streams live to stdout). Returns
 /// false if compilation was fatal, reporting diagnostics with rich spans via ariadne.
-fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
-    let compiled = match compile(source) {
+fn compile_and_run(source: &str, label: &str, verbose: bool, opts: AnalysisOptions) -> bool {
+    let compiled = match compile_with_opts(source, opts) {
         Ok(c) => c,
         Err(failure) => {
             for err in failure.errors.err_iter() {
@@ -120,7 +129,7 @@ fn compile_and_run(source: &str, label: &str, verbose: bool) -> bool {
 /// Minimal interactive session entered after the injected code has run. Each entry compiles and
 /// runs on its own fresh VM, so state does not persist across entries yet (a real REPL with
 /// persistent scope is future work). Indented multi-line blocks belong in a script file.
-fn repl(verbose: bool) {
+fn repl(verbose: bool, opts: AnalysisOptions) {
     println!();
     println!(
         "{}",
@@ -145,7 +154,7 @@ fn repl(verbose: bool) {
                 if line.trim().is_empty() {
                     continue;
                 }
-                compile_and_run(&line, "<repl>", verbose);
+                compile_and_run(&line, "<repl>", verbose, opts);
             }
             Err(_) => break,
         }

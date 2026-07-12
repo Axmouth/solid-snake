@@ -617,7 +617,12 @@ impl IrExpr<IntermediateType> {
         // dbg!(ctx.get_repeat_entered_at(ir_var.id()));
         // dbg!(ctx.get_var_scope_id(ir_var.id()));
 
-        let expression = match TypedConstVal::from_ir_expr(self, ctx, statement_id, scope_id)? {
+        let folded = if ctx.fold_constants {
+            TypedConstVal::from_ir_expr(self, ctx, statement_id, scope_id)?
+        } else {
+            None
+        };
+        let expression = match folded {
             Some(const_val) => {
                 ctx.var_const_map()
                     .set(ir_var.id(), Some(const_val.clone()));
@@ -1144,6 +1149,9 @@ pub struct AnalysisContext {
     current_scope: usize,
     stmt_counter: usize,
     var_counter: usize,
+    /// Whether constant folding runs. Disabled by `--no-opt` so the runtime paths that folding would
+    /// otherwise evaluate away (notably runtime string concatenation) are exercised.
+    fold_constants: bool,
     var_type_map: VarTypeMap,
     var_const_map: VarConstValMap,
     errors: CompileErrorList,
@@ -1245,6 +1253,7 @@ impl AnalysisContext {
             current_scope: 0,
             stmt_counter: 0,
             var_counter: 0,
+            fold_constants: true,
             var_type_map: VarTypeMap::new(),
             var_const_map: VarConstValMap::new(),
             errors: CompileErrorList::new(),
@@ -1840,8 +1849,28 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     }
 }
 
+/// Options controlling analysis. `fold_constants` is off under `--no-opt`, so runtime paths that
+/// folding would otherwise evaluate away (notably runtime string concatenation) run instead.
+#[derive(Debug, Clone, Copy)]
+pub struct AnalysisOptions {
+    pub fold_constants: bool,
+}
+
+impl Default for AnalysisOptions {
+    fn default() -> Self {
+        Self {
+            fold_constants: true,
+        }
+    }
+}
+
 pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
+    analyze_ast_with_opts(ast, AnalysisOptions::default())
+}
+
+pub fn analyze_ast_with_opts(ast: &[ASTNodeContainer], opts: AnalysisOptions) -> AnalysisContext {
     let mut ctx = AnalysisContext::new();
+    ctx.fold_constants = opts.fold_constants;
 
     // Prepend the prelude (library types and functions, such as `Range`/`range`) so it is analyzed
     // and compiled with the program. Iteration syntax desugars to calls into it.

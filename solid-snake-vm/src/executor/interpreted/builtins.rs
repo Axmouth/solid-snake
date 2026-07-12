@@ -27,6 +27,7 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::ArrayGet) => builtin_array_get(executor),
         Some(BuiltinFn::ListGet) => builtin_list_get(executor),
         Some(BuiltinFn::ListPush) => builtin_list_push(executor),
+        Some(BuiltinFn::StrEq) => builtin_str_eq(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -221,6 +222,36 @@ fn builtin_write_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
         String::from_utf8_lossy(bytes).into_owned()
     };
     executor.write_output(&text);
+    Ok(())
+}
+
+/// The bytes of a reference-counted string section, read from its length header and byte payload.
+fn string_bytes(
+    executor: &VmInterpretedExecutor,
+    section_id: usize,
+) -> Result<Vec<u8>, VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+    };
+    let section = executor.heap().section(section_id)?;
+    let len_bytes = section.bytes_n_with_offset(size_of::<u64>(), STRING_LENGTH_OFFSET)?;
+    let len = u64::from_be_bytes(
+        len_bytes
+            .try_into()
+            .map_err(|_| VmExecutionError::NullPointerException)?,
+    ) as usize;
+    let bytes = section.bytes_n_with_offset(len, STRING_BYTES_OFFSET)?;
+    Ok(bytes.to_vec())
+}
+
+/// `str_eq`: compare the strings in R1 and R2 by content, writing 1 to R0 if their bytes are equal
+/// and 0 otherwise. String equality is by value, not heap identity, so a runtime-built string equals
+/// an identical constant.
+fn builtin_str_eq(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let a = executor.registers().raw[1] as usize;
+    let b = executor.registers().raw[2] as usize;
+    let equal = string_bytes(executor, a)? == string_bytes(executor, b)?;
+    executor.registers_mut().raw[0] = equal as u64;
     Ok(())
 }
 

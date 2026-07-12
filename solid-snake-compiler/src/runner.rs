@@ -2,7 +2,7 @@
 
 use crate::bytecode_gen::lower_program;
 use crate::error_reporting::{CompileError, CompileErrorKind, CompileErrorList};
-use crate::intermediate_pass1::analyze_ast;
+use crate::intermediate_pass1::{analyze_ast_with_opts, AnalysisOptions};
 use crate::parser::TokenStream;
 use crate::parser::lexer::token::{Spanned, Token};
 use crate::parser::statement::parse_program;
@@ -33,6 +33,12 @@ pub struct CompileFailure {
 /// Run the front end (preprocess, lex, parse, analyze) and the back end (lower, encode) for one
 /// source string. Returns the runnable artifact or the collected diagnostics.
 pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
+    compile_with_opts(src, AnalysisOptions::default())
+}
+
+/// Compile with explicit analysis options. `--no-opt` passes `fold_constants: false`, so runtime
+/// paths that folding would evaluate away (such as string concatenation) are compiled and run.
+pub fn compile_with_opts(src: &str, opts: AnalysisOptions) -> Result<Compiled, CompileFailure> {
     let preprocessed = match preprocess_indentation(src) {
         Ok(p) => p,
         Err(errors) => {
@@ -75,7 +81,7 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
         });
     }
 
-    let mut ctx = analyze_ast(&ast);
+    let mut ctx = analyze_ast_with_opts(&ast, opts);
 
     let main = ctx.main_function();
     let funcs = ctx.functions().to_vec();

@@ -422,8 +422,33 @@ fn lower_expr_to_bytecode_stage_one(
             instructions.extend(instrs);
 
             if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
-                let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc)?;
-                instructions.extend(instrs);
+                match op {
+                    // `+` on strings concatenates into a fresh reference-counted string.
+                    BinaryOp::Add => {
+                        let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc)?;
+                        instructions.extend(instrs);
+                    }
+                    // `==`/`!=` compare by content through the StrEq builtin (heap identity would be
+                    // wrong: a runtime-built string must equal an identical constant). Arguments go in
+                    // R1/R2, the boolean result comes back in R0, and `!=` negates it.
+                    BinaryOp::Equal | BinaryOp::NotEqual => {
+                        instructions.push(UnprocessedInstruction::MoveU64((1u8.into(), reg_left.into())));
+                        instructions.push(UnprocessedInstruction::MoveU64((2u8.into(), reg_right.into())));
+                        instructions.push(UnprocessedInstruction::CallFn((BuiltinFn::StrEq.id(),)));
+                        instructions.push(UnprocessedInstruction::MoveU64((target_reg.into(), 0u8.into())));
+                        if *op == BinaryOp::NotEqual {
+                            instructions.push(UnprocessedInstruction::LogicalNot((
+                                target_reg.into(),
+                                target_reg.into(),
+                            )));
+                        }
+                    }
+                    other => {
+                        return Err(CompileError::internal_compiler_error(format!(
+                            "unsupported string operator {other}"
+                        )));
+                    }
+                }
             } else {
                 let maybe_instr = impl_op_match!(
                     *op,       // BCType
@@ -1160,7 +1185,7 @@ pub fn builtin_prin(section_idx_reg: RegisterType) {}
 #[cfg(test)]
 mod codegen_tests {
     use super::lower_program;
-    use crate::intermediate_pass1::analyze_ast;
+    use crate::intermediate_pass1::{analyze_ast_with_opts, AnalysisOptions};
     use crate::parser::TokenStream;
     use crate::parser::lexer::lex;
     use crate::parser::statement::parse_program;
@@ -1177,8 +1202,28 @@ mod codegen_tests {
         run_src_with_input(src, "")
     }
 
+    /// Like `run_src`, but with constant folding disabled, so runtime paths that folding would
+    /// evaluate away (such as string concatenation of constants) are compiled and run.
+    fn run_src_no_opt(src: &str) -> (VmInterpretedExecutor, String) {
+        run_src_opts(
+            src,
+            "",
+            AnalysisOptions {
+                fold_constants: false,
+            },
+        )
+    }
+
     /// Like `run_src`, but with `input` fed to the read builtins through an input buffer.
     fn run_src_with_input(src: &str, input: &str) -> (VmInterpretedExecutor, String) {
+        run_src_opts(src, input, AnalysisOptions::default())
+    }
+
+    fn run_src_opts(
+        src: &str,
+        input: &str,
+        opts: AnalysisOptions,
+    ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
             .into_iter()
@@ -1188,7 +1233,7 @@ mod codegen_tests {
         let (ast, parse_errors) = parse_program(&mut stream);
         assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
 
-        let ctx = analyze_ast(&ast);
+        let ctx = analyze_ast_with_opts(&ast, opts);
         assert!(
             !ctx.errors().is_fatal(),
             "compile errors: {:?}",
@@ -1256,6 +1301,54 @@ mod codegen_tests {
         assert!(
             vm.heap_section_count() <= 4,
             "expected reuse, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn runtime_string_concat() {
+        // With folding off, `a + b` compiles to a runtime concatenation rather than a folded
+        // constant, exercising emit_string_concat.
+        let (_, out) = run_src_no_opt("let a = \"hello\"\nlet b = \"world\"\nprint(a + b)\n");
+        assert_eq!(out, "helloworld\n");
+    }
+
+    #[test]
+    fn runtime_string_concat_of_literals() {
+        let (_, out) = run_src_no_opt("print(\"x\" + \"y\")\n");
+        assert_eq!(out, "xy\n");
+    }
+
+    #[test]
+    fn string_parameter_and_return() {
+        // A function taking and returning String, concatenating a parameter, run without folding so
+        // the concatenation happens at runtime.
+        let (_, out) = run_src_no_opt(
+            "fn greet(name: String) -> String:\n    return \"hello \" + name\n\nlet who = \"george\"\nprint(greet(who))\nprint(greet(\"world\"))\n",
+        );
+        assert_eq!(out, "hello george\nhello world\n");
+    }
+
+    #[test]
+    fn runtime_string_equality_by_content() {
+        // A runtime-built string must equal an identical constant by content, not heap identity, so
+        // == goes through the StrEq builtin rather than comparing pointers.
+        let (_, out) = run_src_no_opt(
+            "let x = \"h\" + \"i\"\nif x == \"hi\":\n    print(\"eq\")\nif x != \"ho\":\n    print(\"neq\")\n",
+        );
+        assert_eq!(out, "eq\nneq\n");
+    }
+
+    #[test]
+    fn runtime_concat_does_not_leak() {
+        // Each iteration allocates concatenated strings that must be freed. Repeating keeps the heap
+        // bounded, so emit_string_concat's result and its operands are reference counted correctly.
+        let (vm, _) = run_src_no_opt(
+            "let i = 0\nwhile i < 50:\n    let s = \"a\" + \"b\"\n    let t = s + \"c\"\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 6,
+            "expected concatenated strings freed, heap grew to {} sections",
             vm.heap_section_count()
         );
     }

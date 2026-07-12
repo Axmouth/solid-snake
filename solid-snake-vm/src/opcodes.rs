@@ -68,6 +68,9 @@ pub enum BuiltinFn {
     ListGet = 10,
     /// Append the value in R2 to the growable list in R1, growing the backing array when full.
     ListPush = 11,
+    /// Compare the two reference-counted strings in R1 and R2 by content, returning 1 in R0 if their
+    /// bytes are equal and 0 otherwise. String equality is by value, not by heap identity.
+    StrEq = 12,
 }
 
 impl BuiltinFn {

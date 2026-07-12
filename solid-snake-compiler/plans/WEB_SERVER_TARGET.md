@@ -19,21 +19,16 @@ order the missing pieces are best built in. It is meant to be read cold.
 
 ## Build order
 
-1. **String processing (this thread).** The core of HTTP parsing, and the most reusable gap. Pure
-   language and VM work, no OS syscalls. Also completes the deferred `read_int` migration.
-   - Native primitives (thin): `byte_at(s, i) -> Int` (the byte at an index, bounds checked) and
-     `substring(s, start, end) -> String` (an allocated slice). `len(s)` already works, since a
-     string's byte length shares the array length-header offset.
-   - In the language (prelude), over those primitives: `char_at(s, i) -> String`,
-     `str_to_int(s) -> Int`, `starts_with`, `index_of`, `split(s, sep) -> List[String]`, `trim`.
-   - Migrate `read_int` to a prelude function, `read_int() -> Int: return str_to_int(read_line())`.
-2. **File I/O.** Native builtins to open and read a file into a string (and later write). The syscall
-   layer for the filesystem, kept thin. Enough to read a config file and serve a file's bytes.
-3. **Networking.** Native TCP builtins: listen on a port, accept a connection (blocking), read the
-   request bytes, write the response bytes, close. Synchronous and one connection at a time to start.
-4. **Error handling.** So a missing file or malformed request produces a response rather than trapping
-   the VM. This is a parallel design track (a `Result`/`Option` type, or a recoverable trap), scoped
-   separately; see `solid-snake-vm/plans/ERRORHANDLING.md`.
+1. **String processing. Done.** HTTP-parsing primitives and library: `byte_at`/`substring` native,
+   plus prelude `char_at`, `str_to_int`, `starts_with`, `index_of`, `split`, and the `read_int`
+   migration. `len(s)` already worked.
+2. **Error handling (current thread).** Enums + `match` + `Result`/`Option` + `?`, so a missing file
+   or malformed request produces a response rather than trapping. Sequenced first because file I/O and
+   networking return `Result`. Detailed plan in `plans/ERROR_HANDLING.md`.
+3. **File I/O.** Native builtins to read a file into a string (and later write), fallible via the
+   error-handling convention. Detailed plan in `plans/FILE_IO.md`.
+4. **Networking.** Native TCP builtins: listen, accept (blocking), recv, send, close. Synchronous and
+   one connection at a time to start. Detailed plan in `plans/TCP_NETWORKING.md`.
 
 ## Notes
 

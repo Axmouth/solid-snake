@@ -7,8 +7,9 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 
 use crate::{
     ast::{
-        ASTNode, ASTNodeContainer, BinaryOp, EnumVariant, Expr, ExprKind, IntermediateType, Param,
-        ProcessedType, Span, StructField, TypeParam, UnaryOp, VarName,
+        ASTNode, ASTNodeContainer, BinaryOp, EnumVariant, Expr, ExprKind, IntermediateType,
+        MatchArm, MatchArmBody, MatchPattern, Param, ProcessedType, Span, StructField, TypeParam,
+        UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
     layout::{
@@ -4113,8 +4114,268 @@ pub fn flatten_expr_to_var(
             }
             Ok((target, instrs))
         }
+        ExprKind::Match { scrutinee, arms } => {
+            lower_match(scrutinee, arms, ctx, target, statement_id)
+        }
         ExprKind::Invalid => Ok((target, vec![])),
     }
+}
+
+/// Lower a `match`: read the scrutinee's variant tag (its descriptor id at offset 0), dispatch to the
+/// matching arm, bind its payload, and run its body. A value-position arm (`case Ok(v): v`) writes its
+/// value into `target`; a block arm runs for effect. Exhaustiveness is required, so the fall-through
+/// after the tag checks is never taken. Mirrors the if-chain lowering, with tag equality as the
+/// condition and a payload-binding prologue per arm.
+fn lower_match(
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    ctx: &mut AnalysisContext,
+    target: IRVar,
+    statement_id: usize,
+) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
+    use solid_snake_vm::executor::interpreted::opcode_impl::memory::DESCRIPTOR_OFFSET;
+    let span = scrutinee.span;
+    let mut instrs = Vec::new();
+
+    // The scrutinee, into a temp, and its enum type.
+    let (s_temp, _) = fresh_temp_var(scrutinee, ctx, None);
+    ctx.set_scope_id(s_temp.id(), ctx.current_scope);
+    let (s_var, s_instrs) = flatten_expr_to_var(scrutinee, ctx, s_temp, None, statement_id)?;
+    instrs.extend(s_instrs);
+
+    let enum_name = match ctx.get_type(s_var.id()) {
+        IntermediateType::Custom { name } if ctx.layout.enum_layout(&name).is_some() => name,
+        other => {
+            return Err(CompileError::unexpected_error(
+                format!("`match` expects an enum value, got '{other}'"),
+                span,
+            ));
+        }
+    };
+    let enum_layout = ctx
+        .layout
+        .enum_layout(&enum_name)
+        .cloned()
+        .expect("enum layout present");
+
+    // Every arm must name a variant of this enum with the right binding arity; every variant must be
+    // covered exactly once (no wildcard yet).
+    let mut covered: Vec<&str> = Vec::new();
+    for arm in arms {
+        let Some(variant) = enum_layout.variant(&arm.pattern.variant) else {
+            return Err(CompileError::unexpected_error(
+                format!(
+                    "'{}' is not a variant of enum '{}'",
+                    arm.pattern.variant, enum_name
+                ),
+                arm.pattern.span,
+            ));
+        };
+        let vlayout = ctx
+            .struct_layout(&variant.struct_name)
+            .expect("variant backing layout present");
+        if arm.pattern.bindings.len() != vlayout.fields.len() {
+            return Err(CompileError::unexpected_error(
+                format!(
+                    "variant '{}' binds {} value(s), the pattern has {}",
+                    arm.pattern.variant,
+                    vlayout.fields.len(),
+                    arm.pattern.bindings.len()
+                ),
+                arm.pattern.span,
+            ));
+        }
+        if covered.contains(&arm.pattern.variant.as_str()) {
+            return Err(CompileError::unexpected_error(
+                format!("variant '{}' is matched more than once", arm.pattern.variant),
+                arm.pattern.span,
+            ));
+        }
+        covered.push(arm.pattern.variant.as_str());
+    }
+    let missing: Vec<String> = enum_layout
+        .variants
+        .iter()
+        .filter(|v| !covered.contains(&v.name.as_str()))
+        .map(|v| v.name.clone())
+        .collect();
+    if !missing.is_empty() {
+        return Err(CompileError::unexpected_error(
+            format!(
+                "`match` on '{enum_name}' does not cover variant(s): {}",
+                missing.join(", ")
+            ),
+            span,
+        ));
+    }
+
+    // Read the variant tag (descriptor id) into a temp. Compared as Int (small ids), since `==`
+    // has an Int opcode.
+    let tag_var = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::FieldGet {
+            dest: tag_var.clone(),
+            base: s_var.clone(),
+            offset: DESCRIPTOR_OFFSET,
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    let exit_label = ctx.label_allocator.fresh_label(LabelKind::End);
+
+    // For each arm, compare the tag to the variant's descriptor id and jump to the arm on a match.
+    let mut arm_labels = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let variant = enum_layout
+            .variant(&arm.pattern.variant)
+            .expect("variant checked above");
+        let vlayout = ctx
+            .struct_layout(&variant.struct_name)
+            .cloned()
+            .expect("variant backing layout present");
+        let desc_id = vlayout.id as i64;
+
+        let id_var = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+        instrs.push(IRInstruction {
+            kind: IRStmt::Assign {
+                target: id_var.clone(),
+                value: IRExpr::Int(desc_id),
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        });
+        let cmp_var = fresh_temp_of_type(ctx, IntermediateType::Boolean, span);
+        instrs.push(IRInstruction {
+            kind: IRStmt::Assign {
+                target: cmp_var.clone(),
+                value: IRExpr::Binary {
+                    op: BinaryOp::Equal,
+                    left: tag_var.clone(),
+                    right: id_var,
+                },
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        });
+        let arm_label = ctx.label_allocator.fresh_label(LabelKind::If);
+        instrs.push(IRInstruction::jump_if(
+            arm_label.clone(),
+            cmp_var,
+            span,
+            statement_id,
+            ctx.current_scope,
+        ));
+        arm_labels.push((arm_label, arm, vlayout));
+    }
+    // Exhaustive, so this is never reached; jump to the exit to keep control flow well-formed.
+    instrs.push(IRInstruction::jump(exit_label.clone(), span, statement_id, ctx.current_scope));
+
+    for (arm_label, arm, vlayout) in arm_labels {
+        instrs.push(IRInstruction::label(arm_label, span, statement_id, ctx.current_scope));
+
+        let arm_scope = create_new_scope(ctx, false);
+        let parent_scope = ctx.current_scope;
+        ctx.current_scope = arm_scope;
+
+        // Bind each payload slot to its name; FieldGet retains a reference binding. Collect the
+        // bindings so each is released at the end of the arm, balancing that retain. A binding that
+        // escapes (`case Ok(v): v`) is not harmed: the arm value gets its own reference when assigned
+        // into `target`, so dropping the binding only releases the arm-local reference.
+        let mut bindings = Vec::new();
+        for (i, binding) in arm.pattern.bindings.iter().enumerate() {
+            let field = vlayout.fields[i].clone();
+            let vinfo = VariableInfo {
+                name: binding.clone(),
+                id: ctx.var_counter,
+                declared_span: span,
+                declared_at: statement_id,
+                is_init_scope: true,
+                last_used: None,
+                moved: false,
+                last_mutated: Some(statement_id),
+                scope_id: arm_scope,
+                shadowed: false,
+            };
+            ctx.set_type(vinfo.id, field.typ.clone(), span);
+            ctx.set_scope_id(vinfo.id, arm_scope);
+            ctx.var_counter += 1;
+            let bind_var = IRVar::Var {
+                metadata: vinfo.metadata(field.typ.clone(), span),
+            };
+            instrs.push(IRInstruction {
+                kind: IRStmt::FieldGet {
+                    dest: bind_var.clone(),
+                    base: s_var.clone(),
+                    offset: field.offset,
+                },
+                span,
+                statement_id,
+                scope_id: arm_scope,
+            });
+            ctx.scopes.scopes[arm_scope]
+                .vars
+                .insert(binding.clone(), vinfo);
+            bindings.push(bind_var);
+        }
+
+        // The body: an inline expression writes its value into `target`; a block runs for effect.
+        match &arm.body {
+            MatchArmBody::Expr(e) => {
+                let (result_var, body_instrs) =
+                    flatten_expr_to_var(e, ctx, target.clone(), Some(target.typ()), statement_id)?;
+                instrs.extend(body_instrs);
+                if result_var != target {
+                    if !matches!(result_var.typ(), IntermediateType::Indeterminate) {
+                        ctx.set_type(target.id(), result_var.typ().clone(), span);
+                    }
+                    // A variable result aliases its value, so the assignment retains it (codegen
+                    // retains a var-to-var assign), giving `target` its own reference.
+                    instrs.push(IRInstruction {
+                        kind: IRStmt::Assign {
+                            target: target.clone(),
+                            value: IRExpr::Var(result_var),
+                        },
+                        span,
+                        statement_id,
+                        scope_id: ctx.current_scope,
+                    });
+                }
+            }
+            MatchArmBody::Block(stmts) => {
+                // Lower the block in a child scope so its own end-of-scope drops fire there, without
+                // touching the arm bindings (dropped below). The statement pass emits into
+                // `ir_output`; capture just what it appended and fold it in.
+                let body_scope = create_new_scope(ctx, false);
+                ctx.current_scope = body_scope;
+                let start = ctx.ir_output.len();
+                create_scopes_map_ast(stmts, ctx, None);
+                let block_instrs = ctx.ir_output.split_off(start);
+                instrs.extend(block_instrs);
+                ctx.current_scope = arm_scope;
+            }
+        }
+
+        // Release each binding, balancing the FieldGet retain (a no-op for a scalar binding).
+        for bind_var in bindings {
+            instrs.push(IRInstruction::drop(bind_var, span, statement_id, ctx.current_scope));
+        }
+
+        ctx.current_scope = parent_scope;
+        instrs.push(IRInstruction::jump(exit_label.clone(), span, statement_id, ctx.current_scope));
+    }
+
+    instrs.push(IRInstruction::label(exit_label, span, statement_id, ctx.current_scope));
+
+    // The scrutinee is consumed by the match; release it if it was a temp built here.
+    if s_var.is_temp() {
+        instrs.push(IRInstruction::drop(s_var, span, statement_id, ctx.current_scope));
+    }
+
+    Ok((target, instrs))
 }
 
 /// Resolve a call name to a builtin, dispatching the collection operations that a map shares with a
@@ -4519,6 +4780,9 @@ fn infer_expr_type(expr: &Expr, ctx: &AnalysisContext) -> IntermediateType {
             _ => IntermediateType::Indeterminate,
         },
         ExprKind::Call { callee, args } => infer_call_type(callee, args, ctx),
+        // A match's value type is the unified type of its arms, which can depend on arm bindings not
+        // available to this pure inference pass; the lowering (flatten) sets the concrete type.
+        ExprKind::Match { .. } => IntermediateType::Indeterminate,
     }
 }
 
@@ -4714,6 +4978,16 @@ pub fn create_scopes_map_ast(
                     (ExprKind::Call { .. }, None) => {
                         // A user-function call evaluated for effect: lower it and discard the
                         // result into a throwaway temporary.
+                        let (temp, _) = fresh_temp_var(expr, ctx, None);
+                        ctx.set_scope_id(temp.id(), ctx.current_scope);
+                        match flatten_expr_to_var(expr, ctx, temp, None, node_c.statement_id) {
+                            Ok((_, mut instrs)) => ctx.ir_output.append(&mut instrs),
+                            Err(e) => ctx.errors.push_error(e),
+                        }
+                    }
+                    (ExprKind::Match { .. }, _) => {
+                        // A `match` run for effect (its arms are blocks): lower it, discarding any
+                        // arm value into a throwaway temporary.
                         let (temp, _) = fresh_temp_var(expr, ctx, None);
                         ctx.set_scope_id(temp.id(), ctx.current_scope);
                         match flatten_expr_to_var(expr, ctx, temp, None, node_c.statement_id) {
@@ -5364,6 +5638,16 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
         ExprKind::Index { base, index } => {
             create_scopes_map_expr(base, ctx, statement_id);
             create_scopes_map_expr(index, ctx, statement_id);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            // Record the scrutinee's usage here; arm bodies (which introduce their own bindings) are
+            // scope-mapped when the match is lowered.
+            create_scopes_map_expr(scrutinee, ctx, statement_id);
+            for arm in arms {
+                if let MatchArmBody::Expr(e) = &arm.body {
+                    create_scopes_map_expr(e, ctx, statement_id);
+                }
+            }
         }
         ExprKind::Invalid => {}
     }

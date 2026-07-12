@@ -312,6 +312,17 @@ impl Expr {
         }
     }
 
+    pub fn match_expr(scrutinee: Expr, arms: Vec<MatchArm>, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span,
+            statement_id,
+        }
+    }
+
     pub fn index(base: Expr, index: Expr, span: Span, statement_id: usize) -> Self {
         Self {
             kind: ExprKind::Index {
@@ -370,6 +381,21 @@ impl Expr {
                 format!("[{items}]")
             }
             ExprKind::Index { base, index } => format!("{}[{}]", base.pretty(), index.pretty()),
+            ExprKind::Match { scrutinee, arms } => {
+                let cases = arms
+                    .iter()
+                    .map(|a| {
+                        let binds = if a.pattern.bindings.is_empty() {
+                            String::new()
+                        } else {
+                            format!("({})", a.pattern.bindings.join(", "))
+                        };
+                        format!("case {}{}: ...", a.pattern.variant, binds)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!("match {}: {}", scrutinee.pretty(), cases)
+            }
             ExprKind::Invalid => "<error>".to_string(),
             ExprKind::Number(n) => n.clone(),
             ExprKind::UInt(u) => u.to_string(),
@@ -412,7 +438,37 @@ pub enum ExprKind {
         base: Box<Expr>,
         index: Box<Expr>,
     },
+    /// A `match` over an enum value. In value position each arm yields a value (the arms unify to one
+    /// type); in statement position (an expression statement) the arms run for effect.
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
     Invalid,
+}
+
+/// One `case` of a `match`: a pattern and the code it runs. The body is either a single inline
+/// expression (`case Ok(v): v`, the usual form in value position) or an indented block of statements.
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: MatchPattern,
+    pub body: MatchArmBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum MatchArmBody {
+    Expr(Box<Expr>),
+    Block(Vec<ASTNodeContainer>),
+}
+
+/// A `match` pattern: a variant name and the names bound to its payload slots, in order. A unit
+/// variant binds nothing (`case None:`); a tuple variant binds one name per slot (`case Ok(v):`).
+#[derive(Debug, Clone)]
+pub struct MatchPattern {
+    pub variant: String,
+    pub bindings: Vec<String>,
+    pub span: Span,
 }
 
 impl ExprKind {
@@ -436,6 +492,7 @@ impl ExprKind {
             ExprKind::FieldAccess { .. } => false,
             ExprKind::ArrayLit(_) => false,
             ExprKind::Index { .. } => false,
+            ExprKind::Match { .. } => false,
             Self::Invalid => false,
         }
     }
@@ -1272,6 +1329,7 @@ impl IntermediateType {
             // Resolved during lowering, which sets the precise array / element type.
             ExprKind::ArrayLit(_) => Ok(Self::Indeterminate),
             ExprKind::Index { .. } => Ok(Self::Indeterminate),
+            ExprKind::Match { .. } => Ok(Self::Indeterminate),
             ExprKind::Invalid => Ok(Self::Indeterminate),
         }
     }

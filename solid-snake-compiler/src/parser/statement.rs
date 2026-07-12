@@ -1,6 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, EnumVariant, Expr, ExprKind, IfGroup, IntermediateType, MethodSig,
-    Param, Span, StructField, TypeParam, VarName,
+    ASTNode, ASTNodeContainer, EnumVariant, Expr, ExprKind, IfGroup, IntermediateType, MatchArm,
+    MatchArmBody, MatchPattern, MethodSig, Param, Span, StructField, TypeParam, VarName,
 };
 use crate::error_reporting::CompileErrorList;
 use crate::parser::combinator::{consume_if, expect_identifier};
@@ -50,6 +50,8 @@ fn parse_statement(
             }
             Token::Let => parse_var_decl(stream, ctx).map(Some),
             Token::Identifier(_) => parse_expr_or_assignment(stream, ctx).map(Some),
+            // A `match` used as a statement runs its arms for effect (an expression statement).
+            Token::Match => parse_expr_or_assignment(stream, ctx).map(Some),
             Token::If => parse_if_stmt(stream, ctx).map(Some),
             Token::While => parse_while_stmt(stream, ctx).map(Some),
             Token::For => parse_for_stmt(stream, ctx).map(Some),
@@ -446,6 +448,74 @@ fn parse_type_body(
     }
 
     Ok((fields, methods))
+}
+
+/// Parse a `match` expression: `match SCRUTINEE:` then an indented block of `case Variant(a, b):`
+/// arms. An arm body is a single inline expression (`case Ok(v): v`) or an indented block. The
+/// `match` keyword has already been consumed by the atom parser, which supplies its span and id.
+pub(super) fn parse_match_expr(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+    match_span: Span,
+    statement_id: usize,
+) -> ParseResult<Expr> {
+    let scrutinee = parse_expr(stream, ctx)?;
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    stream.expect(&Token::Indent)?;
+
+    let mut arms = Vec::new();
+    loop {
+        while matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
+            stream.next();
+        }
+        if consume_if(stream, &Token::Dedent).is_some() || stream.at_end() {
+            break;
+        }
+
+        let case_span = stream.expect(&Token::Case)?;
+        let (variant, _) = expect_identifier(stream, "variant name")?;
+
+        let mut bindings = Vec::new();
+        if consume_if(stream, &Token::LParen).is_some() {
+            if consume_if(stream, &Token::RParen).is_none() {
+                loop {
+                    let (name, _) = expect_identifier(stream, "binding name")?;
+                    bindings.push(name);
+                    if consume_if(stream, &Token::Comma).is_none() {
+                        break;
+                    }
+                    if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+                        break;
+                    }
+                }
+                stream.expect(&Token::RParen)?;
+            }
+        }
+        stream.expect(&Token::Colon)?;
+
+        // An inline expression arm (`case Ok(v): v`) or an indented block arm.
+        let body = if matches!(stream.peek().map(|t| t.node), Some(Token::Newline)) {
+            stream.next();
+            MatchArmBody::Block(parse_block(stream, ctx)?)
+        } else {
+            let e = parse_expr(stream, ctx)?;
+            consume_if(stream, &Token::Newline);
+            MatchArmBody::Expr(Box::new(e))
+        };
+
+        arms.push(MatchArm {
+            pattern: MatchPattern {
+                variant,
+                bindings,
+                span: case_span,
+            },
+            body,
+            span: case_span,
+        });
+    }
+
+    Ok(Expr::match_expr(scrutinee, arms, match_span, statement_id))
 }
 
 /// Parse `enum Name[params](conformances):` followed by an indented block of variants and optional

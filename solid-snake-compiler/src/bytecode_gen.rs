@@ -1541,6 +1541,53 @@ mod codegen_tests {
     }
 
     #[test]
+    fn statement_match_dispatches_and_binds() {
+        // A statement match dispatches on the variant tag and binds the payload in the arm.
+        let (_, out) = run_src(
+            "enum Shape:\n    Circle(Float)\n    Rect(Float, Float)\n\nlet c = Circle(2.0)\nmatch c:\n    case Circle(r):\n        print(\"circle\")\n        print(r)\n    case Rect(w, h):\n        print(\"rect\")\n",
+        );
+        assert_eq!(out, "circle\n2.0\n");
+    }
+
+    #[test]
+    fn expression_match_yields_a_value() {
+        // A match in value position yields the matched arm's value.
+        let (_, out) = run_src(
+            "enum Opt:\n    Some(Int)\n    None\n\nlet x = Some(42)\nlet v = match x:\n    case Some(n): n\n    case None: 0\nprint(v)\nlet y = None\nlet w = match y:\n    case Some(n): n\n    case None: -1\nprint(w)\n",
+        );
+        assert_eq!(out, "42\n-1\n");
+    }
+
+    #[test]
+    fn match_binds_reference_payload_without_leaking() {
+        // A reference payload bound in an arm and returned is retained correctly, so repeatedly
+        // matching a fresh value keeps the heap flat.
+        let (vm, out) = run_src(
+            "enum Msg:\n    Text(String)\n    Empty\n\nfn describe(m: Msg) -> String:\n    return match m:\n        case Text(s): s\n        case Empty: \"empty\"\n\nprint(describe(Text(\"hi\")))\nlet i = 0\nwhile i < 60:\n    let r = describe(Text(\"row\" + str(i)))\n    i = i + 1\n",
+        );
+        assert_eq!(out, "hi\n");
+        assert!(
+            vm.heap_section_count() <= 10,
+            "match leaked payloads, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn match_in_loop_does_not_leak() {
+        // A match directly inside a loop, binding and using a reference payload each iteration, must
+        // release the binding and any arm-local so the heap stays flat.
+        let (vm, _) = run_src(
+            "enum Msg:\n    Text(String)\n    Empty\n\nlet i = 0\nwhile i < 80:\n    let m = Text(\"row\" + str(i))\n    match m:\n        case Text(s):\n            let up = s + \"!\"\n        case Empty:\n            print(\"empty\")\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 10,
+            "match in a loop leaked, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn variant_construction_reference_counts() {
         // A reference-payload variant built in a loop must free its payload each iteration through
         // the ordinary struct path, so the heap stays flat rather than leaking a string per call.

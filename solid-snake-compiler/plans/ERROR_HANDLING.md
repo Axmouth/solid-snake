@@ -226,10 +226,22 @@ the struct path. Tests `variant_construction_reference_counts`, `generic_variant
 5. Tests: construct each variant; a reference payload (`Ok("hi")`) is reference counted (build in a
    loop, heap stays flat); both fold modes.
 
-## Phase 3: `match` (expression and statement)
+## Phase 3: `match` (expression and statement) — DONE
 
 Goal: `match e: case Ok(v): ...; case Err(e): ...` dispatches on the variant and binds the payload,
 both as a statement and as a value.
+
+Landed: `match`/`case` parse to `ExprKind::Match` (a statement match is an expression statement).
+`lower_match` reads the scrutinee's descriptor id (the tag) at offset 0, compares it to each variant's
+descriptor id, jumps to the matching arm, binds payload slots via `FieldGet`, and runs the arm. An
+inline-expression arm (`case Ok(v): v`) writes its value into the match target (value position); a
+block arm runs for effect. Exhaustiveness is checked (every variant covered once; unknown variant,
+wrong binding arity, and duplicate arms error clearly). Each binding is released at the arm's end,
+balancing the FieldGet retain; an escaping binding is safe because the arm value gets its own reference
+when assigned into the target. Tests: `statement_match_dispatches_and_binds`,
+`expression_match_yields_a_value`, `match_binds_reference_payload_without_leaking`,
+`match_in_loop_does_not_leak`. Deferred: block arms in value position (use an inline expression there),
+a wildcard `case _`, and nested/literal patterns.
 
 1. Lexer/AST/parser: add `match`/`case` keywords. `ASTNode::MatchStmt { scrutinee: Expr, arms:
    Vec<MatchArm> }` and an `ExprKind::Match { scrutinee, arms }` for value position. `MatchArm {

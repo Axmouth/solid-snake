@@ -254,6 +254,7 @@ fn parse_atom(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResu
         Token::Bool(val) => Ok(Expr::bool(*val, span, id)),
         Token::String(s) => Ok(Expr::string(s.to_string(), span, id)),
         Token::Identifier(name) => Ok(Expr::variable(name.to_string(), span, id)),
+        Token::Match => super::statement::parse_match_expr(stream, ctx, span, id),
         Token::LBracket => {
             // An array literal: `[]` or `[expr, expr, ...]`. The opening bracket is already consumed.
             let (elements, end) = if let Some(close) = consume_if(stream, &Token::RBracket) {

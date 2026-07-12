@@ -1461,14 +1461,7 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
 
             IRStmt::JumpIf { condition, .. } | IRStmt::JumpIfNot { condition, .. } => {
                 sync_irvar_type(condition, ctx);
-
-                if condition.typ() != &IntermediateType::Boolean {
-                    ctx.errors.push_error(CompileError::type_mismatch(
-                        "Bool".to_string(),
-                        format!("{:?}", condition.typ()),
-                        instr.span,
-                    ));
-                }
+                require_boolean(ctx, &condition.typ().clone(), instr.span);
             }
 
             IRStmt::Call { args, dest, .. } => {
@@ -3583,6 +3576,18 @@ fn infer_call_type(callee: &Expr, args: &[Expr], ctx: &AnalysisContext) -> Inter
     IntermediateType::Indeterminate
 }
 
+/// Report a type error if `typ` is not `Bool`. Used for the conditions of `if`, `elif`, and `while`,
+/// which must be boolean. Centralizes the check that was duplicated at each condition site.
+fn require_boolean(ctx: &mut AnalysisContext, typ: &IntermediateType, span: Span) {
+    if typ != &IntermediateType::Boolean {
+        ctx.errors.push_error(CompileError::type_mismatch(
+            "Bool",
+            format!("{typ:?}"),
+            span,
+        ));
+    }
+}
+
 /// The return type of the overload of `name` whose parameter types exactly match `arg_types`, or
 /// `Indeterminate` if none matches.
 fn resolve_overload_ret(
@@ -4154,13 +4159,7 @@ pub fn create_scopes_map_ast(
                                 };
                                 let cond_var_id = cond_var.id();
 
-                                if cond_var.typ() != &IntermediateType::Boolean {
-                                    ctx.errors.push_error(CompileError::type_mismatch(
-                                        "Bool",
-                                        format!("{:?}", cond_var.typ()),
-                                        cond_span,
-                                    ));
-                                }
+                                require_boolean(ctx, &cond_var.typ().clone(), cond_span);
 
                                 // Add condition + jump-if-false to end
                                 ctx.ir_output.extend(cond_instrs);
@@ -4386,13 +4385,7 @@ fn lower_conditional_branch(
             }
         };
 
-    if result_var.typ() != &IntermediateType::Boolean {
-        ctx.errors.push_error(CompileError::type_mismatch(
-            "Bool",
-            format!("{:?}", result_var.typ()),
-            cond.span,
-        ));
-    }
+    require_boolean(ctx, &result_var.typ().clone(), cond.span);
 
     let block_label = ctx.label_allocator.fresh_label(kind);
     // Jump on the value the condition actually produced. For an expression this is `temp_cond`, but

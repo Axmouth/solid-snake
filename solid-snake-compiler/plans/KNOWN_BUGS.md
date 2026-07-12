@@ -44,31 +44,44 @@ table is freed if and only if it was allocated. The return value is already in R
 reclaiming the table register does not touch it. Tests: `non_spilling_function_emits_no_spill_table_free`
 and `frame_spills_boundary`.
 
-## Spilling (FIXED): real spill/reload with eviction
+## Spilling (FIXED): static partition (branch-safe)
 
 Fixing the leak surfaced that spilling did not work at all: a function with more live variables than
-usable registers failed to compile with "Not enough scratch registers to restore spilled var".
-Reading a spilled variable restored it into a scratch register and parked it there permanently until
-the variable was freed, so a handful of simultaneously-live spilled variables exhausted the scratch
-registers. No genuinely-spilling function could compile.
+usable registers failed to compile ("Not enough scratch registers to restore spilled var"), because
+reading a spilled variable parked it in a scratch register permanently. A first rewrite added
+reactive eviction (evict a victim to its slot when no register is free, reload on next use). That
+compiled and ran straight-line code, but **corrupted values across branches**: the eviction is a pair
+of a runtime store on one path and a compile-time "this variable now lives in its slot" state update
+that leaks linearly into the sibling path. When the storing path is not taken, the sibling reloads a
+slot that was never written. This is the same shape as Bug 1: allocator state that changes at a branch
+is unsound because linear order is not execution order.
 
-Fixed by replacing that with proper spill/reload in `RegisterAllocator`. Each variable has a
-permanent home slot in the spill table, assigned on first eviction. `get_var_register` always returns
-a usable register: if none is free it evicts an unpinned register-resident variable, writing its
-value to its home slot, and reuses that register. A variable read after eviction is reloaded from its
-slot. Operands handed out for the statement being lowered are pinned so eviction cannot reclaim them
-mid-instruction; pins clear between statements (the IR is flattened, so each statement touches only a
-few registers, far below the usable count). Scratch registers are now used only transiently for the
-slot-offset immediate and returned immediately. The spill table is still freed on every return path
-(above). One operand-order bug fixed along the way: the eviction store is
+The sound fix is a **static partition**, decided up front by `RegisterAllocator::plan` and never
+changed, so a variable's location cannot differ between paths:
+
+- If a function has more distinct variables than register-resident capacity (usable registers minus a
+  small working set), the least-accessed variables (a use-count victim policy) become
+  memory-resident, each with a fixed spill-table slot; the rest stay register-resident with the
+  existing dynamic allocation and last-drop reuse.
+- A register-resident variable uses its register directly. A memory-resident variable is loaded into a
+  working register before each use and stored back after each def, always to the same slot. Between
+  statements every memory-resident variable rests in its slot, so all paths agree on where it lives.
+- Working registers are the top few of the usable range, taken transiently within one statement
+  (which is branch-free, the IR being flattened) and returned at the statement boundary; element
+  loops release per iteration so wide literals do not exhaust them.
+- The spill table is freed on every return path (above), sized to the memory-resident count.
+
+One operand-order bug fixed along the way: the slot store is
 `StoreIndirectWithOffsetU64(section, value, offset)`, not value-first. Tests:
-`spilling_function_computes_correctly` and `spilling_function_with_reference_local_does_not_leak`
-(the latter confirms an evicted reference is still released at scope end).
+`spilling_function_computes_correctly`, `spilling_across_a_branch_is_correct`,
+`spilling_function_with_reference_local_does_not_leak`, `planning_spills_only_past_capacity`.
 
-Remaining limit: a single statement that needs more simultaneous live registers than exist reports
-"expression needs more simultaneous registers than are available". Only a hand-written expression
-with ~100+ operands at once would hit it (calls are capped at 3 args), so it is not reachable from
-normal code.
+Tradeoff and remaining work: victim selection is by access count, without loop weighting, so a
+variable used inside a loop can be spilled and pay a load/store per iteration. Loop-depth weighting is
+the tracked follow-up. Spilling functions also give up dynamic register reuse among the memory-resident
+set. Both only affect functions with more than ~109 distinct variables. A single statement needing more
+simultaneous working registers than exist reports "statement needs more working registers than are
+available"; only a hand-written literal with many memory-resident operands at once could reach it.
 
 Original Bug 2 description follows.
 

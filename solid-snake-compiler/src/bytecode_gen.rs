@@ -9,10 +9,10 @@ use paste::paste;
 use crate::ast::{BinaryOp, IntermediateType, ProcessedType, UnaryOp};
 use crate::error_reporting::CompileError;
 use crate::intermediate_pass1::{
-    Builtin, TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction,
+    Builtin, IrParam, TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction,
 };
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BCType {
@@ -104,6 +104,10 @@ pub const RESERVED_REGS: u8 = 4; // r0–r3: return, args, etc.
 pub const SCRATCH_REGS: u8 = 6; // r4–r9: for immediate loads, alloc, math, etc.
 pub const SPILL_TABLE_REG: u8 = 10; // r10: holds pointer to spill table
 pub const FIRST_USABLE_REG: u8 = SPILL_TABLE_REG + 1;
+// The top of the usable range is reserved as working registers: scratch-like slots that materialize
+// a memory-resident variable transiently within a single statement (a load before a use, a store
+// after a def). One statement touches at most a few variables at once, so a small pool suffices.
+pub const WORKING_REGS: u8 = 8;
 
 #[derive(Debug)]
 pub struct ScratchPool {
@@ -136,38 +140,44 @@ impl ScratchPool {
 
 pub struct RegisterAllocator {
     max_registers: usize,
-    // Which variable currently occupies each physical register (usable range only).
+    // Register-resident variables: allocated a real register on first use, reused after their last
+    // drop. A variable's location never changes reactively, so it cannot diverge between paths.
     reg_to_var: [Option<usize>; MAX_REGISTERS],
     var_to_reg: HashMap<usize, u8>,
-    // A variable's permanent home slot in the spill table, assigned the first time it is evicted.
-    // Slots are never reused, so a slot's value survives across evict/reload cycles.
-    home_slot: HashMap<usize, usize>,
-    next_slot: usize,
-    // Variables whose live value currently sits in their home slot because they were evicted;
-    // reading one reloads it into a register.
-    evicted: HashSet<usize>,
-    // Registers holding operands already handed out for the statement being lowered. Eviction skips
-    // them so gathering several operands for one instruction never clobbers an earlier one. Cleared
-    // between statements, after which any register may be evicted and its variable reached by reload.
-    pinned: [bool; MAX_REGISTERS],
+    // Memory-resident variables: a fixed spill-table slot chosen up front by `plan`, never changed.
+    // Reached by a load before each use and a store after each def, always to the same slot, so all
+    // control-flow paths agree on where the variable lives.
+    slot_of: HashMap<usize, usize>,
+    slot_count: usize,
+    // The working register a memory-resident variable was loaded into during the statement being
+    // lowered, so repeated uses (and a def that reads itself) share one load. Reset per statement.
+    stmt_working: HashMap<usize, u8>,
+    working_pool: Vec<u8>,
     free_regs: Vec<u8>,
     scratch_pool: ScratchPool,
+}
+
+/// How many register-resident variables fit: the usable range minus the working registers.
+fn register_resident_capacity(max_registers: usize) -> usize {
+    (max_registers - WORKING_REGS as usize) - FIRST_USABLE_REG as usize
 }
 
 impl RegisterAllocator {
     pub fn new(max_registers: usize) -> Self {
         assert!(max_registers <= MAX_REGISTERS);
-        let usable_range = FIRST_USABLE_REG..(max_registers as u8);
+        let working_start = max_registers as u8 - WORKING_REGS;
+        let resident_range = FIRST_USABLE_REG..working_start;
+        let working_range = working_start..(max_registers as u8);
         let scratch_range = RESERVED_REGS..(RESERVED_REGS + SCRATCH_REGS - 1);
         Self {
             max_registers,
             reg_to_var: [None; MAX_REGISTERS],
             var_to_reg: HashMap::new(),
-            home_slot: HashMap::new(),
-            next_slot: 0,
-            evicted: HashSet::new(),
-            pinned: [false; MAX_REGISTERS],
-            free_regs: usable_range.rev().collect(), // LIFO
+            slot_of: HashMap::new(),
+            slot_count: 0,
+            stmt_working: HashMap::new(),
+            working_pool: working_range.rev().collect(), // LIFO
+            free_regs: resident_range.rev().collect(),    // LIFO
             scratch_pool: ScratchPool::new(&scratch_range.rev().collect::<Vec<u8>>()), // LIFO
         }
     }
@@ -176,38 +186,105 @@ impl RegisterAllocator {
         SPILL_TABLE_REG
     }
 
-    /// Release a variable at end of life: hand its register back for reuse and forget its spill
-    /// state. Its home slot stays assigned (slots are not reused), which is harmless.
+    /// Decide, up front, which of this function's variables are memory-resident. If there are more
+    /// distinct variables than register-resident capacity, the least-accessed ones (a use-count
+    /// victim policy) get fixed spill-table slots; the rest stay register-resident. Because the
+    /// choice is fixed for the whole function, no branch can change a variable's location.
+    pub fn plan(&mut self, ir: &[TypedIRInstruction], params: &[IrParam<ProcessedType>]) {
+        let capacity = register_resident_capacity(self.max_registers);
+
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        let mut order: Vec<usize> = Vec::new();
+        let mut note = |v: usize, counts: &mut HashMap<usize, usize>, order: &mut Vec<usize>| {
+            if !counts.contains_key(&v) {
+                order.push(v);
+            }
+            *counts.entry(v).or_insert(0) += 1;
+        };
+        // Parameters are written by the prologue and often read throughout, so seed them so an
+        // unused one still gets a location and a used one leans register-resident.
+        for p in params {
+            note(p.id, &mut counts, &mut order);
+        }
+        for instr in ir {
+            for_each_stmt_var(&instr.kind, &mut |v| note(v, &mut counts, &mut order));
+        }
+
+        if order.len() <= capacity {
+            return; // Everything fits in registers; no spilling.
+        }
+
+        // Spill the lowest-accessed variables. Sort by count ascending, tie-broken by first-seen
+        // order for determinism.
+        let mut ranked: Vec<usize> = order.clone();
+        ranked.sort_by_key(|v| (counts.get(v).copied().unwrap_or(0), position_in(&order, *v)));
+        let spill_n = order.len() - capacity;
+        for &v in ranked.iter().take(spill_n) {
+            let slot = self.slot_count;
+            self.slot_count += 1;
+            self.slot_of.insert(v, slot);
+        }
+    }
+
+    /// Whether this function needs a spill table (any variable is memory-resident).
+    pub fn needs_spill_table(&self) -> bool {
+        self.slot_count > 0
+    }
+
+    pub fn spill_slot_count(&self) -> usize {
+        self.slot_count
+    }
+
+    fn is_memory_resident(&self, var_id: usize) -> bool {
+        self.slot_of.contains_key(&var_id)
+    }
+
+    /// Release a register-resident variable at end of life so its register can be reused. Memory
+    /// residents keep their fixed slot, so nothing to do for them.
     pub fn free(&mut self, var_id: usize) {
         if let Some(reg) = self.var_to_reg.remove(&var_id) {
             self.reg_to_var[reg as usize] = None;
-            self.pinned[reg as usize] = false;
             self.free_regs.push(reg);
         }
-        self.evicted.remove(&var_id);
     }
 
-    /// Drop every pin. Called between statements: within one statement the operands handed out so
-    /// far must survive eviction, but across statements any register may be evicted.
-    pub fn clear_pins(&mut self) {
-        for p in self.pinned.iter_mut() {
-            *p = false;
+    /// After a memory-resident variable is written this statement, store its working register back
+    /// to its slot so later statements (and other paths) read the new value. A no-op for a
+    /// register-resident variable, which already holds its value in place.
+    pub fn store_back_def(
+        &mut self,
+        var_id: usize,
+        out: &mut Vec<UnprocessedInstruction>,
+    ) -> Result<(), CompileError> {
+        if let Some(&slot) = self.slot_of.get(&var_id) {
+            let reg = self.stmt_working.get(&var_id).copied().ok_or_else(|| {
+                CompileError::internal_compiler_error(
+                    "memory-resident variable defined without a working register",
+                )
+            })?;
+            out.extend(self.emit_slot_store(reg, slot)?);
+        }
+        Ok(())
+    }
+
+    /// Return a use's working register to the pool early, for statements (such as literals) that
+    /// touch many memory-resident operands one at a time. A no-op for register-resident variables.
+    pub fn release_working_for(&mut self, var_id: usize) {
+        if let Some(reg) = self.stmt_working.remove(&var_id) {
+            self.working_pool.push(reg);
         }
     }
 
-    /// The variable's permanent slot in the spill table, assigned on first eviction.
-    fn home_slot_for(&mut self, var_id: usize) -> usize {
-        if let Some(&slot) = self.home_slot.get(&var_id) {
-            return slot;
+    /// End the current statement: return every working register to the pool. Between statements a
+    /// memory-resident variable lives only in its slot, which is the branch-safe resting state.
+    pub fn end_statement(&mut self) {
+        for (_, reg) in self.stmt_working.drain() {
+            self.working_pool.push(reg);
         }
-        let slot = self.next_slot;
-        self.next_slot += 1;
-        self.home_slot.insert(var_id, slot);
-        slot
     }
 
-    /// Store a register's value into a spill slot (used when evicting), taking and returning a
-    /// scratch register for the slot-offset immediate.
+    /// Store a register's value into a spill slot, taking and returning a scratch register for the
+    /// slot-offset immediate.
     fn emit_slot_store(
         &mut self,
         reg: u8,
@@ -215,13 +292,13 @@ impl RegisterAllocator {
     ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
         let off = self.scratch_pool.take().ok_or_else(|| {
             CompileError::internal_compiler_error(
-                "no scratch register to evict a variable to the spill table",
+                "no scratch register to store a variable to the spill table",
             )
         })?;
         let instrs = vec![
             UnprocessedInstruction::LoadImmediateU64((off.into(), (slot * 8) as u64)),
             // Operand order is (section, value, offset): the spill table is the section, the
-            // evicted register the value.
+            // variable's register the value.
             UnprocessedInstruction::StoreIndirectWithOffsetU64((
                 SPILL_TABLE_REG.into(),
                 reg.into(),
@@ -232,7 +309,7 @@ impl RegisterAllocator {
         Ok(instrs)
     }
 
-    /// Load a spilled variable's value from its slot back into a register (used when reloading).
+    /// Load a spilled variable's value from its slot into a register.
     fn emit_slot_load(
         &mut self,
         reg: u8,
@@ -253,30 +330,6 @@ impl RegisterAllocator {
         Ok(instrs)
     }
 
-    /// Free one register by evicting an unpinned register-resident variable to its home slot,
-    /// returning the freed register and appending the store that preserves the evicted value.
-    fn evict_one(
-        &mut self,
-        out: &mut Vec<UnprocessedInstruction>,
-    ) -> Result<u8, CompileError> {
-        let victim_reg = (FIRST_USABLE_REG..self.max_registers as u8)
-            .find(|&r| self.reg_to_var[r as usize].is_some() && !self.pinned[r as usize])
-            .ok_or_else(|| {
-                CompileError::internal_compiler_error(
-                    "expression needs more simultaneous registers than are available",
-                )
-            })?;
-        let victim_var = self.reg_to_var[victim_reg as usize].ok_or_else(|| {
-            CompileError::internal_compiler_error("evicted register held no variable")
-        })?;
-        let slot = self.home_slot_for(victim_var);
-        out.extend(self.emit_slot_store(victim_reg, slot)?);
-        self.reg_to_var[victim_reg as usize] = None;
-        self.var_to_reg.remove(&victim_var);
-        self.evicted.insert(victim_var);
-        Ok(victim_reg)
-    }
-
     pub fn emit_spillage_table_init(
         &self,
         slot_count: usize,
@@ -293,33 +346,124 @@ impl RegisterAllocator {
     }
 }
 
-/// Ensure a variable is in a usable register and pin it for the current statement, returning the
-/// register and the instructions that must run first (any eviction store to free a register, then a
-/// reload of this variable if it was evicted). A pinned register is not evicted until the statement
-/// ends (`clear_pins`), so operands gathered for one instruction never clobber each other.
+/// Index of `v` in `order`, for a stable tie-break. Small `order` (bounded by variable count), so a
+/// linear scan is fine.
+fn position_in(order: &[usize], v: usize) -> usize {
+    order.iter().position(|&x| x == v).unwrap_or(usize::MAX)
+}
+
+/// Visit every variable referenced by a statement (definitions and uses alike), for access
+/// counting during planning.
+fn for_each_stmt_var(stmt: &TypedIRStmt, f: &mut impl FnMut(usize)) {
+    match stmt {
+        TypedIRStmt::Assign { target, value } => {
+            f(target.id());
+            for v in value.read_vars() {
+                f(v);
+            }
+        }
+        TypedIRStmt::Drop { target } => f(target.id()),
+        TypedIRStmt::Jump { .. } | TypedIRStmt::Label(_) => {}
+        TypedIRStmt::JumpIf { condition, .. } | TypedIRStmt::JumpIfNot { condition, .. } => {
+            f(condition.id())
+        }
+        TypedIRStmt::Call { args, dest, .. } => {
+            for a in args {
+                f(a.id());
+            }
+            f(dest.id());
+        }
+        TypedIRStmt::CallBuiltin { args, dest, .. } => {
+            for a in args {
+                f(a.id());
+            }
+            if let Some(d) = dest {
+                f(d.id());
+            }
+        }
+        TypedIRStmt::StructNew { dest, args, .. } => {
+            f(dest.id());
+            for a in args {
+                f(a.id());
+            }
+        }
+        TypedIRStmt::ArrayNew { dest, elements, .. } => {
+            f(dest.id());
+            for e in elements {
+                f(e.id());
+            }
+        }
+        TypedIRStmt::FieldGet { dest, base, .. } => {
+            f(dest.id());
+            f(base.id());
+        }
+        TypedIRStmt::FieldSet { base, value, .. } => {
+            f(base.id());
+            f(value.id());
+        }
+        TypedIRStmt::Return { value } => {
+            if let Some(v) = value {
+                f(v.id());
+            }
+        }
+    }
+}
+
+/// The variable a statement defines (writes a fresh value into a variable), if any. Used to emit a
+/// store-back when that variable is memory-resident. Statements that only read (drops, jumps,
+/// returns) or write into an object field rather than a variable define nothing.
+fn stmt_def_var(stmt: &TypedIRStmt) -> Option<usize> {
+    match stmt {
+        TypedIRStmt::Assign { target, .. } => Some(target.id()),
+        TypedIRStmt::Call { dest, .. } => Some(dest.id()),
+        TypedIRStmt::CallBuiltin { dest, .. } => dest.as_ref().map(|d| d.id()),
+        TypedIRStmt::StructNew { dest, .. } => Some(dest.id()),
+        TypedIRStmt::ArrayNew { dest, .. } => Some(dest.id()),
+        TypedIRStmt::FieldGet { dest, .. } => Some(dest.id()),
+        _ => None,
+    }
+}
+
+/// Give a variable a register to work in, returning it and any instructions that must run first.
+///
+/// A register-resident variable returns its fixed register (allocated on first use). A
+/// memory-resident variable is materialized into a working register with a load from its slot,
+/// cached so repeated references within one statement share the load; the caller emits a store-back
+/// (via `store_back_def`) after writing it. Because a variable's residency is fixed for the whole
+/// function, this never moves a variable between register and memory, so control-flow paths cannot
+/// disagree on where it lives.
 pub fn get_var_register(
     var_id: usize,
     reg_alloc: &mut RegisterAllocator,
 ) -> Result<(u8, Vec<UnprocessedInstruction>), CompileError> {
-    if let Some(&reg) = reg_alloc.var_to_reg.get(&var_id) {
-        reg_alloc.pinned[reg as usize] = true;
-        return Ok((reg, vec![]));
+    if reg_alloc.is_memory_resident(var_id) {
+        if let Some(&reg) = reg_alloc.stmt_working.get(&var_id) {
+            return Ok((reg, vec![]));
+        }
+        let reg = reg_alloc.working_pool.pop().ok_or_else(|| {
+            CompileError::internal_compiler_error(
+                "statement needs more working registers than are available",
+            )
+        })?;
+        let slot = reg_alloc.slot_of.get(&var_id).copied().ok_or_else(|| {
+            CompileError::internal_compiler_error("memory-resident variable without a slot")
+        })?;
+        let load = reg_alloc.emit_slot_load(reg, slot)?;
+        reg_alloc.stmt_working.insert(var_id, reg);
+        return Ok((reg, load));
     }
 
-    let mut out = Vec::new();
-    let reg = match reg_alloc.free_regs.pop() {
-        Some(r) => r,
-        None => reg_alloc.evict_one(&mut out)?,
-    };
+    if let Some(&reg) = reg_alloc.var_to_reg.get(&var_id) {
+        return Ok((reg, vec![]));
+    }
+    // Register-resident variables never exceed capacity (the planning pass caps them), so a free
+    // register is always available.
+    let reg = reg_alloc.free_regs.pop().ok_or_else(|| {
+        CompileError::internal_compiler_error("no free register for a register-resident variable")
+    })?;
     reg_alloc.reg_to_var[reg as usize] = Some(var_id);
     reg_alloc.var_to_reg.insert(var_id, reg);
-    // A variable that was evicted has its live value in its home slot; bring it back.
-    if reg_alloc.evicted.remove(&var_id) {
-        let slot = reg_alloc.home_slot_for(var_id);
-        out.extend(reg_alloc.emit_slot_load(reg, slot)?);
-    }
-    reg_alloc.pinned[reg as usize] = true;
-    Ok((reg, out))
+    Ok((reg, vec![]))
 }
 
 fn lower_expr_to_bytecode_stage_one(
@@ -793,6 +937,9 @@ fn lower_body(
                         off_scratch.into(),
                     )));
                     emit_retain(arg.typ(), areg, &mut instructions);
+                    // The field is stored; free its working register so many memory-resident fields
+                    // do not exhaust the pool (a no-op for a register-resident field).
+                    reg_alloc.release_working_for(arg.id());
                 }
 
                 reg_alloc.scratch_pool.give_back(val_scratch);
@@ -856,6 +1003,9 @@ fn lower_body(
                     if *elem_is_ref {
                         instructions.push(UnprocessedInstruction::IncRef((ereg.into(),)));
                     }
+                    // The element is stored; free its working register so many memory-resident
+                    // elements do not exhaust the pool (a no-op for a register-resident element).
+                    reg_alloc.release_working_for(elem.id());
                 }
 
                 reg_alloc.scratch_pool.give_back(val);
@@ -937,9 +1087,14 @@ fn lower_body(
                 instructions.push(UnprocessedInstruction::Return(()));
             }
         }
-        // Operands only need to stay put for the instruction being lowered; between statements any
-        // register may be evicted to make room, then reached again through a reload.
-        reg_alloc.clear_pins();
+        // A memory-resident variable written this statement must be stored back to its slot before
+        // the next one, so later statements and other paths read the new value. Then return the
+        // working registers, leaving every memory-resident variable in its slot: the branch-safe
+        // resting state each statement starts from.
+        if let Some(def) = stmt_def_var(&ir_instr.kind) {
+            reg_alloc.store_back_def(def, &mut instructions)?;
+        }
+        reg_alloc.end_statement();
     }
 
     Ok(instructions)
@@ -965,7 +1120,8 @@ pub fn lower_program(
     // reclaimed at VM teardown rather than per call, and needs no explicit free.
     {
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
-        program.extend(maybe_spillage_table_init(&mut reg_alloc, main.var_count)?);
+        reg_alloc.plan(&main.body, &[]);
+        program.extend(maybe_spillage_table_init(&mut reg_alloc)?);
         program.extend(lower_body(&main.body, &mut reg_alloc, &mut constants, &func_ids, false)?);
         program.push(UnprocessedInstruction::Halt((0,)));
     }
@@ -975,15 +1131,20 @@ pub fn lower_program(
         program.push(UnprocessedInstruction::Label((function_entry_label(f.id.raw()),)));
 
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
-        let has_spill_table = frame_spills(f.var_count);
-        program.extend(maybe_spillage_table_init(&mut reg_alloc, f.var_count)?);
+        reg_alloc.plan(&f.body, &f.params);
+        let has_spill_table = reg_alloc.needs_spill_table();
+        program.extend(maybe_spillage_table_init(&mut reg_alloc)?);
 
-        // Move incoming arguments from R1.. into the parameters' local registers.
+        // Move incoming arguments from R1.. into the parameters' locations. A memory-resident
+        // parameter is stored into its slot; each move is its own statement so the working register
+        // it borrows is returned before the next.
         for (i, p) in f.params.iter().enumerate() {
             let (reg, instrs) = get_var_register(p.id, &mut reg_alloc)?;
             program.extend(instrs);
             let arg_reg = (i as u8) + 1;
             program.push(UnprocessedInstruction::MoveU64((reg.into(), arg_reg.into())));
+            reg_alloc.store_back_def(p.id, &mut program)?;
+            reg_alloc.end_statement();
         }
 
         program.extend(lower_body(
@@ -1034,28 +1195,20 @@ fn function_entry_label(func_id: usize) -> String {
     format!("__fn_{func_id}")
 }
 
-/// Emit the spill-table setup only when a frame can actually spill, i.e. it has more variables
-/// than there are usable registers. Skipping it for small functions avoids a heap allocation per
-/// call, which would otherwise leak on deep or repeated calls since the table is not freed on
-/// return.
-/// Whether a frame with this many variables can spill, i.e. it needs a spill table. The single
-/// source of truth for both allocating the table (prologue) and freeing it (every return path).
-fn frame_spills(var_count: usize) -> bool {
-    let usable = MAX_REGISTERS - FIRST_USABLE_REG as usize;
-    var_count > usable
-}
-
+/// Emit the spill-table allocation only when the planning pass placed a variable in memory. Sizing
+/// it to the number of memory-resident variables (one 8-byte slot each) keeps small functions from
+/// allocating a table at all. Must be called after `plan`.
 fn maybe_spillage_table_init(
     reg_alloc: &mut RegisterAllocator,
-    var_count: usize,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
-    if !frame_spills(var_count) {
+    if !reg_alloc.needs_spill_table() {
         return Ok(Vec::new());
     }
+    let slot_count = reg_alloc.spill_slot_count();
     let scratch = reg_alloc.scratch_pool.take().ok_or_else(|| {
         CompileError::internal_compiler_error("no scratch register available for spill-table init")
     })?;
-    let instrs = reg_alloc.emit_spillage_table_init(var_count, scratch);
+    let instrs = reg_alloc.emit_spillage_table_init(slot_count, scratch);
     reg_alloc.scratch_pool.give_back(scratch);
     Ok(instrs)
 }
@@ -1323,6 +1476,27 @@ mod codegen_tests {
         decoded
     }
 
+    /// Compile a source string and return the body IR of the user function named `f`, for testing
+    /// the planning pass in isolation.
+    fn function_ir(src: &str) -> Vec<crate::intermediate_pass1::TypedIRInstruction> {
+        let pre = preprocess_indentation(src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+        let ctx = analyze_ast_with_opts(&ast, AnalysisOptions::default());
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+        ctx.functions()
+            .iter()
+            .find(|f| f.name == "f")
+            .expect("function f")
+            .body
+            .clone()
+    }
+
     #[test]
     fn spilling_function_computes_correctly() {
         // A function with far more live variables than usable registers must spill and reload
@@ -1336,6 +1510,22 @@ mod codegen_tests {
         src.push_str("    return a129\n\nlet r = big(0)\n");
         let (vm, _) = run_src(&src);
         assert_eq!(vm.registers().raw[0] as i64, 129);
+    }
+
+    #[test]
+    fn spilling_across_a_branch_is_correct() {
+        // The reason spill assignment must be static, not reactive: an early-return branch used to
+        // desync the compiler's idea of where a spilled variable lived from the path actually run,
+        // corrupting a value read after the branch. With a fixed per-variable location this is
+        // sound. All a{i} equal n, so a129 - a128 is 0 no matter how many spill, on every path.
+        let mut src = String::from("fn f(n: Int) -> Int:\n    let a0 = n\n");
+        for i in 1..130 {
+            src.push_str(&format!("    let a{i} = a{prev} + 0\n", prev = i - 1));
+        }
+        // A never-taken early return, then a use of two spilled variables on the fall-through path.
+        src.push_str("    if n > 1000:\n        return a129\n    return a129 - a128\n\nlet r = f(7)\n");
+        let (vm, _) = run_src(&src);
+        assert_eq!(vm.registers().raw[0] as i64, 0);
     }
 
     #[test]
@@ -1371,13 +1561,36 @@ mod codegen_tests {
     }
 
     #[test]
-    fn frame_spills_boundary() {
-        // The shared predicate: a frame spills exactly when it has more variables than usable
-        // registers, and this same answer gates both allocating the table and freeing it.
-        let usable =
-            solid_snake_vm::executor::interpreted::implimentation::MAX_REGISTERS - super::FIRST_USABLE_REG as usize;
-        assert!(!super::frame_spills(usable));
-        assert!(super::frame_spills(usable + 1));
+    fn planning_spills_only_past_capacity() {
+        // The planning pass makes a variable memory-resident only when the function has more
+        // distinct variables than register-resident capacity, and allocates exactly one slot per
+        // memory-resident variable.
+        use super::{register_resident_capacity, RegisterAllocator};
+        use solid_snake_vm::executor::interpreted::implimentation::MAX_REGISTERS;
+
+        let capacity = register_resident_capacity(MAX_REGISTERS);
+
+        // A chain of `capacity` variables fits with no spilling.
+        let mut fit = String::from("fn f() -> Int:\n    let a0 = 0\n");
+        for i in 1..capacity {
+            fit.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
+        }
+        fit.push_str(&format!("    return a{}\n", capacity - 1));
+        let ir_fit = function_ir(&fit);
+        let mut plan_fit = RegisterAllocator::new(MAX_REGISTERS);
+        plan_fit.plan(&ir_fit, &[]);
+        assert!(!plan_fit.needs_spill_table(), "should not spill at capacity");
+
+        // Ten more variables force exactly ten slots.
+        let mut over = String::from("fn f() -> Int:\n    let a0 = 0\n");
+        for i in 1..(capacity + 10) {
+            over.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
+        }
+        over.push_str(&format!("    return a{}\n", capacity + 9));
+        let ir_over = function_ir(&over);
+        let mut plan_over = RegisterAllocator::new(MAX_REGISTERS);
+        plan_over.plan(&ir_over, &[]);
+        assert_eq!(plan_over.spill_slot_count(), 10);
     }
 
     #[test]

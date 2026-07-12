@@ -202,6 +202,10 @@ pub enum Builtin {
     MapGet,
     MapHas,
     MapLen,
+    /// The raw output primitives: `write_str(s)` writes a string's bytes, `write_byte(b)` writes one
+    /// byte. `print` desugars to these over `str`, so the typed writers are no longer needed.
+    WriteStr,
+    WriteByte,
 }
 
 impl Builtin {
@@ -217,6 +221,8 @@ impl Builtin {
             "int_to_str" => Some(Builtin::IntToStr),
             "float_to_str" => Some(Builtin::FloatToStr),
             "bool_to_str" => Some(Builtin::BoolToStr),
+            "write_str" => Some(Builtin::WriteStr),
+            "write_byte" => Some(Builtin::WriteByte),
             _ => None,
         }
     }
@@ -240,6 +246,8 @@ impl Builtin {
             Builtin::MapGet => "<index>",
             Builtin::MapHas => "has",
             Builtin::MapLen => "len",
+            Builtin::WriteStr => "write_str",
+            Builtin::WriteByte => "write_byte",
         }
     }
 
@@ -259,6 +267,7 @@ impl Builtin {
             Builtin::MapSet => Some(3),
             Builtin::MapGet | Builtin::MapHas => Some(2),
             Builtin::MapLen => Some(1),
+            Builtin::WriteStr | Builtin::WriteByte => Some(1),
         }
     }
 
@@ -281,6 +290,7 @@ impl Builtin {
             Builtin::MapNew | Builtin::MapGet | Builtin::MapSet => None,
             Builtin::MapHas => Some(IntermediateType::Boolean),
             Builtin::MapLen => Some(IntermediateType::Int),
+            Builtin::WriteStr | Builtin::WriteByte => None,
         }
     }
 }
@@ -3455,6 +3465,39 @@ fn lower_builtin_call(
     ctx: &mut AnalysisContext,
     statement_id: usize,
 ) {
+    // `print` is a desugar over the raw output primitives: each argument is converted with `str`
+    // and written with `write_str`, separated by spaces, with a trailing newline. This keeps the
+    // native layer to the raw writers rather than a typed writer per scalar type.
+    if builtin == Builtin::Print {
+        let span = call_expr.span;
+        for (i, arg) in args.iter().enumerate() {
+            if i > 0 {
+                lower_builtin_call(
+                    Builtin::WriteByte,
+                    &[Expr::int(b' ' as i64, span, statement_id)],
+                    call_expr,
+                    ctx,
+                    statement_id,
+                );
+            }
+            let str_call = Expr::call(
+                Expr::variable("str".to_string(), span, statement_id),
+                vec![arg.clone()],
+                span,
+                statement_id,
+            );
+            lower_builtin_call(Builtin::WriteStr, &[str_call], call_expr, ctx, statement_id);
+        }
+        lower_builtin_call(
+            Builtin::WriteByte,
+            &[Expr::int(b'\n' as i64, span, statement_id)],
+            call_expr,
+            ctx,
+            statement_id,
+        );
+        return;
+    }
+
     if let Some(arity) = builtin.arity() {
         if args.len() != arity {
             ctx.errors.push_error(CompileError::unexpected_error(
@@ -4875,7 +4918,9 @@ mod function_lowering_tests {
     }
 
     #[test]
-    fn lowers_print_builtin() {
+    fn lowers_print_to_write_builtins() {
+        // `print` desugars to the raw output primitives over `str`, so the lowered body writes with
+        // `write_str`/`write_byte` rather than a `print` builtin.
         let ctx = analyze_src("let x = 5\nprint(x)\n");
         assert!(!ctx.errors().is_fatal(), "errors: {:?}", ctx.errors());
         let main = ctx.main_function();
@@ -4883,12 +4928,22 @@ mod function_lowering_tests {
             main.body.iter().any(|i| matches!(
                 i.kind,
                 TypedIRStmt::CallBuiltin {
+                    builtin: Builtin::WriteStr,
+                    ..
+                }
+            )),
+            "no write_str lowered for print: {:?}",
+            main.body
+        );
+        assert!(
+            !main.body.iter().any(|i| matches!(
+                i.kind,
+                TypedIRStmt::CallBuiltin {
                     builtin: Builtin::Print,
                     ..
                 }
             )),
-            "no print builtin lowered: {:?}",
-            main.body
+            "print should be desugared away"
         );
     }
 }

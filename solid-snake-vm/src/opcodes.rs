@@ -32,21 +32,15 @@ pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
 /// Values are deliberate and must not be renumbered, only appended to. Categories are banded so the
 /// set stays legible as it grows (io, then fs, net, time, and so on).
 ///
-/// `Write` is the permanent raw-byte primitive. The typed formatters (`WriteInt` through
-/// `WriteByte`) format in native code for now, an intermediate: they are meant to become language
-/// std functions that format into a buffer and call `Write`, once the language can express that
-/// formatting. See `plans/INSTRUCTION_SET_DOCTRINE.md`.
+/// `Write`, `WriteStr`, and `WriteByte` are the raw output primitives. The typed formatters that
+/// used to live here (`WriteInt`/`WriteFloat`/`WriteBool`, ids 1 through 3) are retired: `print`
+/// now formats in the language with `str` and writes with `write_str`, so those ids are unused. See
+/// `plans/INSTRUCTION_SET_DOCTRINE.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
 #[repr(u64)]
 pub enum BuiltinFn {
     /// Write raw bytes to the output sink: R1 = heap section index, R2 = byte offset, R3 = length.
     Write = 0,
-    /// Format a signed 64-bit integer in R1 as decimal text and write it.
-    WriteInt = 1,
-    /// Format the 64-bit float in R1 as text and write it.
-    WriteFloat = 2,
-    /// Write the boolean in R1 as `true` or `false`.
-    WriteBool = 3,
     /// Write the reference-counted string whose section index is in R1.
     WriteStr = 4,
     /// Write the single byte in R1 (used for separators and newlines).

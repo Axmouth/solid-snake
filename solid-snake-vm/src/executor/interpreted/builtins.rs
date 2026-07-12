@@ -16,9 +16,6 @@ pub fn dispatch_builtin(
 ) -> Result<(), VmExecutionError> {
     match BuiltinFn::from_index(index) {
         Some(BuiltinFn::Write) => builtin_write(executor),
-        Some(BuiltinFn::WriteInt) => builtin_write_int(executor),
-        Some(BuiltinFn::WriteFloat) => builtin_write_float(executor),
-        Some(BuiltinFn::WriteBool) => builtin_write_bool(executor),
         Some(BuiltinFn::WriteStr) => builtin_write_str(executor),
         Some(BuiltinFn::WriteByte) => builtin_write_byte(executor),
         Some(BuiltinFn::ReadLine) => builtin_read_line(executor),
@@ -411,33 +408,6 @@ fn builtin_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecution
         String::from_utf8_lossy(bytes).into_owned()
     };
     executor.write_output(&text);
-    Ok(())
-}
-
-/// `write_int`: format the signed integer in R1 as decimal text and write it.
-fn builtin_write_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    let val = executor.registers().raw[1] as i64;
-    executor.write_output(&val.to_string());
-    Ok(())
-}
-
-/// `write_float`: format the float in R1 as text and write it. A whole float keeps a decimal point
-/// so it still reads as a float, like Python.
-fn builtin_write_float(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    let val = f64::from_bits(executor.registers().raw[1]);
-    let text = if val.is_finite() && val.fract() == 0.0 {
-        format!("{val:.1}")
-    } else {
-        format!("{val}")
-    };
-    executor.write_output(&text);
-    Ok(())
-}
-
-/// `write_bool`: write the boolean in R1 as `true` or `false`.
-fn builtin_write_bool(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    let val = executor.registers().raw[1];
-    executor.write_output(if val != 0 { "true" } else { "false" });
     Ok(())
 }
 

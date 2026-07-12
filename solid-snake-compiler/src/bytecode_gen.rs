@@ -572,16 +572,6 @@ fn emit_release(typ: &ProcessedType, reg: u8, out: &mut Vec<UnprocessedInstructi
     }
 }
 
-/// Emit a one-byte write through the `WriteByte` builtin: load the byte into R1, then dispatch.
-/// Used for the spaces and trailing newline `print` writes between arguments.
-fn emit_write_byte(byte: u8, out: &mut Vec<UnprocessedInstruction>) {
-    out.push(UnprocessedInstruction::LoadImmediateU64((
-        1u8.into(),
-        byte as u64,
-    )));
-    out.push(UnprocessedInstruction::CallFn((BuiltinFn::WriteByte.id(),)));
-}
-
 /// Lower one flat IR body to stage-one bytecode, without a prologue or terminator. The caller
 /// supplies the register allocator (one per frame), the shared constant pool, and the
 /// name-to-id map used to resolve calls.
@@ -682,7 +672,9 @@ fn lower_body(
                 | Builtin::MapSet
                 | Builtin::MapGet
                 | Builtin::MapHas
-                | Builtin::MapLen => {
+                | Builtin::MapLen
+                | Builtin::WriteStr
+                | Builtin::WriteByte => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -707,6 +699,8 @@ fn lower_body(
                         Builtin::MapGet => BuiltinFn::MapGet,
                         Builtin::MapHas => BuiltinFn::MapHas,
                         Builtin::MapLen => BuiltinFn::MapLen,
+                        Builtin::WriteStr => BuiltinFn::WriteStr,
+                        Builtin::WriteByte => BuiltinFn::WriteByte,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -722,33 +716,9 @@ fn lower_body(
                         }
                     }
                 }
-                Builtin::Print => {
-                    // Variadic: each argument printed by type, separated by spaces, with one
-                    // trailing newline (Python-style). Each piece is a builtin call: the value goes
-                    // into R1 (the builtin calling convention) and `CallFn` dispatches to the
-                    // native writer by id. See plans/BUILTIN_FUNCS.md.
-                    for (i, arg) in args.iter().enumerate() {
-                        if i > 0 {
-                            emit_write_byte(b' ', &mut instructions);
-                        }
-                        let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
-                        instructions.extend_from_slice(&instrs);
-                        let writer = match arg.typ() {
-                            ProcessedType::Int | ProcessedType::UInt => BuiltinFn::WriteInt,
-                            ProcessedType::Float => BuiltinFn::WriteFloat,
-                            ProcessedType::Boolean => BuiltinFn::WriteBool,
-                            ProcessedType::String => BuiltinFn::WriteStr,
-                            other => {
-                                return Err(CompileError::internal_compiler_error(format!(
-                                    "print of {other:?} is not supported yet"
-                                )));
-                            }
-                        };
-                        instructions.push(UnprocessedInstruction::MoveU64((1u8.into(), reg.into())));
-                        instructions.push(UnprocessedInstruction::CallFn((writer.id(),)));
-                    }
-                    emit_write_byte(b'\n', &mut instructions);
-                }
+                // `print` is desugared to `write_str`/`write_byte` over `str` during lowering, so it
+                // never reaches codegen as a builtin call.
+                Builtin::Print => unreachable!("print is desugared during lowering"),
             },
             TypedIRStmt::StructNew {
                 dest,

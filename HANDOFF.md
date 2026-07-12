@@ -27,9 +27,10 @@ than register-resident capacity, the least-accessed ones become memory-resident 
 slots (load-before-use, store-after-def through a small working-register pool), the rest stay
 register-resident. Because a variable's location is fixed for the whole function, control-flow paths
 cannot disagree on where it lives (an earlier reactive-eviction attempt corrupted values across
-branches, same shape as Bug 1). Functions with more live variables than registers now compile and run
-correctly, including across branches, loops, calls, and with reference locals. Follow-up: loop-depth
-weighting for spill-victim selection. See `plans/KNOWN_BUGS.md`.
+branches, same shape as Bug 1). Victim selection weights each access by loop depth, so loop-carried
+variables resist spilling. Functions with more live variables than registers now compile and run
+correctly, including across branches, loops, calls, and with reference locals. See
+`plans/KNOWN_BUGS.md`.
 
 ## Resume point (current)
 

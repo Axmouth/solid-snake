@@ -76,12 +76,15 @@ One operand-order bug fixed along the way: the slot store is
 `spilling_function_computes_correctly`, `spilling_across_a_branch_is_correct`,
 `spilling_function_with_reference_local_does_not_leak`, `planning_spills_only_past_capacity`.
 
-Tradeoff and remaining work: victim selection is by access count, without loop weighting, so a
-variable used inside a loop can be spilled and pay a load/store per iteration. Loop-depth weighting is
-the tracked follow-up. Spilling functions also give up dynamic register reuse among the memory-resident
-set. Both only affect functions with more than ~109 distinct variables. A single statement needing more
-simultaneous working registers than exist reports "statement needs more working registers than are
-available"; only a hand-written literal with many memory-resident operands at once could reach it.
+Victim selection weights each access by loop depth (`loop_depths`, detecting back-edges in the flat
+IR), so a variable used inside a loop counts far more than one used once on a straight line and
+resists spilling, avoiding a load/store every iteration. Test `loop_weighting_keeps_a_loop_variable_in_registers`.
+
+Remaining tradeoff: spilling functions give up dynamic register reuse among the memory-resident set,
+and victim selection is still a static heuristic rather than true live-range analysis. Both only
+affect functions with more than ~109 distinct variables. A single statement needing more simultaneous
+working registers than exist reports "statement needs more working registers than are available";
+only a hand-written literal with many memory-resident operands at once could reach it.
 
 Original Bug 2 description follows.
 

@@ -109,6 +109,12 @@ pub const FIRST_USABLE_REG: u8 = SPILL_TABLE_REG + 1;
 // after a def). One statement touches at most a few variables at once, so a small pool suffices.
 pub const WORKING_REGS: u8 = 8;
 
+// An access inside a loop is weighted by this factor per loop-nesting level when choosing spill
+// victims, since a memory-resident variable pays a load or store on every iteration. Depth is capped
+// so deep nesting cannot overflow the weight.
+const LOOP_ACCESS_WEIGHT: usize = 10;
+const MAX_LOOP_DEPTH_FOR_WEIGHT: usize = 6;
+
 #[derive(Debug)]
 pub struct ScratchPool {
     pool: Vec<u8>,
@@ -187,34 +193,40 @@ impl RegisterAllocator {
     }
 
     /// Decide, up front, which of this function's variables are memory-resident. If there are more
-    /// distinct variables than register-resident capacity, the least-accessed ones (a use-count
-    /// victim policy) get fixed spill-table slots; the rest stay register-resident. Because the
-    /// choice is fixed for the whole function, no branch can change a variable's location.
+    /// distinct variables than register-resident capacity, the lowest-weighted ones get fixed
+    /// spill-table slots; the rest stay register-resident. An access is weighted by loop depth, so a
+    /// variable used in a loop (which would otherwise pay a load or store every iteration) resists
+    /// spilling. Because the choice is fixed for the whole function, no branch can change a
+    /// variable's location.
     pub fn plan(&mut self, ir: &[TypedIRInstruction], params: &[IrParam<ProcessedType>]) {
         let capacity = register_resident_capacity(self.max_registers);
 
+        let depths = loop_depths(ir);
+
         let mut counts: HashMap<usize, usize> = HashMap::new();
         let mut order: Vec<usize> = Vec::new();
-        let mut note = |v: usize, counts: &mut HashMap<usize, usize>, order: &mut Vec<usize>| {
-            if !counts.contains_key(&v) {
-                order.push(v);
-            }
-            *counts.entry(v).or_insert(0) += 1;
-        };
+        let mut note =
+            |v: usize, weight: usize, counts: &mut HashMap<usize, usize>, order: &mut Vec<usize>| {
+                if !counts.contains_key(&v) {
+                    order.push(v);
+                }
+                *counts.entry(v).or_insert(0) += weight;
+            };
         // Parameters are written by the prologue and often read throughout, so seed them so an
         // unused one still gets a location and a used one leans register-resident.
         for p in params {
-            note(p.id, &mut counts, &mut order);
+            note(p.id, 1, &mut counts, &mut order);
         }
-        for instr in ir {
-            for_each_stmt_var(&instr.kind, &mut |v| note(v, &mut counts, &mut order));
+        for (i, instr) in ir.iter().enumerate() {
+            let weight = LOOP_ACCESS_WEIGHT.saturating_pow(depths[i].min(MAX_LOOP_DEPTH_FOR_WEIGHT) as u32);
+            for_each_stmt_var(&instr.kind, &mut |v| note(v, weight, &mut counts, &mut order));
         }
 
         if order.len() <= capacity {
             return; // Everything fits in registers; no spilling.
         }
 
-        // Spill the lowest-accessed variables. Sort by count ascending, tie-broken by first-seen
+        // Spill the lowest-weighted variables. Sort by weight ascending, tie-broken by first-seen
         // order for determinism.
         let mut ranked: Vec<usize> = order.clone();
         ranked.sort_by_key(|v| (counts.get(v).copied().unwrap_or(0), position_in(&order, *v)));
@@ -350,6 +362,45 @@ impl RegisterAllocator {
 /// linear scan is fine.
 fn position_in(order: &[usize], v: usize) -> usize {
     order.iter().position(|&x| x == v).unwrap_or(usize::MAX)
+}
+
+/// The loop-nesting depth of each statement in the flat IR. A loop is a back-edge: a jump whose
+/// target label sits earlier in the stream, spanning `[label, jump]`. A statement's depth is how
+/// many such spans contain it, so nested loops read as deeper. Used to weight accesses when choosing
+/// spill victims.
+fn loop_depths(ir: &[TypedIRInstruction]) -> Vec<usize> {
+    let mut label_index: HashMap<String, usize> = HashMap::new();
+    for (i, instr) in ir.iter().enumerate() {
+        if let TypedIRStmt::Label(name) = &instr.kind {
+            label_index.insert(name.to_string(), i);
+        }
+    }
+
+    let mut back_edges: Vec<(usize, usize)> = Vec::new();
+    for (i, instr) in ir.iter().enumerate() {
+        let target = match &instr.kind {
+            TypedIRStmt::Jump { target } => Some(target),
+            TypedIRStmt::JumpIf { target, .. } => Some(target),
+            TypedIRStmt::JumpIfNot { target, .. } => Some(target),
+            _ => None,
+        };
+        if let Some(t) = target {
+            if let Some(&ti) = label_index.get(&t.to_string()) {
+                if ti < i {
+                    back_edges.push((ti, i));
+                }
+            }
+        }
+    }
+
+    (0..ir.len())
+        .map(|idx| {
+            back_edges
+                .iter()
+                .filter(|(start, end)| idx >= *start && idx <= *end)
+                .count()
+        })
+        .collect()
 }
 
 /// Visit every variable referenced by a statement (definitions and uses alike), for access
@@ -1510,6 +1561,62 @@ mod codegen_tests {
         src.push_str("    return a129\n\nlet r = big(0)\n");
         let (vm, _) = run_src(&src);
         assert_eq!(vm.registers().raw[0] as i64, 129);
+    }
+
+    #[test]
+    fn loop_depths_mark_the_loop_body() {
+        use super::loop_depths;
+        // A straight-line function has no loop, so every statement is at depth 0.
+        let straight = function_ir("fn f(n: Int) -> Int:\n    let a = n + 1\n    return a\n");
+        assert!(loop_depths(&straight).iter().all(|&d| d == 0));
+        // A while loop puts its body at depth 1, so at least one statement is deeper than 0.
+        let looped = function_ir(
+            "fn f(n: Int) -> Int:\n    let t = 0\n    let i = 0\n    while i < n:\n        t = t + i\n        i = i + 1\n    return t\n",
+        );
+        assert!(loop_depths(&looped).iter().any(|&d| d >= 1));
+    }
+
+    #[test]
+    fn loop_weighting_keeps_a_loop_variable_in_registers() {
+        // Over capacity by a few, one variable is used only inside a loop. By raw access count it
+        // would be a spill candidate, but loop weighting makes its single in-loop use outweigh the
+        // straight-line chain's, so it stays register-resident and does not reload every iteration.
+        use super::{register_resident_capacity, RegisterAllocator};
+        use solid_snake_vm::executor::interpreted::implimentation::MAX_REGISTERS;
+
+        let capacity = register_resident_capacity(MAX_REGISTERS);
+        let mut src = String::from("fn f(n: Int) -> Int:\n    let a0 = n\n");
+        // A straight-line chain of depth-0 variables, each used once after definition.
+        for i in 1..capacity {
+            src.push_str(&format!("    let a{i} = a{prev} + 0\n", prev = i - 1));
+        }
+        // A variable used only inside a loop, plus a couple of loop helpers, pushing over capacity.
+        src.push_str("    let hot = n\n    let acc = 0\n    let i = 0\n    while i < 3:\n        acc = acc + hot\n        i = i + 1\n");
+        src.push_str(&format!("    return acc + a{}\n", capacity - 1));
+        let ir = function_ir(&src);
+
+        // The loop-carried `hot` is the variable read in the `acc = acc + hot` statement inside the
+        // loop; find its id as a variable that appears at loop depth >= 1.
+        let depths = super::loop_depths(&ir);
+        let mut in_loop_vars = std::collections::HashSet::new();
+        for (idx, instr) in ir.iter().enumerate() {
+            if depths[idx] >= 1 {
+                super::for_each_stmt_var(&instr.kind, &mut |v| {
+                    in_loop_vars.insert(v);
+                });
+            }
+        }
+        assert!(!in_loop_vars.is_empty(), "expected variables inside the loop");
+
+        let mut alloc = RegisterAllocator::new(MAX_REGISTERS);
+        alloc.plan(&ir, &[]);
+        assert!(alloc.needs_spill_table(), "test should force spilling");
+        for v in in_loop_vars {
+            assert!(
+                !alloc.is_memory_resident(v),
+                "a loop-used variable was spilled despite loop weighting"
+            );
+        }
     }
 
     #[test]

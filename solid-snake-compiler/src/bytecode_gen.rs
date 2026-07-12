@@ -1214,9 +1214,35 @@ mod codegen_tests {
         )
     }
 
-    /// Like `run_src`, but with `input` fed to the read builtins through an input buffer.
+    /// Like `run_src`, but with `input` fed to the read builtins through an input buffer. Runs the
+    /// program under every configuration mode (folding on and off) and asserts the output is
+    /// identical, so a difference between modes (such as a runtime path that disagrees with its
+    /// folded form) fails the test. Returns the folded run for any further VM inspection.
     fn run_src_with_input(src: &str, input: &str) -> (VmInterpretedExecutor, String) {
-        run_src_opts(src, input, AnalysisOptions::default())
+        let modes = [
+            AnalysisOptions {
+                fold_constants: true,
+            },
+            AnalysisOptions {
+                fold_constants: false,
+            },
+        ];
+        let (mut result, mut baseline_out) = (None, None);
+        for opts in modes {
+            let (vm, out) = run_src_opts(src, input, opts);
+            match &baseline_out {
+                None => baseline_out = Some(out.clone()),
+                Some(baseline) => assert_eq!(
+                    &out, baseline,
+                    "output differs between config modes (fold_constants={})",
+                    opts.fold_constants
+                ),
+            }
+            if opts.fold_constants {
+                result = Some((vm, out));
+            }
+        }
+        result.expect("folded run produced a result")
     }
 
     fn run_src_opts(

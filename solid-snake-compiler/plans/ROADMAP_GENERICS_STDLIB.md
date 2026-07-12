@@ -73,7 +73,14 @@ foundational track (generic types) that unlocks the actual standard library.
 
 ## Phased plan
 
-### Phase 1: `for` over arrays and lists (pragmatic, small)
+### Phase 1: `for` over arrays and lists (pragmatic, small) [done]
+
+Done. `for x in seq:` resolves the iterable's static type before lowering (via a speculative,
+side-effect-free probe that flattens into a throwaway temporary and rolls back any diagnostics), then
+branches: arrays and lists take an index loop, everything else keeps the `Iterator` protocol path.
+The whole desugar lowers in one pass inside a dedicated scope so temporaries drop exactly once. A
+latent bug surfaced and was fixed along the way: variable-to-variable assignment (`let b = a`) now
+carries the source type to the target, which the collection probe and later indexing both rely on.
 
 The iterable's static type is already known at desugar time (`array_inner_types` and the list
 element type). Rather than forcing collections through the `Iterator` protocol, branch at desugar:

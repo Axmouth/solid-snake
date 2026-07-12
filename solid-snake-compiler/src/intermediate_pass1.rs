@@ -3366,6 +3366,12 @@ fn emit_assign_var(
 
     // Only add explicit assignment if flatten_expr didn't already do it into target
     if result_var != target_var {
+        // Assigning one variable to another carries the source's type to the target. Flatten only
+        // back-patches the target type for expressions it builds in place (calls, literals), so a
+        // plain `let b = a` would otherwise leave `b` untyped and break later indexing or iteration.
+        if !matches!(result_var.typ(), IntermediateType::Indeterminate) {
+            ctx.set_type(target_var.id(), result_var.typ().clone(), span);
+        }
         instrs.push(IRInstruction {
             kind: IRStmt::Assign {
                 target: target_var,
@@ -3496,6 +3502,189 @@ fn lower_function_unit(
         // Filled in by resolve_types once the global var count is known.
         var_count: 0,
     });
+}
+
+/// Desugar `for x in seq:` over an iterable that provides `iter`/`has_next`/`next`. The behavior is
+/// ordinary method calls resolved on the iterable's type, which the prelude `Range` and any user
+/// type can provide. `seq_name` is the already-bound temporary holding the iterable.
+fn for_over_iterator(
+    seq_name: &str,
+    var: &str,
+    body: &[ASTNodeContainer],
+    span: Span,
+    sid: usize,
+) -> Vec<ASTNodeContainer> {
+    let it_name = format!("$it_{sid}");
+
+    let iter_call = Expr::call(
+        Expr::field_access(
+            Expr::variable(seq_name.to_string(), span, sid),
+            "iter".to_string(),
+            span,
+            sid,
+        ),
+        Vec::new(),
+        span,
+        sid,
+    );
+    let let_it = ASTNodeContainer {
+        node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_call)),
+        span,
+        statement_id: sid,
+    };
+
+    let condition = Expr::call(
+        Expr::field_access(
+            Expr::variable(it_name.clone(), span, sid),
+            "has_next".to_string(),
+            span,
+            sid,
+        ),
+        Vec::new(),
+        span,
+        sid,
+    );
+    let next_call = Expr::call(
+        Expr::field_access(
+            Expr::variable(it_name, span, sid),
+            "next".to_string(),
+            span,
+            sid,
+        ),
+        Vec::new(),
+        span,
+        sid,
+    );
+    let mut while_body = vec![ASTNodeContainer {
+        node: ASTNode::VarDecl(VarName::new(var.to_string(), span), Some(next_call)),
+        span,
+        statement_id: sid,
+    }];
+    while_body.extend(body.iter().cloned());
+
+    vec![
+        let_it,
+        ASTNodeContainer {
+            node: ASTNode::WhileStmt {
+                condition,
+                body: while_body,
+            },
+            span,
+            statement_id: sid,
+        },
+    ]
+}
+
+/// Desugar `for x in seq:` over an array or list into an index loop, since both expose `len` and
+/// indexing. This is a stopgap: once protocols are generic, arrays and lists become iterable through
+/// the `Iterator` protocol and this path folds back onto `for_over_iterator`. `seq_name` is the
+/// already-bound temporary holding the collection.
+fn for_over_indexed(
+    seq_name: &str,
+    var: &str,
+    body: &[ASTNodeContainer],
+    span: Span,
+    sid: usize,
+) -> Vec<ASTNodeContainer> {
+    let idx_name = format!("$i_{sid}");
+
+    let let_idx = ASTNodeContainer {
+        node: ASTNode::VarDecl(
+            VarName::new(idx_name.clone(), span),
+            Some(Expr::int(0, span, sid)),
+        ),
+        span,
+        statement_id: sid,
+    };
+
+    let len_call = Expr::call(
+        Expr::variable("len".to_string(), span, sid),
+        vec![Expr::variable(seq_name.to_string(), span, sid)],
+        span,
+        sid,
+    );
+    let condition = Expr::bin_op(
+        Expr::variable(idx_name.clone(), span, sid),
+        len_call,
+        BinaryOp::LessThan,
+        span,
+        sid,
+    );
+
+    let element = Expr::index(
+        Expr::variable(seq_name.to_string(), span, sid),
+        Expr::variable(idx_name.clone(), span, sid),
+        span,
+        sid,
+    );
+    let bind_element = ASTNodeContainer {
+        node: ASTNode::VarDecl(VarName::new(var.to_string(), span), Some(element)),
+        span,
+        statement_id: sid,
+    };
+    let advance = ASTNodeContainer {
+        node: ASTNode::Assignment(
+            VarName::new(idx_name.clone(), span),
+            Expr::bin_op(
+                Expr::variable(idx_name, span, sid),
+                Expr::int(1, span, sid),
+                BinaryOp::Add,
+                span,
+                sid,
+            ),
+        ),
+        span,
+        statement_id: sid,
+    };
+
+    let mut while_body = vec![bind_element];
+    while_body.extend(body.iter().cloned());
+    while_body.push(advance);
+
+    vec![
+        let_idx,
+        ASTNodeContainer {
+            node: ASTNode::WhileStmt {
+                condition,
+                body: while_body,
+            },
+            span,
+            statement_id: sid,
+        },
+    ]
+}
+
+/// Resolve an expression's static type without committing any IR, so a desugar can branch on it and
+/// still be lowered in a single pass. A plain variable is answered from the scope directly. Anything
+/// else is flattened into a throwaway temporary: flatten hands its instructions back to the caller
+/// rather than emitting them, so discarding the result leaves `ir_output` untouched, and any
+/// diagnostics it raised are rolled back since the real lowering re-runs the same flatten.
+fn resolve_expr_type(expr: &Expr, ctx: &mut AnalysisContext, statement_id: usize) -> IntermediateType {
+    if let ExprKind::Variable(varname) = &expr.kind {
+        return match ctx
+            .scopes
+            .var_access_from_scope(varname.name(), ctx.current_scope)
+        {
+            Some(scope_idx) => {
+                let id = ctx.scopes.scopes[scope_idx].vars[varname.name()].id;
+                ctx.get_type(id)
+            }
+            None => IntermediateType::Indeterminate,
+        };
+    }
+
+    let error_mark = ctx.errors.len();
+    let (temp, _) = fresh_temp_var(expr, ctx, None);
+    ctx.set_scope_id(temp.id(), ctx.current_scope);
+    let resolved = match flatten_expr_to_var(expr, ctx, temp.clone(), None, statement_id) {
+        Ok((var, _discarded)) => match var.typ() {
+            IntermediateType::Indeterminate => ctx.get_type(var.id()),
+            typ => typ.clone(),
+        },
+        Err(_) => IntermediateType::Indeterminate,
+    };
+    ctx.errors.truncate(error_mark);
+    resolved
 }
 
 pub fn create_scopes_map_ast(
@@ -3949,69 +4138,43 @@ pub fn create_scopes_map_ast(
                                 ));
                             }
             ASTNode::ForStmt { var, iterable, body } => {
-                // Desugar `for x in e:` to an iterator binding plus a `while`, then lower that. The
-                // iteration behavior is ordinary method calls (`iter`/`has_next`/`next`) resolved on
-                // the iterable's type, which the prelude `Range` and any user type can provide.
+                // Desugar `for x in e:` and lower it. Arrays and lists take an index loop (they expose
+                // `len` and indexing); everything else goes through the `Iterator` protocol
+                // (`iter`/`has_next`/`next`), which the prelude `Range` and any user type provide.
                 let span = node_c.span;
                 let sid = node_c.statement_id;
                 // A `$`-prefixed name cannot collide with a user identifier.
-                let it_name = format!("$it_{sid}");
+                let seq_name = format!("$seq_{sid}");
 
-                let iter_call = Expr::call(
-                    Expr::field_access(iterable.clone(), "iter".to_string(), span, sid),
-                    Vec::new(),
-                    span,
-                    sid,
-                );
-                let let_it = ASTNodeContainer {
-                    node: ASTNode::VarDecl(VarName::new(it_name.clone(), span), Some(iter_call)),
-                    span,
-                    statement_id: sid,
-                };
-
-                let condition = Expr::call(
-                    Expr::field_access(
-                        Expr::variable(it_name.clone(), span, sid),
-                        "has_next".to_string(),
-                        span,
-                        sid,
-                    ),
-                    Vec::new(),
-                    span,
-                    sid,
-                );
-                let next_call = Expr::call(
-                    Expr::field_access(
-                        Expr::variable(it_name.clone(), span, sid),
-                        "next".to_string(),
-                        span,
-                        sid,
-                    ),
-                    Vec::new(),
-                    span,
-                    sid,
-                );
-                let mut while_body = vec![ASTNodeContainer {
-                    node: ASTNode::VarDecl(VarName::new(var.clone(), span), Some(next_call)),
-                    span,
-                    statement_id: sid,
-                }];
-                while_body.extend(body.clone());
-                let while_node = ASTNodeContainer {
-                    node: ASTNode::WhileStmt {
-                        condition,
-                        body: while_body,
-                    },
-                    span,
-                    statement_id: sid,
-                };
-
-                // Lower the desugared nodes in their own scope so the iterator binding is dropped
-                // exactly once (by this scope's end), not also by the enclosing scope.
+                // Lower the desugared nodes in their own scope so the temporaries are dropped exactly
+                // once (by this scope's end), not also by the enclosing scope. Everything is lowered
+                // in a single pass so the scope closes once.
                 let for_scope = create_new_scope(ctx, repeated.is_some());
                 let parent_scope = ctx.current_scope;
                 ctx.current_scope = for_scope;
-                create_scopes_map_ast(&[let_it, while_node], ctx, repeated);
+
+                // Resolve the iterable's type before lowering to choose how to iterate, then bind it
+                // once so it is evaluated a single time.
+                let seq_type = resolve_expr_type(iterable, ctx, sid);
+
+                let mut nodes = vec![ASTNodeContainer {
+                    node: ASTNode::VarDecl(
+                        VarName::new(seq_name.clone(), span),
+                        Some(iterable.clone()),
+                    ),
+                    span,
+                    statement_id: sid,
+                }];
+                if matches!(
+                    seq_type,
+                    IntermediateType::Array { .. } | IntermediateType::List { .. }
+                ) {
+                    nodes.extend(for_over_indexed(&seq_name, var, body, span, sid));
+                } else {
+                    nodes.extend(for_over_iterator(&seq_name, var, body, span, sid));
+                }
+                create_scopes_map_ast(&nodes, ctx, repeated);
+
                 ctx.current_scope = parent_scope;
             }
             ASTNode::WhileStmt { condition, body } => {

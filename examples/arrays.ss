@@ -8,12 +8,11 @@ print("first:", nums[0])
 print("last:", nums[3])
 
 let total = 0
-let i = 0
-while i < len(nums):
-    total = total + nums[i]
-    i = i + 1
+for n in nums:
+    total = total + n
 print("sum:", total)
 
 # Arrays of strings work the same way.
 let words = ["solid", "snake"]
-print(words[0], words[1])
+for w in words:
+    print(w)

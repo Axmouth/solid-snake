@@ -172,6 +172,11 @@ impl CompileErrorList {
         self.errors.push(error)
     }
 
+    /// Drop errors past `len`, so a speculative pass can roll back diagnostics it emitted.
+    pub fn truncate(&mut self, len: usize) {
+        self.errors.truncate(len)
+    }
+
     pub fn extend(&mut self, errors: impl IntoIterator<Item = CompileError>) {
         self.errors.extend(errors)
     }

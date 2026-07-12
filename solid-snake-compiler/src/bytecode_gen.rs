@@ -1454,6 +1454,70 @@ mod codegen_tests {
     }
 
     #[test]
+    fn for_loop_over_array() {
+        let (_, out) = run_src(
+            "let arr = [10, 20, 30]\nlet s = 0\nfor x in arr:\n    s = s + x\nprint(s)\n",
+        );
+        assert_eq!(out, "60\n");
+    }
+
+    #[test]
+    fn for_loop_over_array_literal() {
+        // The iterable is an inline literal rather than a variable, so its type is resolved by the
+        // speculative probe, not a scope lookup.
+        let (_, out) = run_src("let s = 0\nfor x in [1, 2, 3, 4]:\n    s = s + x\nprint(s)\n");
+        assert_eq!(out, "10\n");
+    }
+
+    #[test]
+    fn for_loop_over_list() {
+        let (_, out) = run_src(
+            "let xs = list([1, 2, 3])\npush(xs, 4)\npush(xs, 5)\nlet t = 0\nfor v in xs:\n    t = t + v\nprint(t)\n",
+        );
+        assert_eq!(out, "15\n");
+    }
+
+    #[test]
+    fn for_loop_over_list_of_strings() {
+        let (_, out) = run_src(
+            "let words = list([\"a\", \"b\"])\npush(words, \"c\")\nfor w in words:\n    print(w)\n",
+        );
+        assert_eq!(out, "a\nb\nc\n");
+    }
+
+    #[test]
+    fn nested_for_over_arrays() {
+        let (_, out) = run_src(
+            "let grid = 0\nfor a in [1, 2]:\n    for b in [10, 20, 30]:\n        grid = grid + a * b\nprint(grid)\n",
+        );
+        assert_eq!(out, "180\n");
+    }
+
+    #[test]
+    fn for_over_collections_do_not_leak() {
+        // Each iteration builds a list and an array and iterates both. Repeating keeps the heap flat,
+        // so the backing storage and its reference elements are freed at the end of every pass.
+        let (vm, _) = run_src(
+            "let n = 0\nwhile n < 30:\n    let xs = list([\"a\", \"b\"])\n    push(xs, \"c\")\n    for w in xs:\n        n = n + 1\n    for k in [1, 2, 3]:\n        n = n + 0\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected collections freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn assign_variable_carries_type() {
+        // Aliasing a list into another variable carries its type, so indexing and iteration work
+        // through the alias.
+        let (_, out) = run_src(
+            "let xs = list([7, 8, 9])\nlet ys = xs\nlet t = 0\nfor v in ys:\n    t = t + v\nprint(t)\nprint(ys[1])\n",
+        );
+        assert_eq!(out, "24\n8\n");
+    }
+
+    #[test]
     fn if_on_bare_bool_variable() {
         // A bare boolean condition (variable or parameter) must branch on its own value, not on an
         // unassigned temporary.

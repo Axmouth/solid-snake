@@ -1575,6 +1575,38 @@ mod codegen_tests {
     }
 
     #[test]
+    fn generic_type_two_instances_with_method() {
+        // One `type Box[T]` template, two monomorphized instances inferred from construction, each
+        // dispatching its own `get`.
+        let (_, out) = run_src(
+            "type Box[T]:\n    value: T\n\n    fn get(self) -> T:\n        return self.value\n\nprint(Box(42).get())\nprint(Box(\"hi\").get())\n",
+        );
+        assert_eq!(out, "42\nhi\n");
+    }
+
+    #[test]
+    fn generic_type_field_access() {
+        let (_, out) = run_src(
+            "type Box[T]:\n    value: T\n\nlet b = Box(7)\nprint(b.value)\n",
+        );
+        assert_eq!(out, "7\n");
+    }
+
+    #[test]
+    fn generic_type_with_reference_element_does_not_leak() {
+        // A Box holding a string must free it when the box is dropped, so repeating keeps the heap
+        // bounded.
+        let (vm, _) = run_src(
+            "type Box[T]:\n    value: T\n\nlet n = 0\nwhile n < 40:\n    let b = Box(\"payload\")\n    n = n + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 4,
+            "expected boxes freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn delete_finalizer_runs_on_free() {
         // Each File is dropped at the loop body's scope end; conforming to Delete runs `delete` as
         // the finalizer before the object is reclaimed, and the heap still returns to baseline.

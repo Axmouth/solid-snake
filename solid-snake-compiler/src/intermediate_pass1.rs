@@ -1320,6 +1320,8 @@ pub struct AnalysisContext {
     overloads: HashMap<String, Vec<OverloadEntry>>,
     /// Generic function templates, keyed by name. Instantiated per concrete type at call sites.
     generic_templates: HashMap<String, GenericTemplate>,
+    /// Generic type templates, keyed by name. Instantiated per concrete type argument on use.
+    generic_type_templates: HashMap<String, GenericTypeTemplate>,
     /// Mangled names of generic instances already registered, so each is monomorphized once.
     instantiated: HashSet<String>,
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
@@ -1360,6 +1362,18 @@ struct GenericTemplate {
     params: Vec<Param>,
     ret: Option<IntermediateType>,
     body: Vec<ASTNodeContainer>,
+    statement_id: usize,
+}
+
+/// A generic type declaration (`type Box[T]:`), instantiated per concrete type argument. Fields and
+/// methods reference the type parameters, substituted at instantiation. Methods are kept here rather
+/// than hoisted up front, since they are templates too.
+#[derive(Debug, Clone)]
+struct GenericTypeTemplate {
+    type_params: Vec<TypeParam>,
+    fields: Vec<StructField>,
+    conformances: Vec<String>,
+    methods: Vec<ASTNodeContainer>,
     statement_id: usize,
 }
 
@@ -1418,6 +1432,7 @@ impl AnalysisContext {
             conformances: HashMap::new(),
             overloads: HashMap::new(),
             generic_templates: HashMap::new(),
+            generic_type_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
             arrays: Vec::new(),
@@ -2020,6 +2035,9 @@ fn hoist_methods(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) -> Vec<AST
 
     for node_c in ast {
         match &node_c.node {
+            // A generic type's methods are templates too, hoisted per instance during
+            // monomorphization, so they are not hoisted here.
+            ASTNode::StructDef { type_params, .. } if !type_params.is_empty() => {}
             ASTNode::StructDef { name, methods, .. } | ASTNode::ExtendDef { type_name: name, methods, .. } => {
                 for m in methods {
                     if let Some(hoisted_fn) = hoist_one_method(name, m, ctx) {
@@ -2252,7 +2270,29 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
 /// forward references. Each struct gets a descriptor id and per-field byte offsets.
 fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     for node_c in ast {
-        if let ASTNode::StructDef { name, fields, .. } = &node_c.node {
+        if let ASTNode::StructDef { name, type_params, fields, conformances, methods } = &node_c.node {
+            // A generic type is a template, instantiated per concrete argument on use, not a concrete
+            // layout.
+            if !type_params.is_empty() {
+                if ctx.generic_type_templates.contains_key(name) {
+                    ctx.errors.push_error(CompileError::unexpected_error(
+                        format!("generic type '{name}' is already defined"),
+                        node_c.span,
+                    ));
+                    continue;
+                }
+                ctx.generic_type_templates.insert(
+                    name.clone(),
+                    GenericTypeTemplate {
+                        type_params: type_params.clone(),
+                        fields: fields.clone(),
+                        conformances: conformances.clone(),
+                        methods: methods.clone(),
+                        statement_id: node_c.statement_id,
+                    },
+                );
+                continue;
+            }
             if ctx.struct_table.contains_key(name) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("type '{name}' is already defined"),
@@ -2453,12 +2493,215 @@ fn instantiate_generic(
     Some(mangled)
 }
 
-/// Substitute bound type parameters within a type. Type parameters appear as `Custom { name }` where
-/// the name is a parameter, so substitution swaps those for the concrete type.
+/// Instantiate a generic type for a concrete set of arguments, returning the mangled instance name.
+/// Registers the instance layout and descriptor, its conformances, and queues each method for
+/// lowering with the type parameters substituted. Idempotent: a repeated instantiation returns the
+/// existing name.
+fn instantiate_generic_type(
+    ctx: &mut AnalysisContext,
+    template_name: &str,
+    bindings: &HashMap<String, IntermediateType>,
+    span: Span,
+) -> Option<String> {
+    let template = ctx.generic_type_templates.get(template_name)?.clone();
+
+    // Each type parameter must satisfy its bounds against the concrete argument.
+    for tp in &template.type_params {
+        let Some(concrete) = bindings.get(&tp.name) else {
+            continue;
+        };
+        for bound in &tp.bounds {
+            let conforms = match concrete {
+                IntermediateType::Custom { name } => {
+                    ctx.conformances.get(name).is_some_and(|s| s.contains(bound))
+                }
+                _ => false,
+            };
+            if !conforms {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "type '{concrete}' does not satisfy bound '{bound}' on '{}'",
+                        tp.name
+                    ),
+                    span,
+                ));
+            }
+        }
+    }
+
+    let mangled = mangle_instance(template_name, &template.type_params, bindings);
+    if ctx.struct_table.contains_key(&mangled) {
+        return Some(mangled);
+    }
+
+    // Register the instance layout with a fresh descriptor id, its fields substituted.
+    let layout_fields: Vec<StructFieldLayout> = template
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| StructFieldLayout {
+            name: f.name.clone(),
+            typ: substitute_type(&f.ty, bindings),
+            offset: OBJECT_HEADER_SIZE + i * std::mem::size_of::<u64>(),
+        })
+        .collect();
+    let descriptor_id = ctx.alloc_descriptor_id();
+    ctx.struct_table.insert(
+        mangled.clone(),
+        StructLayout {
+            id: descriptor_id,
+            fields: layout_fields,
+        },
+    );
+
+    // Carry the instance's protocol conformances (bare protocol names for now).
+    if !template.conformances.is_empty() {
+        let set = ctx.conformances.entry(mangled.clone()).or_default();
+        for p in &template.conformances {
+            set.insert(p.clone());
+        }
+    }
+
+    // Hoist each method for this instance: substitute the type parameters, type `self` as the
+    // instance, register the function, and queue its body for lowering.
+    for m in &template.methods {
+        let ASTNode::FunctionDef {
+            name: method_name,
+            params,
+            ret,
+            body,
+            ..
+        } = &m.node
+        else {
+            continue;
+        };
+        let mut inst_params: Vec<Param> = params
+            .iter()
+            .map(|p| Param {
+                name: p.name.clone(),
+                ty: substitute_type(&p.ty, bindings),
+                span: p.span,
+            })
+            .collect();
+        match inst_params.first_mut() {
+            Some(p) if p.name == "self" => {
+                p.ty = IntermediateType::Custom { name: mangled.clone() };
+            }
+            _ => {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!(
+                        "method '{method_name}' on type '{template_name}' must take 'self' as its first parameter"
+                    ),
+                    m.span,
+                ));
+            }
+        }
+        let inst_ret = ret.as_ref().map(|t| substitute_type(t, bindings));
+        let link = method_fn_name(&mangled, method_name);
+        let param_types: Vec<IntermediateType> = inst_params.iter().map(|p| p.ty.clone()).collect();
+        let id = FuncId::new(ctx.function_table.len() + 1);
+        ctx.function_table.insert(
+            link.clone(),
+            FuncSig {
+                id,
+                params: param_types.clone(),
+                ret: inst_ret.clone(),
+            },
+        );
+        ctx.overloads.entry(link.clone()).or_default().push(OverloadEntry {
+            params: param_types,
+            link: link.clone(),
+        });
+        ctx.pending_instances.push(PendingInstance {
+            mangled: link,
+            params: inst_params,
+            ret: inst_ret,
+            body: body.clone(),
+            statement_id: m.statement_id,
+        });
+    }
+
+    Some(mangled)
+}
+
+/// Substitute bound type parameters within a type, recursing through containers so a parameter nested
+/// anywhere is replaced. A bare type parameter appears as `Custom { name }`; an applied reference such
+/// as `Iterator[T]` appears as `Generic`, whose arguments are substituted in place.
 fn substitute_type(ty: &IntermediateType, bindings: &HashMap<String, IntermediateType>) -> IntermediateType {
     match ty {
-        IntermediateType::Custom { name } => bindings.get(name).cloned().unwrap_or_else(|| ty.clone()),
+        IntermediateType::Custom { name } => {
+            bindings.get(name).cloned().unwrap_or_else(|| ty.clone())
+        }
+        IntermediateType::Generic { name, args } => IntermediateType::Generic {
+            name: name.clone(),
+            args: args.iter().map(|a| substitute_type(a, bindings)).collect(),
+        },
+        IntermediateType::Array { inner } => IntermediateType::Array {
+            inner: Box::new(substitute_type(inner, bindings)),
+        },
+        IntermediateType::List { inner } => IntermediateType::List {
+            inner: Box::new(substitute_type(inner, bindings)),
+        },
+        IntermediateType::Tuple { inner } => IntermediateType::Tuple {
+            inner: inner.iter().map(|t| substitute_type(t, bindings)).collect(),
+        },
+        IntermediateType::Object { properties } => IntermediateType::Object {
+            properties: properties
+                .iter()
+                .map(|(k, v)| (k.clone(), substitute_type(v, bindings)))
+                .collect(),
+        },
+        IntermediateType::Indirect { target } => IntermediateType::Indirect {
+            target: Box::new(substitute_type(target, bindings)),
+        },
         other => other.clone(),
+    }
+}
+
+/// Infer type-parameter bindings by matching a template type against a concrete one, recursing
+/// through containers. A template `Array[T]` against a concrete `Array[Int]` binds `T = Int`. A
+/// conflicting binding for the same parameter is an error the caller surfaces.
+fn unify_type_params(
+    template: &IntermediateType,
+    concrete: &IntermediateType,
+    type_param_names: &HashSet<String>,
+    bindings: &mut HashMap<String, IntermediateType>,
+) -> Result<(), (String, IntermediateType, IntermediateType)> {
+    match template {
+        IntermediateType::Custom { name } if type_param_names.contains(name) => {
+            match bindings.get(name) {
+                Some(existing) if existing != concrete => {
+                    Err((name.clone(), existing.clone(), concrete.clone()))
+                }
+                _ => {
+                    bindings.insert(name.clone(), concrete.clone());
+                    Ok(())
+                }
+            }
+        }
+        IntermediateType::Array { inner: t } => {
+            if let IntermediateType::Array { inner: c } = concrete {
+                unify_type_params(t, c, type_param_names, bindings)
+            } else {
+                Ok(())
+            }
+        }
+        IntermediateType::List { inner: t } => {
+            if let IntermediateType::List { inner: c } = concrete {
+                unify_type_params(t, c, type_param_names, bindings)
+            } else {
+                Ok(())
+            }
+        }
+        IntermediateType::Generic { args: t_args, .. } => {
+            if let IntermediateType::Generic { args: c_args, .. } = concrete {
+                for (t, c) in t_args.iter().zip(c_args.iter()) {
+                    unify_type_params(t, c, type_param_names, bindings)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -3003,6 +3246,102 @@ pub fn flatten_expr_to_var(
                     IntermediateType::Custom {
                         name: fn_name.clone(),
                     },
+                    expr.span,
+                );
+
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::StructNew {
+                        dest: target.clone(),
+                        descriptor: layout.id,
+                        size: layout.size(),
+                        offsets: layout.fields.iter().map(|f| f.offset).collect(),
+                        args: arg_vars,
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                for t in temp_args {
+                    all_instrs.push(IRInstruction::drop(t, expr.span, statement_id, ctx.current_scope));
+                }
+
+                return Ok((target, all_instrs));
+            }
+
+            // A call whose callee names a generic type is construction of a monomorphized instance:
+            // infer the type arguments from the constructor arguments, instantiate, then build the
+            // instance like an ordinary struct.
+            if let Some(template) = ctx.generic_type_templates.get(&fn_name).cloned() {
+                if args.len() != template.fields.len() {
+                    return Err(CompileError::unexpected_error(
+                        format!(
+                            "type '{fn_name}' has {} field(s), got {} argument(s)",
+                            template.fields.len(),
+                            args.len()
+                        ),
+                        expr.span,
+                    ));
+                }
+
+                let mut all_instrs = Vec::new();
+                let mut arg_vars = Vec::with_capacity(args.len());
+                let mut temp_args = Vec::new();
+                let mut arg_types = Vec::with_capacity(args.len());
+                for arg in args {
+                    let (temp, _) = fresh_temp_var(arg, ctx, None);
+                    ctx.set_scope_id(temp.id(), ctx.current_scope);
+                    let (arg_var, instrs) =
+                        flatten_expr_to_var(arg, ctx, temp, None, statement_id)?;
+                    all_instrs.extend(instrs);
+                    arg_types.push(ctx.get_type(arg_var.id()));
+                    if arg_var.is_temp() {
+                        temp_args.push(arg_var.clone());
+                    }
+                    arg_vars.push(arg_var);
+                }
+
+                let type_param_names: HashSet<String> =
+                    template.type_params.iter().map(|tp| tp.name.clone()).collect();
+                let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
+                for (field, arg_ty) in template.fields.iter().zip(arg_types.iter()) {
+                    if let Err((name, existing, got)) =
+                        unify_type_params(&field.ty, arg_ty, &type_param_names, &mut bindings)
+                    {
+                        return Err(CompileError::unexpected_error(
+                            format!("conflicting types for '{name}': {existing} and {got}"),
+                            expr.span,
+                        ));
+                    }
+                }
+                for tp in &template.type_params {
+                    if !bindings.contains_key(&tp.name) {
+                        return Err(CompileError::unexpected_error(
+                            format!(
+                                "could not infer type parameter '{}' of '{fn_name}'",
+                                tp.name
+                            ),
+                            expr.span,
+                        ));
+                    }
+                }
+
+                let mangled = match instantiate_generic_type(ctx, &fn_name, &bindings, expr.span) {
+                    Some(m) => m,
+                    None => {
+                        return Err(CompileError::internal_compiler_error(
+                            "generic type template vanished during instantiation",
+                        ));
+                    }
+                };
+                let layout = ctx
+                    .struct_layout(&mangled)
+                    .cloned()
+                    .expect("instantiated generic type has a layout");
+
+                ctx.set_type(
+                    target.id(),
+                    IntermediateType::Custom { name: mangled },
                     expr.span,
                 );
 

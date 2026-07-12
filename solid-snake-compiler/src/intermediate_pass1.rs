@@ -2253,24 +2253,27 @@ fn fresh_temp_var(
     let id = ctx.var_counter;
     ctx.var_counter += 1;
 
-    let typ = match IntermediateType::type_from_expr(expr) {
-        Ok(t) => {
-            if let Some(h) = hint {
-                match h.try_apply_type_hint(&t, expr.span) {
-                    Ok(new_t) => new_t,
-                    Err(e) => {
-                        ctx.errors.push_error(e.clone());
-                        t
-                    }
-                }
-            } else {
-                t
-            }
-        }
+    // The temp's type comes from the syntactic `type_from_expr` when that resolves it (so its binary
+    // operand type checks still fire), falling back to the structural inference engine for the cases
+    // it leaves open (variables, calls, indexing, field access), so a temp carries its real type up
+    // front rather than waiting on lowering to back-patch it.
+    let base_typ = match IntermediateType::type_from_expr(expr) {
+        Ok(IntermediateType::Indeterminate) => infer_expr_type(expr, ctx),
+        Ok(t) => t,
         Err(error) => {
             ctx.errors.push_error(error);
             IntermediateType::Indeterminate
         }
+    };
+    let typ = match hint {
+        Some(h) => match h.try_apply_type_hint(&base_typ, expr.span) {
+            Ok(new_t) => new_t,
+            Err(e) => {
+                ctx.errors.push_error(e);
+                base_typ
+            }
+        },
+        None => base_typ,
     };
 
     let metadata = TempVariableMetadata {

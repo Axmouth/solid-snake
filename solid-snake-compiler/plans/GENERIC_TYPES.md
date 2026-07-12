@@ -1,0 +1,127 @@
+# Generic types, generic protocols, and unified iteration
+
+This plan covers parameterized types (`type Box[T]:`), parameterized protocols
+(`protocol Iterator[T]:`), and the concrete milestone that motivates them: making `for` iterate
+through a single `Iterator[T]` protocol for arrays, lists, and user types alike, instead of
+special-casing built-in collections with an index loop. It also records the type-checker carve-out
+that rides along, since generic types need real substitution and inference. It is meant to be read
+cold.
+
+## Motivation
+
+Generic functions already work by monomorphization: `fn id[T](x: T) -> T` is a template instantiated
+per concrete argument type. Types and protocols are not yet parameterized, so:
+
+- The prelude `Iterator` protocol hardcodes `next(self) -> Int`. Routing a typed array through it
+  loses the element type, so `for x in ["a", "b"]` would type `x` as `Int`.
+- Because of that, `for` over arrays and lists currently takes an index-loop desugar
+  (`for_over_indexed`), a stopgap that runs alongside the protocol path (`for_over_iterator`) rather
+  than through it. Two mechanisms exist where one should.
+- `List[T]`, `Map[K, V]`, and a real element-typed `Iterator[T]` cannot be written in the prelude.
+
+The fix is to let the element type flow through the protocol, which is generic protocols backed by
+generic types. Once an iterator can be typed `Iterator[T]` with `next(self) -> T`, arrays and lists
+conform like any other type, `for` desugars to one protocol path, and the index special-case is
+deleted.
+
+## Representation decision
+
+The central fork is how to encode a parameterized type reference such as `Box[Int]` or `Iterator[T]`
+inside `IntermediateType`.
+
+Decision: add one variant.
+
+```
+IntermediateType::Generic { name: String, args: Vec<IntermediateType> }
+```
+
+- A bare type parameter (`T` in a template) stays `Custom { name: "T" }`, matching the existing
+  generic-function convention where `substitute_type` swaps a `Custom` whose name is a bound
+  parameter. This keeps generic functions unchanged.
+- A parameterized reference (`Box[Int]`, `Iterator[T]`, `ArrayIter[T]`) is `Generic { name, args }`.
+- Monomorphization collapses a fully concrete `Generic` to `Custom { name: mangle(name, args) }`, the
+  instantiated nominal type. So after substitution, an instantiated generic type is just a nominal
+  struct with a mangled name, and the rest of the pipeline (descriptors, reference counting, codegen,
+  `Custom` heap handles) needs no new cases. `Generic` exists only in templates and pre-substitution
+  positions.
+
+Consequence: `substitute_type` must recurse. Today it only swaps a top-level `Custom`. It has to
+descend into `Array { inner }`, `List { inner }`, `Generic { args }`, `Tuple`, and `Object` so a `T`
+nested anywhere in a field or signature is substituted.
+
+Instantiated-type mangling mirrors the function scheme (`mangle_instance`): the template name with
+each concrete argument appended in order, joined by `$`, so `Box[Int]` becomes `Box$Int`. Nominal
+identity is by mangled name, so two `Box[Int]` uses share one descriptor.
+
+## Milestone: unify iteration. Ordered steps
+
+Each step is independently committable and keeps the tree green.
+
+### Step 1: syntax and representation
+
+- Add `type_params: Vec<TypeParam>` to `StructDef` and `ProtocolDef` (parsed with the existing
+  `parse_type_params`, reused from `FunctionDef`).
+- Parse a parameterized reference in type position: an identifier followed by `[T, ...]` becomes
+  `Generic { name, args }`. Bare identifiers stay `Custom`. (`List[..]` and `Array[..]` keep their
+  keyword forms.)
+- Add the `IntermediateType::Generic` variant and thread it through the mechanical match sites
+  (`Display`, `type_from_expr`, `try_apply_type_hint`, `try_to_processed` and the `ProcessedType`
+  mirror, `BCType::from_ir_type`, the `is_rc` set, pretty-printing). A fully concrete `Generic`
+  reaching codegen is a compiler error, since monomorphization should have collapsed it to `Custom`.
+
+### Step 2: type-checker carve-out
+
+Extract a dedicated typing pass from `intermediate_pass1.rs`. Generic-type resolution, substitution,
+and element-type inference live here rather than in the lenient side channel that lowering resolves
+as a side effect. Scope this as a real seam with a typed surface, not a rename. It may be decomposed
+further once its shape is clear. This is the front-end debt paydown that generic types justify.
+
+### Step 3: generic type monomorphization
+
+- Add `GenericTypeTemplate { type_params, fields, methods, conformances }`, collected like
+  `GenericTemplate` is for functions.
+- Generalize `substitute_type` to recurse (see representation decision).
+- Instantiate on first concrete use: substitute field and method-signature types, register a
+  descriptor for the mangled instance, hoist its methods as `Type$Args.method`, and queue lowering
+  through the existing `pending_instances` worklist. Check each type parameter against its bounds via
+  `conformances`, reusing the function-side bound check.
+
+### Step 4: generic protocols
+
+- Parse and store protocol type parameters. A `protocol Iterator[T]` records method signatures that
+  mention `T`.
+- Conformance substitutes the protocol's type parameters against the conforming type's binding, then
+  matches method names, parameter types, and return type as today. A type conforms to `Iterator[Int]`
+  by providing `next(self) -> Int`.
+- `Range` in the prelude conforms to `Iterator[Int]`.
+
+### Step 5: built-in collection conformance and prelude iterators
+
+- Add prelude iterator types `ArrayIter[T]` and `ListIter[T]` holding the collection and a cursor,
+  conforming to `Iterator[T]`, with `has_next`/`next` backed by the `len` and index builtins.
+- Give arrays and lists an `iter()` that constructs the matching iterator. Arrays and lists are raw
+  heap rather than user structs with method tables, so `.iter()` on a collection type is recognized
+  by the compiler and lowered to constructing the prelude iterator with the collection's element type
+  as the type argument.
+
+### Step 6: unify the `for` desugar
+
+- Desugar `for x in seq:` to the single protocol path `let it = seq.iter(); while it.has_next(): let
+  x = it.next(); body` for every iterable, including arrays and lists.
+- Delete `for_over_indexed` and the array/list branch in the `for` lowering. Keep or retire the
+  `resolve_expr_type` probe depending on whether the unified path still needs the iterable's type up
+  front.
+
+### Step 7: cleanup, tests, examples, docs
+
+- Element-typed iteration tests (arrays and lists of strings and objects iterate with the right
+  element type), generic struct tests, generic protocol conformance tests including a bound violation
+  diagnostic.
+- Update `examples/` and fold the array/list `for` stopgap note in
+  `ROADMAP_GENERICS_STDLIB.md` and `HANDOFF.md` to done.
+
+## Follow-ons unlocked but out of scope here
+
+- Empty `list[T]()` constructor (element type from the annotation).
+- Generic collections in the prelude (`List[T]` methods, `Map[K, V]`).
+- A full specificity lattice for overlapping generic bounds (the current rule is concrete-then-generic).

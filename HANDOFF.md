@@ -1,15 +1,28 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-06-29. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-12. This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state
 
 - Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
   committed, tree clean.
-- Tests green: 180 compiler, 664 VM. Build clean. Adding any VM opcode means re-running
+- Tests green: 275 compiler, 668 VM. Build clean. Adding any VM opcode means re-running
   `cargo run --bin docgen` or the two doc-sync tests fail.
 - When merging to `main`, early verbose commit bodies can be squashed at merge time.
+
+## Current thread: string library toward a web server
+
+Building toward `plans/WEB_SERVER_TARGET.md`. An in-language string library is in the prelude
+(`char_at`, `str_to_int`, `starts_with`, `index_of`, `split`; `read_int` is now a prelude function).
+String primitives `byte_at`/`substring` are native, `len(s)` works, and `>=`/`<=`/`!=`/`and`/`or`
+were wired up in codegen. Two control-flow reference-counting bugs found while writing that library
+are both fixed (see `plans/KNOWN_BUGS.md`): Bug 2 (per-function vs whole-program var count driving a
+leaking spill table) and Bug 1 (the linear register allocator freeing a register at the first Drop on
+an early-return branch, clobbering params still live on the fall-through path; now freed only at a
+var's final Drop). Remaining before the web server: file I/O builtins, TCP builtins, and error
+handling so a bad request returns a response instead of trapping. Residual open item: a function with
+more than ~117 of its own distinct variables still leaks its spill table on return (rare).
 
 ## Resume point (current)
 

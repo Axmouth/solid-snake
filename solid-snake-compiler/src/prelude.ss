@@ -78,8 +78,7 @@ type ListIter[T]:
         return value
 
 # String processing, over the `byte_at`, `substring`, and `len` primitives: the tools for parsing
-# text such as an HTTP request or a config file. Written single-return where an early return in a
-# function with reference parameters would hit the bug tracked in plans/KNOWN_BUGS.md.
+# text such as an HTTP request or a config file.
 
 # The one-character string at index `i`.
 fn char_at(s: String, i: Int) -> String:

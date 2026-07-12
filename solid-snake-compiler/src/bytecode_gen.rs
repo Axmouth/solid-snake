@@ -599,7 +599,21 @@ fn lower_body(
     func_ids: &HashMap<String, u64>,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
     let mut instructions = Vec::with_capacity(ir.len());
-    for ir_instr in ir {
+
+    // Register allocation is a single linear pass, but the IR is branchy: a Drop appears on every
+    // path that a variable can die on, so an early-return branch drops the same variable the
+    // fall-through path still needs. Freeing the register at the first Drop would hand it to a
+    // temporary on the sibling path and clobber a still-live value. Free a register only at a
+    // variable's final Drop in linear order; earlier drops still emit DecRef (each path must
+    // decrement the refcount) but keep the register reserved.
+    let mut last_drop_index: HashMap<usize, usize> = HashMap::new();
+    for (idx, ir_instr) in ir.iter().enumerate() {
+        if let TypedIRStmt::Drop { target } = &ir_instr.kind {
+            last_drop_index.insert(target.id(), idx);
+        }
+    }
+
+    for (idx, ir_instr) in ir.iter().enumerate() {
         match &ir_instr.kind {
             TypedIRStmt::Assign { target, value } => {
                 let (reg, instrs) = get_var_register(target.id(), reg_alloc)?;
@@ -618,7 +632,10 @@ fn lower_body(
                     instructions.extend_from_slice(&instrs);
                     emit_release(target.typ(), reg, &mut instructions);
                 }
-                reg_alloc.free(target.id());
+                // Only the last Drop of a variable releases its register (see note above).
+                if last_drop_index.get(&target.id()) == Some(&idx) {
+                    reg_alloc.free(target.id());
+                }
             }
             TypedIRStmt::Jump { target } => {
                 instructions.push(UnprocessedInstruction::Jump((target.to_string(),)));
@@ -1524,8 +1541,11 @@ mod codegen_tests {
     }
 
     #[test]
-    #[ignore = "known bug: early return with >=2 reference params corrupts a param (KNOWN_BUGS.md)"]
-    fn bug_early_return_ref_params() {
+    fn early_return_with_ref_params_keeps_params_live() {
+        // Regression for a fixed bug: the early-return branch drops both reference params, and the
+        // linear register allocator used to free those registers for the fall-through path where the
+        // params are still live, clobbering them. A register is now freed only at a variable's final
+        // Drop, so the fall-through path still reads the correct params.
         let (_, out) = run_src(
             "fn m(s: String, p: String) -> Int:\n    if len(s) > 100:\n        return 1\n    return len(s) + len(p)\n\nprint(m(\"hi\", \"yo\"))\n",
         );
@@ -2071,6 +2091,21 @@ mod codegen_tests {
         assert!(
             vm.heap_section_count() <= 6,
             "expected recursive free, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn early_return_ref_params_do_not_leak() {
+        // The early-return path must still release both reference params. Each iteration builds a
+        // fresh string and passes it to a function that returns early, so a missing release on the
+        // taken path would grow the heap with iteration count. A correct release keeps it flat.
+        let (vm, _) = run_src(
+            "fn choose(s: String, p: String, n: Int) -> Int:\n    if n > 0:\n        return len(s)\n    return len(s) + len(p)\n\nlet k = 0\nwhile k < 60:\n    let a = \"row\" + str(k)\n    let r = choose(a, a, k)\n    k = k + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "early-return path leaked, heap grew to {} sections",
             vm.heap_section_count()
         );
     }

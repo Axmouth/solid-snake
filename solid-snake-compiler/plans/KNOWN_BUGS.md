@@ -1,37 +1,30 @@
 # Known critical bugs
 
 Two correctness bugs in the compiler's reference counting, both surfaced while writing a string
-library for the web-server target. They are the reason the in-language string library (`str_to_int`,
-`starts_with`, `split`, and so `read_int`'s migration) is not yet in the prelude: realistic string
-functions hit these. Both are RC bugs tied to control flow, and both should be fixed before the
-standard library grows further. Each has an `#[ignore]`d reproduction test in
-`bytecode_gen.rs` (`bug_early_return_ref_params`, `bug_complex_fn_leaks_iterators`) that will pass
-once fixed.
+library for the web-server target, both now fixed. They were RC bugs tied to control flow. Each has a
+regression test in `bytecode_gen.rs`.
 
-## Bug 1: an early `return` with two or more reference parameters corrupts a parameter
+## Bug 1 (FIXED): an early `return` with two or more reference parameters corrupts a parameter
 
-A function that returns early from inside a conditional, and has two or more reference-typed
-parameters, corrupts a parameter used on another return path. It is a use-after-free (a trap), not a
-leak.
+A function that returned early from inside a conditional, and had two or more reference-typed
+parameters, corrupted a parameter used on another return path. It was a use-after-free (a trap), not
+a leak.
 
 ```
 fn m(s: String, p: String) -> Int:
     if len(s) > 100:      # branch not taken
         return 1
-    return len(s) + len(p)   # traps: NullPointerException
-
-print(m("hi", "yo"))
+    return len(s) + len(p)   # trapped: NullPointerException
 ```
 
-Characterized:
-- One reference parameter works. Two or more is required to trigger it.
-- A function with no early return works (a single trailing `return` is fine).
-- The early-return branch need not be taken; a constant-false condition still triggers it.
-
-Likely cause: register allocation or liveness treats a parameter as dead after the early-return
-branch and reuses its register, so a later use reads a freed or clobbered value. Related to the
-deferred CFG-based drop-insertion work in `LOWERING.md`. Workaround until fixed: write such functions
-single-return, assigning a result variable and returning it once.
+Root cause: register allocation is a single linear pass over already-flattened IR, but the IR is
+branchy. A `Drop` is emitted on every path a variable can die on, so the early-return branch drops
+both reference params, and the linear allocator freed those registers into the fall-through branch,
+where the params are still live. Fresh temporaries on that path then reused the registers and
+clobbered the params. Fixed in `lower_body`: a register is freed only at a variable's final `Drop` in
+linear order. Earlier drops still emit `DecRef` (each path must decrement the refcount) but keep the
+register reserved. Regression tests `early_return_with_ref_params_keeps_params_live` and
+`early_return_ref_params_do_not_leak`.
 
 ## Bug 2 (FIXED): a complex function body leaked reference-counted objects in unrelated code
 

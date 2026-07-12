@@ -2262,8 +2262,13 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             }
 
             // A concrete function or method (methods arrive here mangled as `Type.method`). Both may
-            // be overloaded by parameter types; a duplicate is one with the exact same types.
-            let param_types: Vec<IntermediateType> = params.iter().map(|p| p.ty.clone()).collect();
+            // be overloaded by parameter types; a duplicate is one with the exact same types. A
+            // generic parameter type (`o: Option[Int]`) is monomorphized so it matches the concrete
+            // argument type at call sites.
+            let param_types: Vec<IntermediateType> = params
+                .iter()
+                .map(|p| resolve_declared_type(ctx, &p.ty, p.span))
+                .collect();
 
             if let Some(existing) = ctx.overloads.get(name) {
                 if existing.iter().any(|e| e.params == param_types) {
@@ -2283,12 +2288,15 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 name.clone()
             };
             let id = FuncId::new(ctx.function_table.len() + 1);
+            let ret_ty = ret
+                .as_ref()
+                .map(|t| resolve_declared_type(ctx, t, node_c.span));
             ctx.function_table.insert(
                 link.clone(),
                 FuncSig {
                     id,
                     params: param_types.clone(),
-                    ret: ret.clone(),
+                    ret: ret_ty,
                 },
             );
             ctx.overloads.entry(name.clone()).or_default().push(OverloadEntry {
@@ -2300,14 +2308,43 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
 }
 
 /// The link name a function definition lowers to, resolved from its parameter types through the
-/// overload table (the name itself when it is not overloaded).
+/// overload table (the name itself when it is not overloaded). Parameter types are mangled the same
+/// way the overload table stored them, so a generic parameter (`o: Option[Int]`) matches.
 fn def_link_name(ctx: &AnalysisContext, name: &str, params: &[Param]) -> String {
-    let param_types: Vec<IntermediateType> = params.iter().map(|p| p.ty.clone()).collect();
+    let param_types: Vec<IntermediateType> =
+        params.iter().map(|p| mangle_declared_type(ctx, &p.ty)).collect();
     ctx.overloads
         .get(name)
         .and_then(|es| es.iter().find(|e| e.params == param_types))
         .map(|e| e.link.clone())
         .unwrap_or_else(|| name.to_string())
+}
+
+/// The concrete type a generic instance name denotes, without instantiating (read-only mirror of
+/// `resolve_declared_type`). The instance is expected to already be registered, so this only mangles
+/// `Generic { name, args }` to `Custom { name$args }`. Non-generic types pass through.
+fn mangle_declared_type(ctx: &AnalysisContext, typ: &IntermediateType) -> IntermediateType {
+    let IntermediateType::Generic { name, args } = typ else {
+        return typ.clone();
+    };
+    let type_params = if let Some(t) = ctx.generic_type_templates.get(name) {
+        &t.type_params
+    } else if let Some(t) = ctx.enum_templates.get(name) {
+        &t.type_params
+    } else {
+        return typ.clone();
+    };
+    if type_params.len() != args.len() {
+        return typ.clone();
+    }
+    let bindings: HashMap<String, IntermediateType> = type_params
+        .iter()
+        .zip(args.iter())
+        .map(|(tp, arg)| (tp.name.clone(), mangle_declared_type(ctx, arg)))
+        .collect();
+    IntermediateType::Custom {
+        name: mangle_instance(name, type_params, &bindings),
+    }
 }
 
 /// Register a concrete signature for a monomorphized instance and queue its body for lowering, once
@@ -4610,12 +4647,20 @@ fn lower_function_unit(
         .strip_suffix(".delete")
         .is_some_and(|t| ctx.protocols.conforms(t, DELETE_PROTOCOL));
     ctx.current_scope = fn_scope;
-    ctx.current_fn_ret = ret.clone();
+    // A generic type in the return position (`-> Result[Int, E]`) is monomorphized to its concrete
+    // type, so it matches values built inside the body, hints a bare `return None`, and is what the
+    // typed function records (an unresolved generic here would fail type resolution).
+    let resolved_ret = ret
+        .as_ref()
+        .map(|t| resolve_declared_type(ctx, t, Span::default()));
+    ctx.current_fn_ret = resolved_ret.clone();
     ctx.current_fn_scope = Some(fn_scope);
 
-    // Parameters are locals of the function scope, arriving in R1.. at runtime.
+    // Parameters are locals of the function scope, arriving in R1.. at runtime. A generic parameter
+    // type (`o: Option[Int]`) is monomorphized so matching and field access resolve.
     let mut ir_params = Vec::with_capacity(params.len());
     for p in params {
+        let p_ty = resolve_declared_type(ctx, &p.ty, p.span);
         let id = ctx.var_counter;
         ctx.var_counter += 1;
         let vinfo = VariableInfo {
@@ -4630,13 +4675,13 @@ fn lower_function_unit(
             is_init_scope: true,
             shadowed: false,
         };
-        ctx.set_type(id, p.ty.clone(), p.span);
+        ctx.set_type(id, p_ty.clone(), p.span);
         ctx.set_scope_id(id, fn_scope);
         ctx.scopes.scopes[fn_scope].vars.insert(p.name.clone(), vinfo);
         ir_params.push(IrParam {
             name: p.name.clone(),
             id,
-            typ: p.ty.clone(),
+            typ: p_ty,
             span: p.span,
         });
     }
@@ -4654,7 +4699,7 @@ fn lower_function_unit(
         id: sig_id,
         name: name.to_string(),
         params: ir_params,
-        ret: ret.clone(),
+        ret: resolved_ret,
         body: body_ir,
         // Filled in by resolve_types once the global var count is known.
         var_count: 0,

@@ -1541,6 +1541,17 @@ mod codegen_tests {
     }
 
     #[test]
+    fn generic_enum_across_function_signatures() {
+        // A generic enum as a function parameter and return type is monomorphized in the signature,
+        // so a function can return `Option[Int]` (including a bare `None`) and another can match on
+        // an `Option[Int]` parameter.
+        let (_, out) = run_src(
+            "enum Option[T]:\n    Some(T)\n    None\n\nfn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): \"found \" + str(v)\n        case None: \"no digit\"\n\nprint(show(find_digit(\"abc7de\")))\nprint(show(find_digit(\"hello\")))\n",
+        );
+        assert_eq!(out, "found 7\nno digit\n");
+    }
+
+    #[test]
     fn statement_match_dispatches_and_binds() {
         // A statement match dispatches on the variant tag and binds the payload in the arm.
         let (_, out) = run_src(

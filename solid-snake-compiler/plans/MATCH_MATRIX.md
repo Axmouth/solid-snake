@@ -20,7 +20,8 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 | --- | --- | --- |
 | Non-generic enum | done | |
 | Generic enum instance (`Option[Int]`) | done | The scrutinee must resolve to a concrete instance. |
-| Generic-enum function parameter (`fn f(o: Option[Int])`) | blocked | Signature generics are not monomorphized yet (see cross-cutting). |
+| Generic-enum function parameter (`fn f(o: Option[Int])`) | done | Signature generics are now monomorphized. |
+| Returning a generic enum (`-> Option[Int]`, including `return None`) | done | |
 | Literal switch on `Int` / `String` / `Bool` (match on a non-enum) | planned | Only enums today; a non-enum scrutinee errors. |
 
 ## Patterns
@@ -61,13 +62,15 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 
 ## Cross-cutting blockers (not match-specific, but they gate it)
 
-- **Generic types in function signatures are not monomorphized.** A `fn f(o: Option[Int]) -> Result[Int, E]`
-  keeps `Option[Int]` / `Result[..]` as unresolved `Generic` types, so matching on such a parameter
-  fails ("match expects an enum value, got Generic{...}") and returning a generic enum fails a type
-  match. The fix is to run `resolve_declared_type` (already used for `let` annotations) over function
-  parameter and return types during signature collection. This is the single highest-value next step:
-  it unblocks the natural `Result`/`Option`-returning-function style that Phase 4 (`is_ok`,
-  `unwrap_or`) and Phase 5 (`?`) build on.
+- **Generic types in function signatures — FIXED.** `resolve_declared_type` now runs over function
+  parameter and return types (in `collect_function_decls`, `lower_function_unit`, and `def_link_name`
+  via a read-only `mangle_declared_type`), so `fn f(o: Option[Int]) -> Result[Int, E]` monomorphizes
+  its signature. Matching on a generic-enum parameter and returning a generic enum (including a bare
+  `return None`, hinted by the resolved return type) both work. This unblocks the natural
+  `Result`/`Option`-returning-function style for Phase 4/5.
+- **Remaining minor gap:** a generic *unit* variant passed directly as an argument (`f(None)`) still
+  cannot infer its type, since call arguments are not yet hinted by the parameter type. `f(Some(x))`
+  works (inferred from the payload). Construct via an annotated local if needed.
 
 ## Implementation pointers
 

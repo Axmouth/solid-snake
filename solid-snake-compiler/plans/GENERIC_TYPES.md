@@ -129,6 +129,26 @@ This is the largest and highest-risk part of the plan. `infer_expr_type` mirrors
 lowering makes, so the two agree during the migration; the end state is a single source of truth in
 the typing pass.
 
+Progress and an architectural finding (increments 6 and 7):
+- Increment 6: `fresh_temp_var` now sources a temp's type from `infer_expr_type` (falling back from
+  the syntactic `type_from_expr` only for the cases it leaves open), so every temporary carries its
+  real type up front. Together with increment 5, temps and declared variables are now typed by the
+  one inference engine rather than by scattered lazy back-patching.
+- Increment 7: the `if`/`elif`/`while` boolean-condition checks, duplicated at three sites, are
+  consolidated into `require_boolean`.
+- Finding: a literal "typing pass that runs before lowering" is blocked on a prerequisite. Type
+  resolution needs the scope tree and per-variable types, and those are built incrementally by the
+  lowering walk (`create_scopes_map_ast`) itself, so `infer_expr_type` only has an environment to
+  read because lowering has been populating it. A separate pre-lowering pass would need its own scope
+  construction, which means splitting scope-building out of IR emission first. That split is a
+  distinct, larger rewrite than the type work itself.
+
+What is delivered without that split: a single inference engine that is the source of truth for temp
+and declared-variable types, replacing the scattered and lazy computation, plus consolidated checks.
+What the further split would add: two literal passes (build scopes and types, then emit IR against
+them), so lowering assumes fully-typed, checked input. That split is the recommended next dedicated
+effort, tracked here rather than attempted piecemeal.
+
 ### Step 2 (original framing): type-checker carve-out (done last)
 
 Extract a dedicated typing pass from `intermediate_pass1.rs`. Generic-type resolution, substitution,

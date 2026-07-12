@@ -97,6 +97,12 @@ With runtime strings and generic types in place, the library becomes worth assem
     annotation that becomes the variable's declared type (checked against the initializer and used as
     a construction hint). `let xs: List[Int] = list()` builds an empty list whose element type comes
     from the annotation, as an empty backing array wrapped in a zero-length list, then grown by push.
+    Ordinary inference still applies wherever the type is determinable from the initializer
+    (`let xs = list([1, 2, 3])` needs no annotation); only a list with no element anywhere in its
+    initializer needs one. Inferring an empty container's element type from downstream uses (a first
+    `push`, say) is deliberately not done by an ad-hoc scan: doing it properly, unifying across all
+    uses rather than guessing from one, belongs to the dedicated inference pass tracked in
+    `GENERIC_TYPES.md`, not a special case here.
   - `List[T]` and `Map[K, V]` as generic types written in the standard tree. Lists are currently a
     compiler-special type with native builtins; rewriting `List[T]` in the language would need array
     primitives (allocate, set, grow) exposed to the language first. `Map[K, V]` is new (hashing and

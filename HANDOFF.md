@@ -21,11 +21,12 @@ are both fixed (see `plans/KNOWN_BUGS.md`): Bug 2 (per-function vs whole-program
 leaking spill table) and Bug 1 (the linear register allocator freeing a register at the first Drop on
 an early-return branch, clobbering params still live on the fall-through path; now freed only at a
 var's final Drop). Remaining before the web server: file I/O builtins, TCP builtins, and error
-handling so a bad request returns a response instead of trapping. The spill table is now freed on
-every return path when one was allocated, but fixing that leak surfaced a deeper open bug: spilling
-does not work at all (restored variables are parked in scratch registers permanently and exhaust
-them), so a function with more variables than usable registers fails to compile. Real spill/reload
-with victim eviction is the deferred fix (see `plans/KNOWN_BUGS.md`).
+handling so a bad request returns a response instead of trapping. Register spilling was rebuilt as
+real spill/reload: variables have permanent home slots, `get_var_register` evicts an unpinned victim
+(writing it back) when no register is free and reloads on next use, and per-statement pinning keeps
+an instruction's operands from clobbering each other. Functions with more live variables than usable
+registers now compile and run (previously they could not compile at all). The spill table is freed on
+every return path. See `plans/KNOWN_BUGS.md`.
 
 ## Resume point (current)
 

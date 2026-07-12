@@ -44,20 +44,31 @@ table is freed if and only if it was allocated. The return value is already in R
 reclaiming the table register does not touch it. Tests: `non_spilling_function_emits_no_spill_table_free`
 and `frame_spills_boundary`.
 
-## Spilling is broken beyond the leak (open, deeper)
+## Spilling (FIXED): real spill/reload with eviction
 
-Fixing the leak surfaced that spilling does not actually work: a function with more live variables
-than usable registers fails to compile with "Not enough scratch registers to restore spilled var".
-When a spilled variable is read, `get_var_register` restores it into a scratch register and parks it
-there (`register_restored`) until the variable is freed, but it never returns that scratch register
-to the pool. With only a handful of scratch registers (`SCRATCH_REGS`), a function that keeps several
-spilled variables live at once exhausts them. So no program that genuinely spills can compile today,
-which is why the residual leak above was never actually reachable at runtime.
+Fixing the leak surfaced that spilling did not work at all: a function with more live variables than
+usable registers failed to compile with "Not enough scratch registers to restore spilled var".
+Reading a spilled variable restored it into a scratch register and parked it there permanently until
+the variable was freed, so a handful of simultaneously-live spilled variables exhausted the scratch
+registers. No genuinely-spilling function could compile.
 
-A real fix is proper spill/reload: restore into a usable register by evicting (spilling) a victim
-variable, rather than permanently consuming a scratch register per live spilled variable. This is the
-deferred fragile-spill-path work noted in the handoff. Until then, the practical variable ceiling per
-function is the usable-register count.
+Fixed by replacing that with proper spill/reload in `RegisterAllocator`. Each variable has a
+permanent home slot in the spill table, assigned on first eviction. `get_var_register` always returns
+a usable register: if none is free it evicts an unpinned register-resident variable, writing its
+value to its home slot, and reuses that register. A variable read after eviction is reloaded from its
+slot. Operands handed out for the statement being lowered are pinned so eviction cannot reclaim them
+mid-instruction; pins clear between statements (the IR is flattened, so each statement touches only a
+few registers, far below the usable count). Scratch registers are now used only transiently for the
+slot-offset immediate and returned immediately. The spill table is still freed on every return path
+(above). One operand-order bug fixed along the way: the eviction store is
+`StoreIndirectWithOffsetU64(section, value, offset)`, not value-first. Tests:
+`spilling_function_computes_correctly` and `spilling_function_with_reference_local_does_not_leak`
+(the latter confirms an evicted reference is still released at scope end).
+
+Remaining limit: a single statement that needs more simultaneous live registers than exist reports
+"expression needs more simultaneous registers than are available". Only a hand-written expression
+with ~100+ operands at once would hit it (calls are capped at 3 args), so it is not reachable from
+normal code.
 
 Original Bug 2 description follows.
 

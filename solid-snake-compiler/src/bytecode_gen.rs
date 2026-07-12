@@ -136,10 +136,20 @@ impl ScratchPool {
 
 pub struct RegisterAllocator {
     max_registers: usize,
-    next_spill_offset: usize,
+    // Which variable currently occupies each physical register (usable range only).
     reg_to_var: [Option<usize>; MAX_REGISTERS],
     var_to_reg: HashMap<usize, u8>,
-    spilled_vars: HashMap<usize, usize>,
+    // A variable's permanent home slot in the spill table, assigned the first time it is evicted.
+    // Slots are never reused, so a slot's value survives across evict/reload cycles.
+    home_slot: HashMap<usize, usize>,
+    next_slot: usize,
+    // Variables whose live value currently sits in their home slot because they were evicted;
+    // reading one reloads it into a register.
+    evicted: HashSet<usize>,
+    // Registers holding operands already handed out for the statement being lowered. Eviction skips
+    // them so gathering several operands for one instruction never clobbers an earlier one. Cleared
+    // between statements, after which any register may be evicted and its variable reached by reload.
+    pinned: [bool; MAX_REGISTERS],
     free_regs: Vec<u8>,
     scratch_pool: ScratchPool,
 }
@@ -151,70 +161,129 @@ impl RegisterAllocator {
         let scratch_range = RESERVED_REGS..(RESERVED_REGS + SCRATCH_REGS - 1);
         Self {
             max_registers,
-            next_spill_offset: 0,
             reg_to_var: [None; MAX_REGISTERS],
             var_to_reg: HashMap::new(),
-            spilled_vars: HashMap::new(),
+            home_slot: HashMap::new(),
+            next_slot: 0,
+            evicted: HashSet::new(),
+            pinned: [false; MAX_REGISTERS],
             free_regs: usable_range.rev().collect(), // LIFO
             scratch_pool: ScratchPool::new(&scratch_range.rev().collect::<Vec<u8>>()), // LIFO
         }
     }
 
-    // Turn to method?
     pub fn spill_table_register(&self) -> u8 {
         SPILL_TABLE_REG
     }
-    pub fn allocate(&mut self, var_id: usize) -> Allocation {
-        if let Some(&reg) = self.var_to_reg.get(&var_id) {
-            return Allocation::Register(reg);
-        }
 
-        if let Some(reg) = self.free_regs.pop() {
-            self.reg_to_var[reg as usize] = Some(var_id);
-            self.var_to_reg.insert(var_id, reg);
-            Allocation::Register(reg)
-        } else {
-            let offset = self.next_spill_offset;
-            self.next_spill_offset += 1;
-            self.spilled_vars.insert(var_id, offset);
-            Allocation::Spilled(offset)
-        }
-    }
-
+    /// Release a variable at end of life: hand its register back for reuse and forget its spill
+    /// state. Its home slot stays assigned (slots are not reused), which is harmless.
     pub fn free(&mut self, var_id: usize) {
         if let Some(reg) = self.var_to_reg.remove(&var_id) {
             self.reg_to_var[reg as usize] = None;
+            self.pinned[reg as usize] = false;
             self.free_regs.push(reg);
-        } else {
-            self.spilled_vars.remove(&var_id);
+        }
+        self.evicted.remove(&var_id);
+    }
+
+    /// Drop every pin. Called between statements: within one statement the operands handed out so
+    /// far must survive eviction, but across statements any register may be evicted.
+    pub fn clear_pins(&mut self) {
+        for p in self.pinned.iter_mut() {
+            *p = false;
         }
     }
 
-    pub fn is_spilled(&self, var_id: usize) -> bool {
-        self.spilled_vars.contains_key(&var_id)
+    /// The variable's permanent slot in the spill table, assigned on first eviction.
+    fn home_slot_for(&mut self, var_id: usize) -> usize {
+        if let Some(&slot) = self.home_slot.get(&var_id) {
+            return slot;
+        }
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.home_slot.insert(var_id, slot);
+        slot
     }
 
-    pub fn get_register(&self, var_id: usize) -> Option<u8> {
-        self.var_to_reg.get(&var_id).copied()
+    /// Store a register's value into a spill slot (used when evicting), taking and returning a
+    /// scratch register for the slot-offset immediate.
+    fn emit_slot_store(
+        &mut self,
+        reg: u8,
+        slot: usize,
+    ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+        let off = self.scratch_pool.take().ok_or_else(|| {
+            CompileError::internal_compiler_error(
+                "no scratch register to evict a variable to the spill table",
+            )
+        })?;
+        let instrs = vec![
+            UnprocessedInstruction::LoadImmediateU64((off.into(), (slot * 8) as u64)),
+            // Operand order is (section, value, offset): the spill table is the section, the
+            // evicted register the value.
+            UnprocessedInstruction::StoreIndirectWithOffsetU64((
+                SPILL_TABLE_REG.into(),
+                reg.into(),
+                off.into(),
+            )),
+        ];
+        self.scratch_pool.give_back(off);
+        Ok(instrs)
     }
 
-    pub fn get_spill_offset(&self, var_id: usize) -> Option<usize> {
-        self.spilled_vars.get(&var_id).copied()
+    /// Load a spilled variable's value from its slot back into a register (used when reloading).
+    fn emit_slot_load(
+        &mut self,
+        reg: u8,
+        slot: usize,
+    ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+        let off = self.scratch_pool.take().ok_or_else(|| {
+            CompileError::internal_compiler_error("no scratch register to reload a spilled variable")
+        })?;
+        let instrs = vec![
+            UnprocessedInstruction::LoadImmediateU64((off.into(), (slot * 8) as u64)),
+            UnprocessedInstruction::LoadIndirectWithOffsetU64((
+                reg.into(),
+                SPILL_TABLE_REG.into(),
+                off.into(),
+            )),
+        ];
+        self.scratch_pool.give_back(off);
+        Ok(instrs)
     }
 
-    pub fn register_restored(&mut self, var_id: usize, reg: u8) {
-        self.reg_to_var[reg as usize] = Some(var_id);
-        self.var_to_reg.insert(var_id, reg);
-        self.spilled_vars.remove(&var_id);
+    /// Free one register by evicting an unpinned register-resident variable to its home slot,
+    /// returning the freed register and appending the store that preserves the evicted value.
+    fn evict_one(
+        &mut self,
+        out: &mut Vec<UnprocessedInstruction>,
+    ) -> Result<u8, CompileError> {
+        let victim_reg = (FIRST_USABLE_REG..self.max_registers as u8)
+            .find(|&r| self.reg_to_var[r as usize].is_some() && !self.pinned[r as usize])
+            .ok_or_else(|| {
+                CompileError::internal_compiler_error(
+                    "expression needs more simultaneous registers than are available",
+                )
+            })?;
+        let victim_var = self.reg_to_var[victim_reg as usize].ok_or_else(|| {
+            CompileError::internal_compiler_error("evicted register held no variable")
+        })?;
+        let slot = self.home_slot_for(victim_var);
+        out.extend(self.emit_slot_store(victim_reg, slot)?);
+        self.reg_to_var[victim_reg as usize] = None;
+        self.var_to_reg.remove(&victim_var);
+        self.evicted.insert(victim_var);
+        Ok(victim_reg)
     }
 
     pub fn emit_spillage_table_init(
         &self,
-        max_var_id: usize,
+        slot_count: usize,
         scratch_reg: u8,
     ) -> Vec<UnprocessedInstruction> {
         vec![
-            UnprocessedInstruction::LoadImmediateU64((scratch_reg.into(), (max_var_id * 8) as u64)),
+            UnprocessedInstruction::LoadImmediateU64((scratch_reg.into(), (slot_count * 8) as u64)),
             // Store into the dedicated SPILL_TABLE_REG
             UnprocessedInstruction::Allocate((
                 self.spill_table_register().into(),
@@ -222,144 +291,35 @@ impl RegisterAllocator {
             )),
         ]
     }
-
-    pub fn emit_spill_store(
-        &self,
-        var_id: usize,
-        var_reg: u8,
-        reg_alloc: &RegisterAllocator,
-        scratch_reg: u8,
-    ) -> Vec<UnprocessedInstruction> {
-        let offset = reg_alloc.get_spill_offset(var_id).unwrap();
-
-        vec![
-            UnprocessedInstruction::LoadImmediateU64((scratch_reg.into(), (offset * 8) as u64)),
-            UnprocessedInstruction::StoreIndirectWithOffsetU64((
-                var_reg.into(),
-                self.spill_table_register().into(),
-                scratch_reg.into(),
-            )),
-        ]
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Allocation {
-    Register(u8),
-    Spilled(usize),
-}
-
-pub fn emit_spill_store(
-    var_id: usize,
-    var_reg: u8,
-    reg_alloc: &RegisterAllocator,
-    scratch_reg: u8,
-) -> Vec<UnprocessedInstruction> {
-    let offset = reg_alloc.get_spill_offset(var_id).unwrap();
-
-    vec![
-        UnprocessedInstruction::LoadImmediateU64((scratch_reg.into(), (offset * 8) as u64)),
-        UnprocessedInstruction::StoreIndirectWithOffsetU64((
-            var_reg.into(),
-            reg_alloc.spill_table_register().into(),
-            scratch_reg.into(),
-        )),
-    ]
-}
-
-pub fn emit_spill_load(
-    var_id: usize,
-    target_reg: u8,
-    reg_alloc: &RegisterAllocator,
-    scratch_reg: u8,
-) -> Vec<UnprocessedInstruction> {
-    let offset = reg_alloc.get_spill_offset(var_id).unwrap();
-
-    vec![
-        UnprocessedInstruction::LoadImmediateU64((scratch_reg.into(), (offset * 8) as u64)),
-        UnprocessedInstruction::LoadIndirectWithOffsetU64((
-            target_reg.into(),
-            reg_alloc.spill_table_register().into(),
-            scratch_reg.into(),
-        )),
-    ]
-}
-
-/// Ensures var is in register, spilling others if needed.
-/// Handles restoring from memory if previously spilled.
+/// Ensure a variable is in a usable register and pin it for the current statement, returning the
+/// register and the instructions that must run first (any eviction store to free a register, then a
+/// reload of this variable if it was evicted). A pinned register is not evicted until the statement
+/// ends (`clear_pins`), so operands gathered for one instruction never clobber each other.
 pub fn get_var_register(
     var_id: usize,
     reg_alloc: &mut RegisterAllocator,
 ) -> Result<(u8, Vec<UnprocessedInstruction>), CompileError> {
-    if let Some(r) = reg_alloc.get_register(var_id) {
-        return Ok((r, vec![])); // Already allocated
+    if let Some(&reg) = reg_alloc.var_to_reg.get(&var_id) {
+        reg_alloc.pinned[reg as usize] = true;
+        return Ok((reg, vec![]));
     }
 
-    if reg_alloc.is_spilled(var_id) {
-        // Need to load back into register
-        let [addr_reg, offset_reg, dest_reg] = reg_alloc
-            .scratch_pool
-            .take_n(3)
-            .ok_or(CompileError::internal_compiler_error(
-                "Not enough scratch registers to restore spilled var",
-            ))?
-            .try_into()
-            .unwrap();
-
-        let offset = reg_alloc.get_spill_offset(var_id).unwrap();
-        let spill_table_reg = reg_alloc.spill_table_register();
-
-        let restore = vec![
-            UnprocessedInstruction::LoadImmediateU64((offset_reg.into(), offset as u64)),
-            UnprocessedInstruction::LoadIndirectWithOffsetU64((
-                dest_reg.into(),
-                spill_table_reg.into(),
-                offset_reg.into(),
-            )),
-        ];
-
-        // Mark as now "in register"
-        reg_alloc.register_restored(var_id, dest_reg);
-
-        // Free scratch regs used (except dest_reg — caller will use it)
-        reg_alloc.scratch_pool.give_back(addr_reg);
-        reg_alloc.scratch_pool.give_back(offset_reg);
-
-        return Ok((dest_reg, restore));
+    let mut out = Vec::new();
+    let reg = match reg_alloc.free_regs.pop() {
+        Some(r) => r,
+        None => reg_alloc.evict_one(&mut out)?,
+    };
+    reg_alloc.reg_to_var[reg as usize] = Some(var_id);
+    reg_alloc.var_to_reg.insert(var_id, reg);
+    // A variable that was evicted has its live value in its home slot; bring it back.
+    if reg_alloc.evicted.remove(&var_id) {
+        let slot = reg_alloc.home_slot_for(var_id);
+        out.extend(reg_alloc.emit_slot_load(reg, slot)?);
     }
-
-    // Not yet allocated nor spilled
-    match reg_alloc.allocate(var_id) {
-        Allocation::Register(r) => Ok((r, vec![])),
-        Allocation::Spilled(offset) => {
-            // Restore into scratch
-            let [addr_reg, offset_reg, dest_reg] = reg_alloc
-                .scratch_pool
-                .take_n(3)
-                .ok_or(CompileError::internal_compiler_error(
-                    "Not enough scratch registers to restore spilled var",
-                ))?
-                .try_into()
-                .unwrap();
-
-            let spill_table_reg = reg_alloc.spill_table_register();
-            let restore = vec![
-                UnprocessedInstruction::LoadImmediateU64((offset_reg.into(), offset as u64)),
-                UnprocessedInstruction::LoadIndirectWithOffsetU64((
-                    dest_reg.into(),
-                    spill_table_reg.into(),
-                    offset_reg.into(),
-                )),
-            ];
-
-            reg_alloc.register_restored(var_id, dest_reg);
-
-            reg_alloc.scratch_pool.give_back(addr_reg);
-            reg_alloc.scratch_pool.give_back(offset_reg);
-
-            Ok((dest_reg, restore))
-        }
-    }
+    reg_alloc.pinned[reg as usize] = true;
+    Ok((reg, out))
 }
 
 fn lower_expr_to_bytecode_stage_one(
@@ -977,6 +937,9 @@ fn lower_body(
                 instructions.push(UnprocessedInstruction::Return(()));
             }
         }
+        // Operands only need to stay put for the instruction being lowered; between statements any
+        // register may be evicted to make room, then reached again through a reload.
+        reg_alloc.clear_pins();
     }
 
     Ok(instructions)
@@ -1358,6 +1321,40 @@ mod codegen_tests {
         let funcs = ctx.functions().to_vec();
         let (decoded, _, _) = lower_program(&main, &funcs).expect("lower_program");
         decoded
+    }
+
+    #[test]
+    fn spilling_function_computes_correctly() {
+        // A function with far more live variables than usable registers must spill and reload
+        // correctly. Each local depends on the previous, so all stay live to the end, and the
+        // returned one is reloaded from the spill table. The chain a{i} = a{i-1} + 1 from a0 = 0
+        // yields 129.
+        let mut src = String::from("fn big(x: Int) -> Int:\n    let a0 = x\n");
+        for i in 1..130 {
+            src.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
+        }
+        src.push_str("    return a129\n\nlet r = big(0)\n");
+        let (vm, _) = run_src(&src);
+        assert_eq!(vm.registers().raw[0] as i64, 129);
+    }
+
+    #[test]
+    fn spilling_function_with_reference_local_does_not_leak() {
+        // A reference local created early is evicted by the following Int chain (which forces the
+        // spill), then read at the end (forcing a reload) and dropped. If eviction or the drop of an
+        // evicted reference mishandled the handle, the string would leak once per call, growing the
+        // heap with the loop count. Correct release keeps the working set to one string per call.
+        let mut src = String::from("fn big(x: Int) -> Int:\n    let s = \"ref\"\n    let a0 = x\n");
+        for i in 1..130 {
+            src.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
+        }
+        src.push_str("    return a129 + len(s)\n\nlet k = 0\nwhile k < 50:\n    let r = big(k)\n    k = k + 1\n");
+        let (vm, _) = run_src(&src);
+        assert!(
+            vm.heap_section_count() <= 8,
+            "spilling function leaked a reference local, heap grew to {} sections",
+            vm.heap_section_count()
+        );
     }
 
     #[test]

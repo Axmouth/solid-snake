@@ -11,6 +11,7 @@ use crate::{
         Span, StructField, TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
+    layout::{LayoutRegistry, StructFieldLayout, StructLayout},
     type_system::{
         mangle_instance, mangle_overload, method_fn_name, substitute_type, unify_type_params,
         ProtocolMethod, ProtocolRegistry, VarTypeMap, DELETE_PROTOCOL,
@@ -24,32 +25,6 @@ pub const OBJECT_HEADER_SIZE: usize = 16;
 /// Byte offset of the reference count within the object header.
 pub const REFCOUNT_OFFSET: usize = 8;
 
-/// Resolved layout of a nominal struct, keyed by name in the analysis context.
-#[derive(Debug, Clone)]
-pub struct StructLayout {
-    /// Descriptor id, the type's runtime identity.
-    pub id: usize,
-    /// Fields in declaration order, with byte offsets into the heap object.
-    pub fields: Vec<StructFieldLayout>,
-}
-
-impl StructLayout {
-    pub fn field(&self, name: &str) -> Option<&StructFieldLayout> {
-        self.fields.iter().find(|f| f.name == name)
-    }
-
-    /// Total heap size of an instance: the header plus one slot per field.
-    pub fn size(&self) -> usize {
-        OBJECT_HEADER_SIZE + self.fields.len() * std::mem::size_of::<u64>()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct StructFieldLayout {
-    pub name: String,
-    pub typ: IntermediateType,
-    pub offset: usize,
-}
 
 pub struct Register(u8);
 
@@ -1196,9 +1171,8 @@ pub struct AnalysisContext {
     /// released on return: the runtime calls it on an already-dying object without retaining it, so a
     /// drop would underflow the count.
     current_fn_is_finalizer: bool,
-    /// Nominal struct layouts, keyed by name, populated before lowering so construction and field
-    /// access can resolve forward references.
-    struct_table: HashMap<String, StructLayout>,
+    /// Nominal struct layouts and descriptor-id allocation for structs, arrays, and the list.
+    layout: LayoutRegistry,
     /// Protocols in scope and which types conform to them.
     protocols: ProtocolRegistry,
     /// Overload resolution: each function name maps to its concrete overloads, used to pick the
@@ -1214,24 +1188,6 @@ pub struct AnalysisContext {
     /// Instances awaiting body lowering, drained after the main pass (and refilled if an instance
     /// body calls further generics).
     pending_instances: Vec<PendingInstance>,
-    /// Array descriptors assigned so far, deduplicated by element type. Each carries the descriptor
-    /// id it was allocated from the monotonic counter, so ids stay stable even when generic type
-    /// instances are registered mid-lowering.
-    arrays: Vec<ArrayDescriptor>,
-    /// The one list descriptor's id, allocated on first use.
-    list_descriptor: Option<usize>,
-    /// The next descriptor id to hand out for a dynamically discovered descriptor (arrays, the list,
-    /// generic type instances). Seeded past the up-front struct descriptors once those are collected.
-    next_descriptor_id: usize,
-}
-
-/// A registered array descriptor: its element type, the descriptor id it holds, and whether elements
-/// are references (so the runtime traces them on free).
-#[derive(Debug, Clone)]
-struct ArrayDescriptor {
-    inner: IntermediateType,
-    id: usize,
-    elem_ref: bool,
 }
 
 /// One concrete overload of a function name: the parameter types to match a call against, and the
@@ -1311,130 +1267,29 @@ impl AnalysisContext {
             generic_type_templates: HashMap::new(),
             instantiated: HashSet::new(),
             pending_instances: Vec::new(),
-            arrays: Vec::new(),
-            list_descriptor: None,
-            next_descriptor_id: 0,
-            struct_table: HashMap::new(),
+            layout: LayoutRegistry::new(),
         }
     }
 
     /// Layout of a nominal struct by name, if declared.
     pub fn struct_layout(&self, name: &str) -> Option<&StructLayout> {
-        self.struct_table.get(name)
-    }
-
-    /// Allocate the next descriptor id from the monotonic counter. Used for every descriptor not
-    /// assigned up front (arrays, the list, generic type instances), so ids never collide or shift
-    /// as new ones are discovered during lowering.
-    fn alloc_descriptor_id(&mut self) -> usize {
-        let id = self.next_descriptor_id;
-        self.next_descriptor_id += 1;
-        id
-    }
-
-    /// The universal descriptor id for growable lists, allocated on first use. One descriptor serves
-    /// every element type: a list's only reference field is its backing array, whose own descriptor
-    /// traces the elements.
-    fn list_descriptor_id(&mut self) -> usize {
-        if let Some(id) = self.list_descriptor {
-            return id;
-        }
-        let id = self.alloc_descriptor_id();
-        self.list_descriptor = Some(id);
-        id
-    }
-
-    /// Descriptor id for an array with the given element type, creating one on first use. Whether
-    /// elements are references determines whether the runtime traces them on free.
-    fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
-        if let Some(existing) = self.arrays.iter().find(|a| &a.inner == inner) {
-            return existing.id;
-        }
-        let id = self.alloc_descriptor_id();
-        let elem_ref = matches!(
-            inner,
-            IntermediateType::Custom { .. }
-                | IntermediateType::String
-                | IntermediateType::Array { .. }
-                | IntermediateType::List { .. }
-        );
-        self.arrays.push(ArrayDescriptor {
-            inner: inner.clone(),
-            id,
-            elem_ref,
-        });
-        id
+        self.layout.struct_layout(name)
     }
 
     /// The runtime descriptor table, indexed by descriptor id, for the VM to manage objects
-    /// (recursive release on free, later finalizers and tracing).
+    /// (recursive release on free, finalizers, and element tracing). A type conforming to the
+    /// `Delete` protocol has its `delete` method run as the finalizer, resolved here since it needs
+    /// the protocol and function registries.
     pub fn descriptors(&self) -> Vec<Descriptor> {
-        // Descriptors are placed by id into a dense table. Structs occupy the up-front ids; the list
-        // and arrays (and generic type instances, which live in the struct table) take ids from the
-        // monotonic counter, so the table is sized to the highest id handed out.
-        let total = self.next_descriptor_id.max(self.struct_table.len());
-        let mut descriptors = vec![
-            Descriptor {
-                size: 0,
-                ref_field_offsets: Vec::new(),
-                finalizer: None,
-                array_elem_ref: None,
-            };
-            total
-        ];
-        for (name, layout) in self.struct_table.iter() {
-            // A type conforming to the well-known Delete protocol has its `delete` method run as the
-            // finalizer when the object is reclaimed.
-            let finalizer = if self.protocols.conforms(name, DELETE_PROTOCOL) {
+        self.layout.descriptors(|name| {
+            if self.protocols.conforms(name, DELETE_PROTOCOL) {
                 self.function_table
                     .get(&method_fn_name(name, "delete"))
                     .map(|sig| sig.id.raw() as u64)
             } else {
                 None
-            };
-
-            descriptors[layout.id] = Descriptor {
-                size: layout.size() as u32,
-                ref_field_offsets: layout
-                    .fields
-                    .iter()
-                    .filter(|f| {
-                        matches!(f.typ, IntermediateType::Custom { .. }
-                | IntermediateType::String
-                | IntermediateType::Array { .. }
-                | IntermediateType::List { .. })
-                    })
-                    .map(|f| f.offset as u32)
-                    .collect(),
-                finalizer,
-                array_elem_ref: None,
-            };
-        }
-        // The one list descriptor, placed at its allocated id if any list was built. A list's only
-        // reference field is its backing array (at LIST_BACKING_OFFSET), traced on free.
-        if let Some(list_id) = self.list_descriptor {
-            descriptors[list_id] = Descriptor {
-                size: solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_SIZE as u32,
-                ref_field_offsets: vec![
-                    solid_snake_vm::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET
-                        as u32,
-                ],
-                finalizer: None,
-                array_elem_ref: None,
-            };
-        }
-
-        // Array descriptors, each at its allocated id. Each records whether its elements are
-        // references so the runtime traces them on free.
-        for array in &self.arrays {
-            descriptors[array.id] = Descriptor {
-                size: OBJECT_HEADER_SIZE as u32 + std::mem::size_of::<u64>() as u32,
-                ref_field_offsets: Vec::new(),
-                finalizer: None,
-                array_elem_ref: Some(array.elem_ref),
-            };
-        }
-        descriptors
+            }
+        })
     }
 
     /// The strict function units (user `fn`s), in `FuncId` order after `MAIN_FUNC_ID`.
@@ -1937,7 +1792,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 // require owning the type, conformance requires owning the type or the protocol) is
                 // trivial in a single program where everything is local, and is enforced once
                 // modules give types a qualified identity.
-                if !ctx.struct_table.contains_key(type_name) {
+                if !ctx.layout.contains(type_name) {
                     ctx.errors.push_error(CompileError::unexpected_error(
                         format!("cannot extend unknown type '{type_name}'"),
                         node_c.span,
@@ -1952,7 +1807,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     }
 
     for (type_name, proto_name, span) in requests {
-        if !ctx.struct_table.contains_key(&type_name) {
+        if !ctx.layout.contains(&type_name) {
             ctx.errors.push_error(CompileError::unexpected_error(
                 format!("unknown type '{type_name}'"),
                 span,
@@ -2008,7 +1863,7 @@ pub fn analyze_ast(ast: &[ASTNodeContainer]) -> AnalysisContext {
     collect_struct_decls(ast, &mut ctx);
     // Dynamically discovered descriptors (arrays, the list, generic type instances) take ids after
     // the up-front struct descriptors.
-    ctx.next_descriptor_id = ctx.struct_table.len();
+    ctx.layout.seed_dynamic_ids();
     collect_protocol_decls(ast, &mut ctx);
     collect_function_decls(ast, &mut ctx);
     check_conformances(ast, &mut ctx);
@@ -2060,7 +1915,7 @@ fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 );
                 continue;
             }
-            if ctx.struct_table.contains_key(name) {
+            if ctx.layout.contains(name) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("type '{name}' is already defined"),
                     node_c.span,
@@ -2078,8 +1933,8 @@ fn collect_struct_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                 })
                 .collect();
 
-            let id = ctx.struct_table.len();
-            ctx.struct_table.insert(
+            let id = ctx.layout.struct_count();
+            ctx.layout.insert_struct(
                 name.clone(),
                 StructLayout {
                     id,
@@ -2281,7 +2136,7 @@ fn instantiate_generic_type(
     }
 
     let mangled = mangle_instance(template_name, &template.type_params, bindings);
-    if ctx.struct_table.contains_key(&mangled) {
+    if ctx.layout.contains(&mangled) {
         return Some(mangled);
     }
 
@@ -2296,8 +2151,8 @@ fn instantiate_generic_type(
             offset: OBJECT_HEADER_SIZE + i * std::mem::size_of::<u64>(),
         })
         .collect();
-    let descriptor_id = ctx.alloc_descriptor_id();
-    ctx.struct_table.insert(
+    let descriptor_id = ctx.layout.alloc_descriptor_id();
+    ctx.layout.insert_struct(
         mangled.clone(),
         StructLayout {
             id: descriptor_id,
@@ -2784,7 +2639,7 @@ pub fn flatten_expr_to_var(
                 all_instrs.push(IRInstruction {
                     kind: IRStmt::StructNew {
                         dest: target.clone(),
-                        descriptor: ctx.list_descriptor_id(),
+                        descriptor: ctx.layout.list_descriptor_id(),
                         size: LIST_SIZE,
                         offsets: vec![LIST_LEN_OFFSET, LIST_CAP_OFFSET, LIST_BACKING_OFFSET],
                         args: vec![n.clone(), n.clone(), arr_var.clone()],
@@ -3231,7 +3086,7 @@ pub fn flatten_expr_to_var(
                 | IntermediateType::Array { .. }
                 | IntermediateType::List { .. }
             );
-            let descriptor = ctx.get_or_create_array_descriptor(&inner);
+            let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
             ctx.set_type(
                 target.id(),
                 IntermediateType::Array {

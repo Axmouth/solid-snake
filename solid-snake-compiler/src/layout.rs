@@ -1,0 +1,185 @@
+//! Nominal struct layouts and the runtime descriptor table, carved out of the lowering mega-pass.
+//! This owns how a type maps to a heap object (field offsets, size) and how descriptor ids are
+//! handed out for structs, arrays, and the growable list, keeping that memory-layout concern in one
+//! place with a self-contained API.
+
+use std::collections::HashMap;
+
+use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
+
+use crate::ast::IntermediateType;
+use crate::intermediate_pass1::OBJECT_HEADER_SIZE;
+
+/// Resolved layout of a nominal struct: its descriptor id and its fields with byte offsets.
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+    /// Descriptor id, the type's runtime identity.
+    pub id: usize,
+    /// Fields in declaration order, with byte offsets into the heap object.
+    pub fields: Vec<StructFieldLayout>,
+}
+
+impl StructLayout {
+    pub fn field(&self, name: &str) -> Option<&StructFieldLayout> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+
+    /// Total heap size of an instance: the header plus one slot per field.
+    pub fn size(&self) -> usize {
+        OBJECT_HEADER_SIZE + self.fields.len() * std::mem::size_of::<u64>()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StructFieldLayout {
+    pub name: String,
+    pub typ: IntermediateType,
+    pub offset: usize,
+}
+
+/// A registered array descriptor: its element type, the descriptor id it holds, and whether elements
+/// are references (so the runtime traces them on free).
+#[derive(Debug, Clone)]
+struct ArrayDescriptor {
+    inner: IntermediateType,
+    id: usize,
+    elem_ref: bool,
+}
+
+/// Whether a field or element type is a heap reference the runtime must trace and reference count.
+fn is_reference(typ: &IntermediateType) -> bool {
+    matches!(
+        typ,
+        IntermediateType::Custom { .. }
+            | IntermediateType::String
+            | IntermediateType::Array { .. }
+            | IntermediateType::List { .. }
+    )
+}
+
+/// The nominal struct layouts and the descriptor-id allocations for structs, arrays, and the list.
+/// Descriptor ids are dense: structs take the up-front ids, and dynamically discovered descriptors
+/// (arrays, the list, generic type instances) take ids from a monotonic counter, so late
+/// registration during lowering never shifts an already-assigned id.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutRegistry {
+    struct_table: HashMap<String, StructLayout>,
+    arrays: Vec<ArrayDescriptor>,
+    list_descriptor: Option<usize>,
+    next_descriptor_id: usize,
+}
+
+impl LayoutRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn struct_layout(&self, name: &str) -> Option<&StructLayout> {
+        self.struct_table.get(name)
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.struct_table.contains_key(name)
+    }
+
+    /// The number of registered structs, which is also the next up-front struct descriptor id.
+    pub fn struct_count(&self) -> usize {
+        self.struct_table.len()
+    }
+
+    pub fn insert_struct(&mut self, name: String, layout: StructLayout) {
+        self.struct_table.insert(name, layout);
+    }
+
+    /// Freeze the boundary between up-front struct ids and dynamically allocated ids. Called once the
+    /// non-generic structs are collected, so arrays, the list, and generic instances follow them.
+    pub fn seed_dynamic_ids(&mut self) {
+        self.next_descriptor_id = self.struct_table.len();
+    }
+
+    /// Allocate the next descriptor id from the monotonic counter.
+    pub fn alloc_descriptor_id(&mut self) -> usize {
+        let id = self.next_descriptor_id;
+        self.next_descriptor_id += 1;
+        id
+    }
+
+    /// The universal descriptor id for growable lists, allocated on first use. One descriptor serves
+    /// every element type: a list's only reference field is its backing array, whose own descriptor
+    /// traces the elements.
+    pub fn list_descriptor_id(&mut self) -> usize {
+        if let Some(id) = self.list_descriptor {
+            return id;
+        }
+        let id = self.alloc_descriptor_id();
+        self.list_descriptor = Some(id);
+        id
+    }
+
+    /// Descriptor id for an array with the given element type, creating one on first use.
+    pub fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
+        if let Some(existing) = self.arrays.iter().find(|a| &a.inner == inner) {
+            return existing.id;
+        }
+        let id = self.alloc_descriptor_id();
+        self.arrays.push(ArrayDescriptor {
+            inner: inner.clone(),
+            id,
+            elem_ref: is_reference(inner),
+        });
+        id
+    }
+
+    /// The runtime descriptor table, indexed by descriptor id. `finalizer_for` resolves a struct's
+    /// finalizer function id (the `Delete` protocol's `delete`), supplied by the caller since it needs
+    /// the protocol and function registries.
+    pub fn descriptors(&self, finalizer_for: impl Fn(&str) -> Option<u64>) -> Vec<Descriptor> {
+        use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
+            LIST_BACKING_OFFSET, LIST_SIZE,
+        };
+
+        // Descriptors are placed by id into a dense table, sized to the highest id handed out.
+        let total = self.next_descriptor_id.max(self.struct_table.len());
+        let mut descriptors = vec![
+            Descriptor {
+                size: 0,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+                array_elem_ref: None,
+            };
+            total
+        ];
+        for (name, layout) in self.struct_table.iter() {
+            descriptors[layout.id] = Descriptor {
+                size: layout.size() as u32,
+                ref_field_offsets: layout
+                    .fields
+                    .iter()
+                    .filter(|f| is_reference(&f.typ))
+                    .map(|f| f.offset as u32)
+                    .collect(),
+                finalizer: finalizer_for(name),
+                array_elem_ref: None,
+            };
+        }
+        // The one list descriptor, placed at its allocated id if any list was built.
+        if let Some(list_id) = self.list_descriptor {
+            descriptors[list_id] = Descriptor {
+                size: LIST_SIZE as u32,
+                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                finalizer: None,
+                array_elem_ref: None,
+            };
+        }
+        // Array descriptors, each at its allocated id, recording whether elements are references.
+        for array in &self.arrays {
+            descriptors[array.id] = Descriptor {
+                size: OBJECT_HEADER_SIZE as u32 + std::mem::size_of::<u64>() as u32,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+                array_elem_ref: Some(array.elem_ref),
+            };
+        }
+        descriptors
+    }
+}

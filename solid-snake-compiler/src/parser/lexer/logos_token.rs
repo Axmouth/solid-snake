@@ -209,6 +209,8 @@ pub enum LogosToken<'source> {
     Comma,
     #[token(".", word_callback)]
     Dot,
+    #[token("?", word_callback)]
+    Question,
 
     // Newline and indentation
     #[token("<<INDENT>>", word_callback)]

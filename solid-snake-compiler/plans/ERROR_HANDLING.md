@@ -294,9 +294,26 @@ Original notes follow.
    fine).
 3. Tests: `unwrap_or` on both variants; `is_ok`; both fold modes.
 
-## Phase 5: `?` operator
+## Phase 5: `?` operator — DONE
 
 Goal: `let x = f()?` propagates errors.
+
+Landed: a postfix `?` token, `ExprKind::Try`, and `lower_try`. `e?` reads the scrutinee's tag; on
+Ok/Some it yields the payload (the `?` expression's value); on Err/None it rebuilds the error with the
+*enclosing* function's descriptor and returns it early. Reference counting is explicit (not a `match`
+desugar, whose post-arm drops a `return` would skip): the error path releases the scrutinee and the
+extracted payload before returning, and the success path releases the scrutinee after taking the
+payload. `?` requires a Result/Option and a compatible enclosing return type, both checked with clear
+errors. `return_param_drops` was factored out so the early return also drops the function's reference
+parameters. Tests `try_operator_propagates_result`, `try_operator_propagates_option`,
+`try_operator_does_not_leak_on_error_path`.
+
+## Arc complete
+
+Enums, `match`, `Result`/`Option`/`Error`, and `?` are all in. Errors are values, handled ergonomically
+or propagated with `?`, and a program recovers instead of trapping. This unblocks the fallible file
+I/O and networking builtins (`plans/FILE_IO.md`, `plans/TCP_NETWORKING.md`); Phase 6 (the fallible
+builtin convention) is the bridge to those.
 
 1. Lexer/parser: postfix `?` on an expression → `ExprKind::Try { inner }`.
 2. Lowering (`flatten_expr_to_var`): flatten `inner` to a temp `t`; require the enclosing function's

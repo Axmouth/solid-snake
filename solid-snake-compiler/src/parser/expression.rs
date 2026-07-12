@@ -233,6 +233,15 @@ fn parse_postfix(
                 };
                 expr = Expr::index(expr, index, span, ctx.statement_id);
             }
+            Some(Token::Question) => {
+                let q = stream.expect(&Token::Question)?;
+                let span = Span {
+                    start: expr.span.start,
+                    end: q.end,
+                    ..expr.span
+                };
+                expr = Expr::try_expr(expr, span, ctx.statement_id);
+            }
             _ => break,
         }
     }

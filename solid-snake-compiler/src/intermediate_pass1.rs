@@ -8,8 +8,8 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 use crate::{
     ast::{
         ASTNode, ASTNodeContainer, BinaryOp, EnumVariant, Expr, ExprKind, IntermediateType,
-        MatchArm, MatchArmBody, MatchPattern, Param, ProcessedType, Span, StructField, TypeParam,
-        UnaryOp, VarName,
+        MatchArm, MatchArmBody, Param, ProcessedType, Span, StructField, TypeParam, UnaryOp,
+        VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
     layout::{
@@ -4158,7 +4158,189 @@ pub fn flatten_expr_to_var(
         ExprKind::Match { scrutinee, arms } => {
             lower_match(scrutinee, arms, ctx, target, statement_id)
         }
+        ExprKind::Try { inner } => lower_try(inner, ctx, target, expr.span, statement_id),
         ExprKind::Invalid => Ok((target, vec![])),
+    }
+}
+
+/// Lower `e?`: yield the success payload, or return the error early from the enclosing function. `e`
+/// must be a `Result` (Ok/Err) or `Option` (Some/None), and the enclosing function must return the
+/// matching error kind. Reference counting is explicit here (rather than desugaring to `match`) so
+/// the early return on the error path releases the scrutinee and the propagated payload correctly.
+///
+/// ```text
+/// f()?      tag = f().descriptor         [error path]  e = f().payload
+/// (Result)  if tag == Ok: goto ok        propagated = Err(e)   # of the enclosing Result
+///                                        drop f(); drop e; return propagated
+///           ok: target = f().payload; drop f()
+/// ```
+fn lower_try(
+    inner: &Expr,
+    ctx: &mut AnalysisContext,
+    target: IRVar,
+    span: Span,
+    statement_id: usize,
+) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
+    use solid_snake_vm::executor::interpreted::opcode_impl::memory::DESCRIPTOR_OFFSET;
+    let mut instrs = Vec::new();
+
+    // The scrutinee value.
+    let (res_temp, _) = fresh_temp_var(inner, ctx, None);
+    ctx.set_scope_id(res_temp.id(), ctx.current_scope);
+    let (res, res_instrs) = flatten_expr_to_var(inner, ctx, res_temp, None, statement_id)?;
+    instrs.extend(res_instrs);
+
+    // The scrutinee's enum, and whether it is a Result or an Option.
+    let enum_name = match ctx.get_type(res.id()) {
+        IntermediateType::Custom { name } if ctx.layout.enum_layout(&name).is_some() => name,
+        other => {
+            return Err(CompileError::unexpected_error(
+                format!("`?` requires a Result or Option value, got '{other}'"),
+                span,
+            ));
+        }
+    };
+    let layout = ctx.layout.enum_layout(&enum_name).expect("enum layout present");
+    let is_result = layout.variant("Ok").is_some() && layout.variant("Err").is_some();
+    let is_option = layout.variant("Some").is_some() && layout.variant("None").is_some();
+    let (ok_name, err_name) = if is_result {
+        ("Ok", "Err")
+    } else if is_option {
+        ("Some", "None")
+    } else {
+        return Err(CompileError::unexpected_error(
+            format!("`?` requires a Result or Option value, got enum '{enum_name}'"),
+            span,
+        ));
+    };
+
+    // The success and error variant layouts of the scrutinee's enum.
+    let ok_layout = ctx
+        .struct_layout(&layout.variant(ok_name).expect("ok variant").struct_name)
+        .cloned()
+        .expect("ok variant layout");
+    let err_layout = ctx
+        .struct_layout(&layout.variant(err_name).expect("err variant").struct_name)
+        .cloned()
+        .expect("err variant layout");
+    let ok_field = ok_layout.fields.first().cloned();
+    let err_field = err_layout.fields.first().cloned();
+
+    // The enclosing function must return the same error kind; find its matching error variant so the
+    // propagated value has the right (enclosing) descriptor.
+    let ret_enum = match &ctx.current_fn_ret {
+        Some(IntermediateType::Custom { name }) => name.clone(),
+        _ => String::new(),
+    };
+    let ret_layout = ctx.layout.enum_layout(&ret_enum).cloned();
+    let ret_err_layout = ret_layout
+        .as_ref()
+        .and_then(|e| e.variant(err_name))
+        .and_then(|v| ctx.struct_layout(&v.struct_name).cloned());
+    let Some(ret_err_layout) = ret_err_layout else {
+        let kind = if is_result { "Result" } else { "Option" };
+        return Err(CompileError::unexpected_error(
+            format!("`?` can only be used in a function that returns a {kind}"),
+            span,
+        ));
+    };
+
+    // Read the tag and jump to the success path when it is Ok/Some.
+    let tag = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    instrs.push(field_get(tag.clone(), res.clone(), DESCRIPTOR_OFFSET, span, statement_id, ctx.current_scope));
+    let ok_id = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    instrs.push(assign(ok_id.clone(), IRExpr::Int(ok_layout.id as i64), span, statement_id, ctx.current_scope));
+    let cmp = fresh_temp_of_type(ctx, IntermediateType::Boolean, span);
+    instrs.push(assign(
+        cmp.clone(),
+        IRExpr::Binary { op: BinaryOp::Equal, left: tag, right: ok_id },
+        span,
+        statement_id,
+        ctx.current_scope,
+    ));
+    let ok_label = ctx.label_allocator.fresh_label(LabelKind::If);
+    instrs.push(IRInstruction::jump_if(ok_label.clone(), cmp, span, statement_id, ctx.current_scope));
+
+    // Error path (fall-through): rebuild the error with the enclosing enum's descriptor, release the
+    // scrutinee and the extracted payload, and return.
+    let mut err_args = Vec::new();
+    let mut err_binding: Option<IRVar> = None;
+    if let (Some(sf), Some(_)) = (err_field.as_ref(), ret_err_layout.fields.first()) {
+        let e = fresh_temp_of_type(ctx, sf.typ.clone(), span);
+        instrs.push(field_get(e.clone(), res.clone(), sf.offset, span, statement_id, ctx.current_scope));
+        err_binding = Some(e.clone());
+        err_args.push(e);
+    }
+    let propagated = fresh_temp_of_type(ctx, IntermediateType::Custom { name: ret_enum.clone() }, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::StructNew {
+            dest: propagated.clone(),
+            descriptor: ret_err_layout.id,
+            size: ret_err_layout.size(),
+            offsets: ret_err_layout.fields.iter().map(|f| f.offset).collect(),
+            args: err_args,
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+    if res.is_temp() {
+        instrs.push(IRInstruction::drop(res.clone(), span, statement_id, ctx.current_scope));
+    }
+    if let Some(e) = err_binding {
+        instrs.push(IRInstruction::drop(e, span, statement_id, ctx.current_scope));
+    }
+    instrs.extend(return_param_drops(ctx, Some(propagated.id()), span));
+    instrs.push(IRInstruction {
+        kind: IRStmt::Return { value: Some(propagated) },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    // Success path: the payload becomes the value of the `?` expression, then the scrutinee is freed.
+    instrs.push(IRInstruction::label(ok_label, span, statement_id, ctx.current_scope));
+    if let Some(of) = ok_field {
+        ctx.set_type(target.id(), of.typ.clone(), span);
+        instrs.push(field_get(target.clone(), res.clone(), of.offset, span, statement_id, ctx.current_scope));
+    }
+    if res.is_temp() {
+        instrs.push(IRInstruction::drop(res, span, statement_id, ctx.current_scope));
+    }
+
+    Ok((target, instrs))
+}
+
+/// A `FieldGet` IR instruction (codegen retains a reference destination).
+fn field_get(
+    dest: IRVar,
+    base: IRVar,
+    offset: usize,
+    span: Span,
+    statement_id: usize,
+    scope_id: usize,
+) -> IRInstruction {
+    IRInstruction {
+        kind: IRStmt::FieldGet { dest, base, offset },
+        span,
+        statement_id,
+        scope_id,
+    }
+}
+
+/// An `Assign` IR instruction.
+fn assign(
+    target: IRVar,
+    value: IRExpr,
+    span: Span,
+    statement_id: usize,
+    scope_id: usize,
+) -> IRInstruction {
+    IRInstruction {
+        kind: IRStmt::Assign { target, value },
+        span,
+        statement_id,
+        scope_id,
     }
 }
 
@@ -4589,21 +4771,32 @@ fn emit_assign_var(
 /// returning transfers its ownership to the caller. This is the parameter slice of the full
 /// drop-on-all-exits story (locals on early-return paths still wait on the CFG-based pass).
 fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>, span: Span) {
+    let drops = return_param_drops(ctx, returned_id, span);
+    ctx.ir_output.extend(drops);
+}
+
+/// The reference-parameter drops a `return` must emit (see `emit_return_param_drops`), as a list so
+/// they can be spliced into an instruction stream being built (the `?` early-return path) rather than
+/// pushed straight to `ir_output`.
+fn return_param_drops(
+    ctx: &AnalysisContext,
+    returned_id: Option<usize>,
+    span: Span,
+) -> Vec<IRInstruction> {
     // A finalizer borrows its dying object: the runtime invokes it without a retain, so releasing
     // `self` here would underflow the count and re-enter collection.
     if ctx.current_fn_is_finalizer {
-        return;
+        return Vec::new();
     }
     let Some(fn_scope) = ctx.current_fn_scope else {
-        return;
+        return Vec::new();
     };
-    let params: Vec<VariableInfo> = ctx.scopes.scopes[fn_scope]
+    let mut drops = Vec::new();
+    for v in ctx.scopes.scopes[fn_scope]
         .vars
         .values()
         .filter(|v| !v.moved && Some(v.id) != returned_id)
-        .cloned()
-        .collect();
-    for v in params {
+    {
         let typ = ctx.get_type(v.id);
         if matches!(typ, IntermediateType::Custom { .. }
                 | IntermediateType::String
@@ -4613,10 +4806,10 @@ fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>
             let var = IRVar::Var {
                 metadata: v.metadata(typ, span),
             };
-            ctx.ir_output
-                .push(IRInstruction::drop(var, span, usize::MAX, fn_scope));
+            drops.push(IRInstruction::drop(var, span, usize::MAX, fn_scope));
         }
     }
+    drops
 }
 
 /// Lower one function definition into an IR function unit: bind its parameters as locals of a fresh
@@ -4837,6 +5030,20 @@ fn infer_expr_type(expr: &Expr, ctx: &AnalysisContext) -> IntermediateType {
         // A match's value type is the unified type of its arms, which can depend on arm bindings not
         // available to this pure inference pass; the lowering (flatten) sets the concrete type.
         ExprKind::Match { .. } => IntermediateType::Indeterminate,
+        // `e?` yields the success payload: the first field of the `Ok`/`Some` variant of e's enum.
+        ExprKind::Try { inner } => {
+            let payload = match infer_expr_type(inner, ctx) {
+                IntermediateType::Custom { name } => ctx
+                    .layout
+                    .enum_layout(&name)
+                    .and_then(|e| e.variant("Ok").or_else(|| e.variant("Some")))
+                    .and_then(|v| ctx.struct_layout(&v.struct_name))
+                    .and_then(|l| l.fields.first())
+                    .map(|f| f.typ.clone()),
+                _ => None,
+            };
+            payload.unwrap_or(IntermediateType::Indeterminate)
+        }
     }
 }
 
@@ -5703,6 +5910,7 @@ pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_
                 }
             }
         }
+        ExprKind::Try { inner } => create_scopes_map_expr(inner, ctx, statement_id),
         ExprKind::Invalid => {}
     }
 }

@@ -323,6 +323,16 @@ impl Expr {
         }
     }
 
+    pub fn try_expr(inner: Expr, span: Span, statement_id: usize) -> Self {
+        Self {
+            kind: ExprKind::Try {
+                inner: Box::new(inner),
+            },
+            span,
+            statement_id,
+        }
+    }
+
     pub fn index(base: Expr, index: Expr, span: Span, statement_id: usize) -> Self {
         Self {
             kind: ExprKind::Index {
@@ -396,6 +406,7 @@ impl Expr {
                     .join("; ");
                 format!("match {}: {}", scrutinee.pretty(), cases)
             }
+            ExprKind::Try { inner } => format!("{}?", inner.pretty()),
             ExprKind::Invalid => "<error>".to_string(),
             ExprKind::Number(n) => n.clone(),
             ExprKind::UInt(u) => u.to_string(),
@@ -443,6 +454,11 @@ pub enum ExprKind {
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
+    },
+    /// The `?` postfix operator on a `Result` or `Option`: yields the success payload, or returns the
+    /// error (`Err`/`None`) early from the enclosing function.
+    Try {
+        inner: Box<Expr>,
     },
     Invalid,
 }
@@ -493,6 +509,7 @@ impl ExprKind {
             ExprKind::ArrayLit(_) => false,
             ExprKind::Index { .. } => false,
             ExprKind::Match { .. } => false,
+            ExprKind::Try { .. } => false,
             Self::Invalid => false,
         }
     }
@@ -1330,6 +1347,7 @@ impl IntermediateType {
             ExprKind::ArrayLit(_) => Ok(Self::Indeterminate),
             ExprKind::Index { .. } => Ok(Self::Indeterminate),
             ExprKind::Match { .. } => Ok(Self::Indeterminate),
+            ExprKind::Try { .. } => Ok(Self::Indeterminate),
             ExprKind::Invalid => Ok(Self::Indeterminate),
         }
     }

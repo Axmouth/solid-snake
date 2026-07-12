@@ -1541,6 +1541,38 @@ mod codegen_tests {
     }
 
     #[test]
+    fn try_operator_propagates_result() {
+        // `expr?` yields the Ok payload or returns the Err from the enclosing function early.
+        let (_, out) = run_src(
+            "fn parse_digit(s: String, i: Int) -> Result[Int, Error]:\n    let b = byte_at(s, i)\n    if b >= 48 and b <= 57:\n        return Ok(b - 48)\n    return Err(Invalid(\"bad\"))\n\nfn sum2(s: String) -> Result[Int, Error]:\n    let a = parse_digit(s, 0)?\n    let b = parse_digit(s, 1)?\n    return Ok(a + b)\n\nfn report(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): str(n)\n        case Err(e): \"err\"\n\nprint(report(sum2(\"34\")))\nprint(report(sum2(\"3x\")))\nprint(report(sum2(\"xy\")))\n",
+        );
+        assert_eq!(out, "7\nerr\nerr\n");
+    }
+
+    #[test]
+    fn try_operator_propagates_option() {
+        // `expr?` on an Option yields Some's payload or returns None early.
+        let (_, out) = run_src(
+            "fn first(s: String) -> Option[Int]:\n    if len(s) > 0:\n        return Some(byte_at(s, 0))\n    return None\n\nfn both(a: String, b: String) -> Option[Int]:\n    let x = first(a)?\n    let y = first(b)?\n    return Some(x + y)\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): str(v)\n        case None: \"none\"\n\nprint(show(both(\"A\", \"B\")))\nprint(show(both(\"A\", \"\")))\n",
+        );
+        assert_eq!(out, "131\nnone\n");
+    }
+
+    #[test]
+    fn try_operator_does_not_leak_on_error_path() {
+        // The error payload propagated by `?` must not leak: repeatedly hitting the error path with a
+        // fresh reference payload keeps the heap flat.
+        let (vm, _) = run_src(
+            "fn check(s: String) -> Result[Int, Error]:\n    return Err(Invalid(s))\n\nfn use(s: String) -> Result[Int, Error]:\n    let x = check(s)?\n    return Ok(x)\n\nlet i = 0\nwhile i < 60:\n    let r = use(\"row\" + str(i))\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 12,
+            "? error path leaked, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn prelude_option_result_methods() {
         // The prelude Option/Result/Error enums and their methods work end to end, including a
         // method call on a value returned across a function boundary and the Err path.

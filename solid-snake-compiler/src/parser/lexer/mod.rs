@@ -89,6 +89,7 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
                     LogosToken::Colon => Token::Colon,
                     LogosToken::Comma => Token::Comma,
                     LogosToken::Dot => Token::Dot,
+                    LogosToken::Question => Token::Question,
                     LogosToken::Indent => Token::Indent,
                     LogosToken::Dedent => Token::Dedent,
                     LogosToken::Newline => Token::Newline,

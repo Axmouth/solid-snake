@@ -74,6 +74,7 @@ pub enum Token<'source> {
     Colon,
     Comma,
     Dot,
+    Question,
 
     // Indentation
     Indent,
@@ -146,6 +147,7 @@ impl Token<'_> {
             Token::Colon => "':'".into(),
             Token::Comma => "','".into(),
             Token::Dot => "'.'".into(),
+            Token::Question => "'?'".into(),
             Token::Indent => "<indent>".into(),
             Token::Dedent => "<dedent>".into(),
             Token::Newline => "<newline>".into(),

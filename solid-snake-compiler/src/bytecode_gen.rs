@@ -1362,6 +1362,25 @@ mod codegen_tests {
     }
 
     #[test]
+    fn str_surface_over_scalars() {
+        // One `str` name resolves by argument type to the right conversion.
+        let (_, out) = run_src(
+            "print(str(42))\nprint(str(3.5))\nprint(str(1 < 2))\nprint(str(\"hi\"))\n",
+        );
+        assert_eq!(out, "42\n3.5\ntrue\nhi\n");
+    }
+
+    #[test]
+    fn str_over_user_display_type() {
+        // A user type conforming to Display joins the same `str` surface: str(p) routes through the
+        // generic bridge to the type's str(self).
+        let (_, out) = run_src(
+            "type Point(Display):\n    x: Int\n    y: Int\n\n    fn str(self) -> String:\n        return \"(\" + int_to_str(self.x) + \", \" + int_to_str(self.y) + \")\"\n\nprint(str(Point(3, 4)))\n",
+        );
+        assert_eq!(out, "(3, 4)\n");
+    }
+
+    #[test]
     fn number_to_string_conversions() {
         let (_, out) = run_src(
             "print(int_to_str(42))\nprint(float_to_str(3.5))\nprint(bool_to_str(1 < 2))\n",

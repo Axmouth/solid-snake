@@ -70,6 +70,12 @@ this).
 
 ## Compiler decorators
 
+The design is now settled and lives in `plans/DECORATORS.md`. That doc is the reference; the notes below
+are the earlier assessment that led to it, kept for the reasoning. Verdict in short: a reserved
+`@intrinsic.builtin("symbol")` binding (symbol optional, defaults to the fn name, symbol not number) with
+a required `...` stub body, plus a flat `@name` family for user hints, doing this before the file and TCP
+builtins.
+
 A decorator syntax that passes metadata or flags to the compiler rather than doing anything at
 runtime. Example shape: `@builtin(id = 25)` on a function declaration makes calls to it lower
 directly to that builtin, and a placeholder marker (an `@extern`-like flag, or a rule for bodyless

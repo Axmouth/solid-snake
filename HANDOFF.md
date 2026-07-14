@@ -1,36 +1,46 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-12. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-13. This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state
 
 - Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
   committed, tree clean.
-- Tests green: 275 compiler, 668 VM. Build clean. Adding any VM opcode means re-running
+- Tests green: 298 compiler, 668 VM. Build clean. Adding any VM opcode means re-running
   `cargo run --bin docgen` or the two doc-sync tests fail.
 - When merging to `main`, early verbose commit bodies can be squashed at merge time.
 
-## Current thread: string library toward a web server
+## Current thread: toward the web server (`plans/WEB_SERVER_TARGET.md`)
 
-Building toward `plans/WEB_SERVER_TARGET.md`. An in-language string library is in the prelude
-(`char_at`, `str_to_int`, `starts_with`, `index_of`, `split`; `read_int` is now a prelude function).
-String primitives `byte_at`/`substring` are native, `len(s)` works, and `>=`/`<=`/`!=`/`and`/`or`
-were wired up in codegen. Two control-flow reference-counting bugs found while writing that library
-are both fixed (see `plans/KNOWN_BUGS.md`): Bug 2 (per-function vs whole-program var count driving a
-leaking spill table) and Bug 1 (the linear register allocator freeing a register at the first Drop on
-an early-return branch, clobbering params still live on the fall-through path; now freed only at a
-var's final Drop). Remaining before the web server: file I/O builtins, TCP builtins, and error
-handling so a bad request returns a response instead of trapping. Register spilling now works via a
-branch-safe static partition (`RegisterAllocator::plan`): if a function has more distinct variables
-than register-resident capacity, the least-accessed ones become memory-resident with fixed spill
-slots (load-before-use, store-after-def through a small working-register pool), the rest stay
-register-resident. Because a variable's location is fixed for the whole function, control-flow paths
-cannot disagree on where it lives (an earlier reactive-eviction attempt corrupted values across
-branches, same shape as Bug 1). Victim selection weights each access by loop depth, so loop-carried
-variables resist spilling. Functions with more live variables than registers now compile and run
-correctly, including across branches, loops, calls, and with reference locals. See
-`plans/KNOWN_BUGS.md`.
+Done on this thread, in order:
+- **String library** in the prelude (`char_at`, `str_to_int`, `starts_with`, `index_of`, `split`,
+  `read_int`) over native `byte_at`/`substring`, with `>=`/`<=`/`!=`/`and`/`or` wired in codegen.
+- **Register allocator rebuilt** (`plans/KNOWN_BUGS.md`): both control-flow RC bugs fixed, and
+  spilling made branch-safe via a static register/memory partition with loop-weighted victim
+  selection. Functions with more live variables than registers compile and run correctly across
+  branches, loops, calls, and reference locals.
+- **Error handling arc complete** (`plans/ERROR_HANDLING.md`, all six phases): tagged-union `enum`
+  declarations (variant-as-struct, the descriptor id is the tag), variant construction with generic
+  instantiation, `match` as statement and expression with exhaustiveness checking, prelude
+  `Option`/`Result`/`Error` with methods, the `?` operator, and the fallible-builtin convention
+  (persistent status plus `__status()`, first user `parse_int`). Generic types in function signatures
+  monomorphize. `plans/MATCH_MATRIX.md` tracks match coverage, and `examples/error_handling.ss` shows
+  the arc end to end.
+- **I/O and concurrency designed before building** (`plans/IO_DESIGN.md`): the readiness model
+  (Ready/Pending plus one `poll` wait primitive), thin non-blocking socket builtins with blocking
+  files, a swappable capability backend, a colorless blocking-looking surface (async/await rejected
+  for its coloring cost), and green threads later via one language-neutral VM coroutine primitive
+  with the scheduler as userland prelude code.
+
+Next per the plans: file I/O builtins (`plans/FILE_IO.md`), then the non-blocking TCP substrate and
+the blocking `Connection`/`Listener` prelude (`plans/TCP_NETWORKING.md`), then a single-connection
+`examples/web_server.ss`.
+
+Future design work is queued in `plans/ASSESSMENTS.md` (AOT-compilation compatibility ledger,
+compiler decorators for builtin binding, static imports and a parallel front end,
+inlining/unrolling/TCO, refined types, async runtime survey follow-ups). Also noted there in spirit:
+several prelude free functions may become methods once built-in types can be method receivers.
 
 ## Resume point (current)
 

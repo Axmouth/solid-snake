@@ -237,6 +237,88 @@ change. Only two things move, both invisible to user code:
 I/O. That is the colorless win: `handle` was never rewritten, no function was colored, no `await` was
 added.
 
+## Task representation: stackful vs stackless, and why a bytecode VM inverts the tradeoff
+
+The surface candidates above sort along two axes that are worth naming, because they explain why
+runtimes that look similar are not.
+
+- **Stackless** (Rust futures, JS, C#, C++20 coroutines): the compiler rewrites an async function
+  into a state machine. There is no per-task stack. Locals that live across a suspension are stored
+  in the task object, and suspension can only happen at explicit `await` points. Tasks are very
+  cheap, but the transform is heavy compiler machinery and it is what makes functions colored.
+- **Stackful** (Go, Erlang, Java virtual threads, Lua coroutines): each task owns a real call stack,
+  and suspending switches stacks. Any call depth can suspend without its callers knowing, which is
+  what makes the model colorless. Native implementations pay for managing machine stacks (growth,
+  guard pages).
+
+Secondary axes: cooperative vs preemptive scheduling (Go added preemption in 1.14, Erlang counts
+reductions, this VM would start cooperative-only), and single-threaded vs work-stealing
+multi-threaded (this VM is single-threaded, and wasm requires that anyway).
+
+So tokio and goroutines are genuinely different animals despite both being "M:N over epoll": tokio is
+an executor plus reactor driving stackless colored futures written with `async`/`await`, while Go
+integrates stackful colorless tasks with a runtime scheduler and netpoller. History worth knowing:
+Rust had stackful green threads before 1.0 (`libgreen`) and removed them (RFC 230) because a
+mandatory runtime did not fit a systems language, choosing stackless `async`/`await` years later.
+Stackful-coroutine libraries for Rust exist (the `may` crate) but stay niche because they fight the
+language's grain. The strongest recent precedent for the colorless direction is Java's Project Loom
+(virtual threads, Java 21): stackful green threads slid under existing blocking APIs, scaling them to
+millions of tasks without changing caller code.
+
+The decisive insight for this project: the usual argument against stackful (machine stacks are
+expensive to manage) does not apply to a bytecode VM, because the VM already owns its stack as a
+plain data structure. A task is a saved `(frame_stack, stack_top, program_counter)` context, and
+suspend/resume is swapping which context the interpreter loop runs. This is exactly how Lua
+coroutines, Python greenlets, and Ruby fibers work. For this VM, stackful green threads are therefore
+both the most invisible surface and the cheapest implementation, while stackless `async`/`await`
+would require a real compiler transform and would color every I/O caller. The tradeoff that is hard
+for native languages is inverted here, and green threads win on both axes.
+
+## Where each piece lives: the VM stays language-neutral
+
+A standing constraint: the VM must not become shaped like the language's concurrency model. The
+design satisfies it. The VM gains exactly one new capability, **general coroutines**: create an
+execution context from a function, resume a context, and let the running one yield back. That
+primitive knows nothing about I/O, tasks, `Result`, or scheduling. It is the same neutral facility as
+Lua's `coroutine.create`/`resume`/`yield` or the wasm stack-switching proposal, and it is
+independently useful (generators, cooperative iteration).
+
+Everything else lives above the VM:
+
+```
+scheduler, spawn, ready queue, parked set    prelude/std, ordinary language code
+non-blocking I/O ops + poll                  host capability (already swappable)
+coroutine switch                             the one VM primitive
+register machine                             unchanged
+```
+
+The scheduler is language code in the same way gevent's loop is Python code rather than part of
+CPython. It keeps a ready queue and a parked set, and on a yield it parks the yielding task's handle
+and resumes the next ready task, using the coroutine primitive plus `__poll`.
+
+The seam is one prelude helper, `wait_ready(handle)`, called by the I/O methods on Pending:
+
+- No scheduler present (today): `wait_ready` is `__poll(handle, forever)`. Poll-one, kernel-park. The
+  coroutine feature stays dormant, and a non-concurrent program never touches any of this.
+- Scheduler present (later): `wait_ready` yields the current coroutine with its handle. The scheduler
+  does the poll-all over every parked task's handle and resumes tasks as they become ready.
+
+Both variants are language code, so `Connection.read()` and user code are byte-identical under both,
+and the VM only ever sees "a coroutine yielded" or "poll was called".
+
+The only way to avoid even the coroutine primitive is the event-loop-without-coroutines model:
+poll-all plus a hand-written state machine per connection (callback style). That needs zero VM
+changes but gives up linear `conn.read()` code. One neutral VM primitive buys colorless linear code
+with the entire scheduler in userland, which is the better deal. A native backend
+(`plans/NATIVE_BACKEND.md`) would supply the same primitive as real fibers, and the identical
+userland scheduler and prelude ride on top unchanged.
+
+Scheduler sketch, deferred but recorded so the primitives fit it: a task is a saved context plus a
+status (ready, or parked on handle H). The run loop runs the current task until it yields at a
+Pending I/O. When no task is ready, the scheduler calls `poll(all parked handles, timeout)` and marks
+the woken tasks ready. `spawn(f)` allocates a fresh context entering `f` and pushes it on the ready
+queue, and is what creates the other work that makes poll-all pay off.
+
 ## The wasm wrinkle
 
 On native, `__poll` kernel-parks the thread — efficient. In the browser you **cannot block the main
@@ -266,12 +348,14 @@ Deferred (additive, reuses the substrate; user code unchanged):
 
 ## Open questions for a follow-up pass
 
-- Confirm the B-surface / C-backend recommendation, and whether any explicit `Io`/scheduler handle is
-  exposed for testing subtrees.
-- Green-thread implementation in this VM: stackful coroutines = save/restore the frame stack per task;
-  cost and API of `spawn`.
+- The coroutine primitive's exact API (builtins vs opcodes, what a context id looks like, whether it
+  is exposed to user code as generators too), and whether an explicit scheduler handle is exposed for
+  testing subtrees.
+- Preemption of CPU-bound tasks (cooperative-only at first, a compute-heavy task starves the rest).
 - The `poll` handle-set passing shape (a small array of handles), and cancellation/timeouts.
 - The `Bytes`/buffer type's shape (over `Array[Byte]`, or a dedicated growable byte buffer).
+- Runtime survey follow-ups (node/libuv file handling, Go's blocked-syscall handoff) are queued in
+  `plans/ASSESSMENTS.md`.
 
 Everything under "build now" is safe regardless of those: it is blocking-looking code over a swappable
 capability on a non-blocking readiness substrate, common to every candidate surface.

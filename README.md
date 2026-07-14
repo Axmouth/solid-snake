@@ -1,176 +1,136 @@
-## 🐍 Solid Snake VM
+# Solid Snake
 
-A **low-level bytecode virtual machine** with strong abstraction, designed to support future development of a **Python-like language** with **Rust-inspired guarantees**.
+A statically typed, Python-flavored language with Rust-inspired guarantees, and the register-based
+bytecode VM it compiles to. The idea is a language that reads like Python but does not let you shoot
+yourself in the foot, running on a small hardened VM that stays boring and predictable underneath.
 
-> _Trademarked by Konami? Perhaps. But we’re not building a stealth action game — just a hardened VM that doesn’t mess around._
+The name is a Metal Gear Solid nod. There is no stealth action here, just a VM that tries not to mess
+around.
 
----
+## What works today
 
-### 📌 Project Goals
+The language is real and runs end to end. Current surface:
 
-- ✅ **Current Phase:**  
-  Building a clean, extensible **low-level bytecode VM**, with support for:
-  - Basic arithmetic
-  - Memory and register manipulation
-  - Function calls and a sliding stack
-  - Heap allocation and memory access
+- Functions, recursion, `if`/`while`/`for`, and the usual arithmetic over `Int`, `Float`, `Bool`, and
+  `String`.
+- Structs (`type`) with methods, protocols with nominal conformance, and `extend` blocks.
+- Generics: generic types and functions, monomorphized, including generic protocol bounds.
+- Enums as tagged unions, `match` as both a statement and an expression, with exhaustiveness checking.
+- Errors as values: `Result`, `Option`, a small `Error` enum, and the `?` operator, all in the prelude.
+- Collections: arrays, growable lists, and string-keyed maps, with `for` iteration over a shared
+  iterator protocol.
+- String processing primitives (`byte_at`, `substring`, `len`) with higher operations built on them in
+  the prelude.
+- A `str` conversion surface any user type can join by implementing `Display`.
 
-- 🔭 **Longer-Term Vision:**  
-  A high-level, Python-like language that:
-  - Compiles to this VM's bytecode
-  - Supports strong typing and safety constraints
-  - Embraces Python-style ergonomics with Rust-like semantics
-  - Can serve as a robust scripting language or backend DSL
+The prelude (`solid-snake-compiler/src/prelude.ss`) is library code written in the language itself. Only
+the syntax that needs compiler support lives in Rust. Everything expressible in the language stays in the
+prelude, which keeps the native primitive layer thin.
 
----
+## Running a program
 
-### 🧱 Design Philosophy
-
-- **Low-level but ergonomic:**  
-  Bytecode is explicit, but the VM is built with Rust macros and abstractions to reduce boilerplate and increase clarity.
-
-- **Macro-driven instruction system:**  
-  Instructions are defined via declarative Rust macros that auto-generate:
-  - Opcode bindings
-  - Argument parsing
-  - Byte encoding/decoding
-  - Execution dispatch
-
-- **Register Semantics:**  
-  All values are stored as raw `u64`, interpreted per instruction. No global typing—each opcode defines how to decode inputs.
-
-- **Sliding Stack Model:**  
-  - On `CallFunction`, the stack pointer is incremented
-  - Arguments in `R1`–`R2` are copied to the new frame
-  - Return value is placed in `R0`
-  - `R3` is reserved for future or scratch use, not preserved between calls
-
-- **Memory Model:**
-  - Heap memory uses segment-indexed allocations
-  - All accesses are **bounds-checked**
-  - Instructions support:
-    - Direct and indirect load/store
-    - Memory section creation/destruction
-    - Block operations (`Memcpy`, `MemSet`)
-  - Memory is **untyped** at runtime; type interpretation is deferred to compilers and high-level tools
-
----
-
-### ✨ Highlights
-
-- ✅ Modular instruction definition with low boilerplate
-- ✅ Fully dynamic instruction encoding/decoding
-- ✅ Strong separation between definition, binary format, and execution
-- ✅ Log-driven bytecode debugging (via `log` crate)
-- ✅ Memory-safe execution model
-- ✅ Safe Rust, with deliberate `unsafe` boundaries only where necessary (FFI)
-
----
-
-### 🧪 Development Status
-
-- [x] Arithmetic (int + float)
-- [x] Memory alloc/store/load/copy
-- [x] Function call and return
-- [x] Branching and loops
-- [x] Error handling (overflow, invalid op, etc.)
-- [ ] Documentation per instruction, flags (HeapAccess, Pure, Commutative, etc.), shorter notation support, generate InstructionDoc per instruction, write generator for .md, .json, or both cargo doc maybe
-- [ ] Ability to fork, join threads
-- [ ] Shared memory pool and related instructions for syncronization and data passing
-- [ ] Builtin functions
-- [ ] File format (header, data, etc)
-- [ ] Fused instructions
-- [ ] Importing code files
-- [ ] Importing bytecode (or do we even?)
-- [ ] Native extensions
-- [ ] Symbolic assembler with label resolution
-
----
-
-### 🔌 Language-Agnostic Compilation Target
-
-While originally designed for a custom language, Solid Snake VM is **language-agnostic** and structured to support external compilers.
-
-Any language that:
-- Supports static typing
-- Has analyzable control flow
-- Manages memory through segment-based allocation
-
-...can target this VM directly, including potential Rust backend support or embedded DSLs.
-
----
-
-### 🔐 Safety Considerations (Planned)
-
-- ✅ All memory is bounds-checked
-- 🧪 Optional segment isolation for threads (in progress)
-- 🧠 Atomics-only shared memory segment for message passing
-- 🧪 ARC-style handle system for controlled shared memory access
-- ⚙️ Future borrow-checker-inspired ownership hints
-- 💡 Optional read-only memory views for safe sharing
-
----
-
-### 🧠 Future Considerations
-
-- SSA-style register tracking
-- Debug-friendly symbolic stack traces
-- Memory aliasing support
-- Formal calling convention (`R0` = return, `R1`–`Rn` = args, reserved scratch registers)
-- Declarative FFI system with auto-generated bindings
-- Extension-safe APIs with type registries
-- use fast_assert!(..) instead of assert!(..)
-
----
-
-### 🧪 Example Bytecode Execution (TBD)
-
-Sample test cases and full bytecode listings to come.  
-For now, expect something like:
-
-```rust
-let bytecode = vec![
-    Instruction::LoadImmediateI64((RegisterType(1), -123)),
-    Instruction::LoadImmediateI64((RegisterType(2), 456)),
-    Instruction::AddI64((RegisterType(3), RegisterType(1), RegisterType(2))),
-    Instruction::DebugPrintI64((RegisterType(3))),
-    Instruction::Halt,
-];
-
-execute_bytecode(&bytecode).unwrap();
-````
-
-Expected output:
+Run a source file:
 
 ```
-Load: R1 <= -123
-Load: R2 <= 456
-Add: R3 = R1 + R2 => 333
-Debug: R3 = 333
+cargo run -p solid-snake-compiler -- path/to/program.ss
 ```
 
----
+Run a snippet inline:
 
-### 🤝 Contributing
+```
+cargo run -p solid-snake-compiler -- -c 'let x = 2 + 3
+print(x)'
+```
 
-Currently in early development. Core structure and instruction system stable.
-Contributors welcome, especially around:
+Useful flags:
 
-* Instruction set design
-* Testing macros and debug tooling
-* Language frontend and parser
-* Extensions or FFI ideas
+- `-i` keeps an interactive session open after the file runs. Each line runs standalone for now, so
+  indented multi-line blocks belong in a file.
+- `-v` prints the lowered IR and decoded bytecode before running, for looking under the hood.
+- `--no-opt` disables constant folding, so runtime code paths execute instead of being folded away at
+  compile time. Handy for checking that the folded and unfolded builds agree.
 
----
+## Examples
 
-### 🏁 Final Thoughts
+The `examples/` directory holds one runnable program per language feature. Run any of them the same way:
 
-Solid Snake VM is a platform for experimentation with **strong guarantees**, **minimalist design**, and **future-facing features**. It's an evolving foundation for a new kind of scripting runtime—**Python-flavored**, but **battle-hardened**.
+```
+cargo run -p solid-snake-compiler -- examples/error_handling.ss
+```
 
----
+| Example | Shows |
+| --- | --- |
+| `fibonacci.ss` | functions, recursion, `while` |
+| `control_flow.ss` | `if`/`else`, loops |
+| `structs.ss` | `type` definitions and fields |
+| `methods.ss` | methods on types |
+| `shapes.ss` | protocols and nominal conformance |
+| `generics.ss` | generic types and functions |
+| `display.ss` | the `str`/`Display` surface |
+| `error_handling.ss` | enums, `match`, `Result`/`Option`, the `?` operator |
+| `arrays.ss`, `lists.ss` | fixed arrays and growable lists |
+| `maps.ss` | string-keyed maps |
+| `iteration.ss` | `for` over the iterator protocol |
+| `strings.ss` | string processing |
+| `input.ss` | reading input |
+| `resources.ss` | reference counting and cleanup |
+| `values.ss` | scalars and basic expressions |
 
-> 🔧 “A VM should be small, sharp, and clear—like a knife. Not a suitcase full of opinions.”
+These are meant to grow into integration tests: each example is a full program with deterministic output,
+so the plan is to snapshot expected output per example and run them as golden tests under both the folded
+and unfolded builds. Until that harness lands they are run by hand as above, and every one is expected to
+produce identical output with and without `--no-opt`.
 
+## Building and testing
 
+```
+cargo build           # whole workspace
+cargo test            # the full suite (VM and compiler)
+```
 
+When you add or change a VM opcode, regenerate the instruction docs or the doc-sync tests fail:
 
+```
+cargo run --bin docgen
+```
+
+## Workspace layout
+
+- `solid-snake-vm` — the register-based bytecode VM: instruction set, encoding, execution, heap with
+  reference counting, and the builtin functions.
+- `solid-snake-compiler` — the language front end and code generator: lexer, parser, type checking,
+  monomorphization, IR, and bytecode generation. The prelude and the examples live here and at the repo
+  root.
+- `solid-snake-vm-macros` — the declarative macros that generate opcode bindings, encoding, and dispatch
+  from instruction definitions.
+- `solid-snake-bytecode-file-format` — the on-disk bytecode format.
+- `solid-snake-wasm` — a wasm build of the VM for running in the browser, sandboxed away from the real
+  system.
+
+## The VM underneath
+
+The VM is register based and deliberately small. Values are raw `u64` interpreted per instruction, with
+no global runtime typing. Memory is segment-indexed and every access is bounds checked. Calls follow a
+fixed convention (`R0` for the return value, `R1` upward for arguments) over a sliding frame stack. Types
+and safety are the compiler's job. The VM stays a plain, checkable execution layer, which is also what
+keeps a future native or C compilation target on the table.
+
+## Design notes and roadmap
+
+Design work happens in docs before code. `solid-snake-compiler/plans/` holds the detailed plans and the
+reasoning behind them, each written to be read cold:
+
+- `IO_DESIGN.md` — the I/O and concurrency model (readiness-based, colorless, thin primitives).
+- `WEB_SERVER_TARGET.md` — the medium-term north star, a small synchronous web server, and the pieces it
+  needs.
+- `FILE_IO.md`, `TCP_NETWORKING.md` — the file and network builtins toward that target.
+- `DECORATORS.md` — compiler decorators and intrinsic builtin bindings.
+- `ERROR_HANDLING.md`, `MATCH_MATRIX.md` — the error-handling arc and match coverage.
+- `ASSESSMENTS.md` — the queue of larger design questions not yet acted on (AOT and C transpilation,
+  a module system, refined types, inlining and tail calls).
+
+## Status
+
+Early but real. The language runs, the test suite is green, and the near-term direction is file and
+network I/O toward a self-hosted small web server. Contributions and ideas are welcome, especially around
+the language front end, the standard library, and the eventual native compilation path.

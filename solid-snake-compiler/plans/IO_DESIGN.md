@@ -327,6 +327,39 @@ Pending I/O. When no task is ready, the scheduler calls `poll(all parked handles
 the woken tasks ready. `spawn(f)` allocates a fresh context entering `f` and pushes it on the ready
 queue, and is what creates the other work that makes poll-all pay off.
 
+### The wakeup path, precisely
+
+What happens when `poll` reports a ready handle differs between the two models, and the difference
+is the whole reason coroutines exist.
+
+In the event-loop model (the proof-of-concept below), control lands at the top of the loop, always.
+Nothing was suspended, so nothing resumes: per-connection logic is decomposed into phase
+transitions, the continuation exists only as data (a phase field plus buffers), and the loop
+re-derives what the woken connection was doing, runs one transition, and falls back to the top. The
+programmer is the compiler turning linear code into a state machine, which is why the model is
+correct but miserable to write by hand.
+
+In the coroutine model, control lands inside `wait_ready` at the parked task's saved program
+counter. The full round trip: a task's I/O op reports Pending, `wait_ready` records (task, handle)
+in the scheduler's parked map and switches to the scheduler context. The scheduler runs ready tasks
+and, when none remain, calls `poll(parked_handles, timeout)`. Poll returns the index of a ready
+handle, the scheduler maps it to the parked task and switches to it. The task wakes at the
+instruction after its own switch, so `wait_ready` simply returns, the I/O method's retry loop
+re-issues the operation, gets Ready this time, and the user's linear code continues, never knowing
+it was parked. The suspended frame stack is the continuation, nothing is re-derived.
+
+Two details are load-bearing. **Poll never delivers data, it only licenses a retry.** The woken
+task re-issues the operation, which buys spurious-wakeup immunity for free: a retry that gets
+Pending again just parks again, so correctness never depends on the poller being truthful. This
+requires level-triggered readiness from `__poll` (ready stays ready until consumed), the correct
+default anyway, edge-triggered being the classic footgun. And **"current task" is scheduler-owned
+state**, a variable the scheduler sets before switching into a task so `wait_ready` knows who to
+park. All of it is userland, the VM still sees only switches and polls.
+
+This also settles `__poll`'s return shape: the index of one ready handle. If several are ready,
+level-triggering means the next call returns another immediately, so draining is a loop with
+timeout zero and no completeness bookkeeping exists anywhere.
+
 ### The minimal VM footprint (assessed): two builtins, possibly zero new instructions
 
 Pushing "the VM stays neutral" to its floor: the only thing that cannot live above the VM is the
@@ -538,7 +571,8 @@ seam is shaped for it. The model is a `Scheduler` protocol (roughly `wait_ready(
    instantiate. Value-passing alternatives were considered and rejected as the default surface:
    Zig-style parameter threading colors call graphs through signatures (Python spent years
    deprecating asyncio's `loop=` parameters for this), and a runtime-chosen instance would need
-   vtables.
+   vtables. This tier is deferred behind the others and is the least important of the three, kept
+   because it is cheap to fit once default type parameters exist.
 
 The nearest tier wins: type-parameter override beats global hook beats default, the same resolution
 as C++ pmr (per-object memory resource falling back to the global default resource).

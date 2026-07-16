@@ -6038,7 +6038,7 @@ mod function_lowering_tests {
     #[test]
     fn missing_protocol_method_fails_conformance() {
         let ctx = analyze_src(
-            "protocol Shape:\n    fn area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n",
+            "protocol Shape:\n    def area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n",
         );
         assert!(
             ctx.errors().is_fatal(),
@@ -6049,7 +6049,7 @@ mod function_lowering_tests {
     #[test]
     fn generic_bound_not_satisfied_errors() {
         let ctx = analyze_src(
-            "protocol Named:\n    fn name(self) -> String\n\ntype Cat:\n    id: Int\n\nfn announce[T: Named](x: T) -> String:\n    return x.name()\n\nlet c = Cat(1)\nlet s = announce(c)\n",
+            "protocol Named:\n    def name(self) -> String\n\ntype Cat:\n    id: Int\n\ndef announce[T: Named](x: T) -> String:\n    return x.name()\n\nlet c = Cat(1)\nlet s = announce(c)\n",
         );
         assert!(
             ctx.errors().is_fatal(),
@@ -6059,7 +6059,7 @@ mod function_lowering_tests {
 
     #[test]
     fn extend_unknown_type_errors() {
-        let ctx = analyze_src("extend Ghost:\n    fn boo(self) -> Int:\n        return 0\n");
+        let ctx = analyze_src("extend Ghost:\n    def boo(self) -> Int:\n        return 0\n");
         assert!(
             ctx.errors().is_fatal(),
             "expected an error extending an unknown type"
@@ -6069,7 +6069,7 @@ mod function_lowering_tests {
     #[test]
     fn conformance_with_matching_method_is_accepted() {
         let ctx = analyze_src(
-            "protocol Shape:\n    fn area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n\n    fn area(self) -> Int:\n        return self.s * self.s\n",
+            "protocol Shape:\n    def area(self) -> Int\n\ntype Square(Shape):\n    s: Int\n\n    def area(self) -> Int:\n        return self.s * self.s\n",
         );
         assert!(
             !ctx.errors().is_fatal(),
@@ -6080,7 +6080,7 @@ mod function_lowering_tests {
 
     #[test]
     fn lowers_function_def_and_call() {
-        let ctx = analyze_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+        let ctx = analyze_src("def add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
 
         assert!(
             !ctx.errors().is_fatal(),
@@ -6161,7 +6161,7 @@ mod function_lowering_tests {
 
     #[test]
     fn call_arity_mismatch_errors() {
-        let ctx = analyze_src("fn one(a: Int) -> Int:\n    return a\n\nlet x = one(1, 2)\n");
+        let ctx = analyze_src("def one(a: Int) -> Int:\n    return a\n\nlet x = one(1, 2)\n");
         assert!(ctx.errors().is_fatal(), "expected an arity error");
     }
 

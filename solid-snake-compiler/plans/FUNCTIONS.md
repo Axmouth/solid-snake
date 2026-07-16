@@ -14,9 +14,9 @@ means implementing functions across the whole pipeline.
   - there is no function table / `FuncId` resolution,
   - nothing in lowering ever *produces* a call from source.
 - **bytecode_gen (stubbed):** partial `Call` arms; `builtin_*` are empty (`builtin_prin {}`).
-- **Parser/AST (absent):** no call expression, no `fn` definition. `ExprKind` has only
+- **Parser/AST (absent):** no call expression, no `def` definition. `ExprKind` has only
   literals/variable/unary/binary; `ASTNode` has no `FunctionDef`.
-- **Lexer (absent):** no `fn`, `->`, or `return` tokens (LParen/RParen/Comma/Dot/LBracket/
+- **Lexer (absent):** no `def`, `->`, or `return` tokens (LParen/RParen/Comma/Dot/LBracket/
   Colon/`=` do exist).
 - **Whole IR pass is untested** (2245 lines, audit F7) — the highest-risk area; add tests as
   we go.
@@ -31,12 +31,12 @@ address-based `CallFunction` + label resolution that the bytecode preprocessor a
 
 ## Slices (each ends green + tested)
 
-1. **Lexer:** add `fn`, `return`, `->` tokens (+ tests).
+1. **Lexer:** add `def`, `return`, `->` tokens (+ tests).
 2. **Parser — postfix calls:** in the iterative expression parser, after an atom, loop on
    postfix `(` → call with `sep_by1(Comma, parse_expr)` args (later `[` index, `.` member).
    Postfix binds tighter than prefix unary (`-f(x)` = `-(f(x))`), so apply it to the operand
    *before* `apply_unaries`. Add `ExprKind::Call { callee, args }`.
-3. **Parser — fn definitions:** `fn name(p: T, ...) -> Ret:` + indented block (reuse
+3. **Parser — def definitions:** `def name(p: T, ...) -> Ret:` + indented block (reuse
    `parse_colon_block`). Add `ASTNode::FunctionDef { name, params, ret, body }`.
 4. **AST/typing:** function signatures into a scope/registry; type-check call arity + arg
    types; a call expression's type is the callee's return type. (Wire the new `ExprKind`/

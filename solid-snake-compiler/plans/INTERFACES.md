@@ -22,11 +22,11 @@ A protocol declares a set of method signatures a type can implement:
 
 ```text
 protocol Shape:
-    fn area(self) -> Float
+    def area(self) -> Float
 ```
 
 The keyword is `protocol` (Python's `Protocol`, Swift's `protocol`). Methods take an explicit
-`self` first parameter and use the same `fn` syntax as free functions.
+`self` first parameter and use the same `def` syntax as free functions.
 
 ## Methods live in the type body
 
@@ -38,7 +38,7 @@ base-class style:
 type Circle(Shape):
     r: Float
 
-    fn area(self) -> Float:
+    def area(self) -> Float:
         return 3.14159 * self.r * self.r
 ```
 
@@ -60,10 +60,10 @@ existing type" possible while staying nominal. One keyword, two uses, each gated
 
 ```text
 protocol Drawable:
-    fn draw(self)
+    def draw(self)
 
 extend Circle(Drawable):
-    fn draw(self):
+    def draw(self):
         ...
 ```
 
@@ -104,7 +104,7 @@ The target is bounded parametric generics at least as expressive as Python's, im
 uniform representation rather than monomorphization:
 
 ```text
-fn largest[T: Ord](items: [T]) -> T
+def largest[T: Ord](items: [T]) -> T
 ```
 
 Every value already fits a machine register, a scalar value or a heap handle, so a generic
@@ -142,7 +142,7 @@ compilation of generics across modules; it is not required for whole-program com
 
 ## Generics (monomorphization)
 
-A generic function `fn name[T: Bound](...)` is a template, not compiled at its definition. At each
+A generic function `def name[T: Bound](...)` is a template, not compiled at its definition. At each
 call site the type arguments are inferred from the argument types, each bound is checked (the
 concrete type must conform to the bound protocols), and a specialized instance is produced by
 substituting the type parameters, mangled `name$Type`, registered, and lowered once (deduplicated).

@@ -1550,7 +1550,7 @@ mod codegen_tests {
         // wrapper reads to build a Result. Valid input yields Ok, invalid yields Err, and it composes
         // with `?`.
         let (_, out) = run_src(
-            "fn show(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): \"ok \" + str(n)\n        case Err(e): \"err\"\n\nfn add_two(a: String, b: String) -> Result[Int, Error]:\n    let x = parse_int(a)?\n    let y = parse_int(b)?\n    return Ok(x + y)\n\nprint(show(parse_int(\"42\")))\nprint(show(parse_int(\"-17\")))\nprint(show(parse_int(\"12x\")))\nprint(show(parse_int(\"\")))\nprint(show(add_two(\"10\", \"20\")))\nprint(show(add_two(\"10\", \"zz\")))\n",
+            "def show(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): \"ok \" + str(n)\n        case Err(e): \"err\"\n\ndef add_two(a: String, b: String) -> Result[Int, Error]:\n    let x = parse_int(a)?\n    let y = parse_int(b)?\n    return Ok(x + y)\n\nprint(show(parse_int(\"42\")))\nprint(show(parse_int(\"-17\")))\nprint(show(parse_int(\"12x\")))\nprint(show(parse_int(\"\")))\nprint(show(add_two(\"10\", \"20\")))\nprint(show(add_two(\"10\", \"zz\")))\n",
         );
         assert_eq!(out, "ok 42\nok -17\nerr\nerr\nok 30\nerr\n");
     }
@@ -1559,7 +1559,7 @@ mod codegen_tests {
     fn try_operator_propagates_result() {
         // `expr?` yields the Ok payload or returns the Err from the enclosing function early.
         let (_, out) = run_src(
-            "fn parse_digit(s: String, i: Int) -> Result[Int, Error]:\n    let b = byte_at(s, i)\n    if b >= 48 and b <= 57:\n        return Ok(b - 48)\n    return Err(Invalid(\"bad\"))\n\nfn sum2(s: String) -> Result[Int, Error]:\n    let a = parse_digit(s, 0)?\n    let b = parse_digit(s, 1)?\n    return Ok(a + b)\n\nfn report(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): str(n)\n        case Err(e): \"err\"\n\nprint(report(sum2(\"34\")))\nprint(report(sum2(\"3x\")))\nprint(report(sum2(\"xy\")))\n",
+            "def parse_digit(s: String, i: Int) -> Result[Int, Error]:\n    let b = byte_at(s, i)\n    if b >= 48 and b <= 57:\n        return Ok(b - 48)\n    return Err(Invalid(\"bad\"))\n\ndef sum2(s: String) -> Result[Int, Error]:\n    let a = parse_digit(s, 0)?\n    let b = parse_digit(s, 1)?\n    return Ok(a + b)\n\ndef report(r: Result[Int, Error]) -> String:\n    return match r:\n        case Ok(n): str(n)\n        case Err(e): \"err\"\n\nprint(report(sum2(\"34\")))\nprint(report(sum2(\"3x\")))\nprint(report(sum2(\"xy\")))\n",
         );
         assert_eq!(out, "7\nerr\nerr\n");
     }
@@ -1568,7 +1568,7 @@ mod codegen_tests {
     fn try_operator_propagates_option() {
         // `expr?` on an Option yields Some's payload or returns None early.
         let (_, out) = run_src(
-            "fn first(s: String) -> Option[Int]:\n    if len(s) > 0:\n        return Some(byte_at(s, 0))\n    return None\n\nfn both(a: String, b: String) -> Option[Int]:\n    let x = first(a)?\n    let y = first(b)?\n    return Some(x + y)\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): str(v)\n        case None: \"none\"\n\nprint(show(both(\"A\", \"B\")))\nprint(show(both(\"A\", \"\")))\n",
+            "def first(s: String) -> Option[Int]:\n    if len(s) > 0:\n        return Some(byte_at(s, 0))\n    return None\n\ndef both(a: String, b: String) -> Option[Int]:\n    let x = first(a)?\n    let y = first(b)?\n    return Some(x + y)\n\ndef show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): str(v)\n        case None: \"none\"\n\nprint(show(both(\"A\", \"B\")))\nprint(show(both(\"A\", \"\")))\n",
         );
         assert_eq!(out, "131\nnone\n");
     }
@@ -1578,7 +1578,7 @@ mod codegen_tests {
         // The error payload propagated by `?` must not leak: repeatedly hitting the error path with a
         // fresh reference payload keeps the heap flat.
         let (vm, _) = run_src(
-            "fn check(s: String) -> Result[Int, Error]:\n    return Err(Invalid(s))\n\nfn use(s: String) -> Result[Int, Error]:\n    let x = check(s)?\n    return Ok(x)\n\nlet i = 0\nwhile i < 60:\n    let r = use(\"row\" + str(i))\n    i = i + 1\n",
+            "def check(s: String) -> Result[Int, Error]:\n    return Err(Invalid(s))\n\ndef use(s: String) -> Result[Int, Error]:\n    let x = check(s)?\n    return Ok(x)\n\nlet i = 0\nwhile i < 60:\n    let r = use(\"row\" + str(i))\n    i = i + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 12,
@@ -1592,7 +1592,7 @@ mod codegen_tests {
         // The prelude Option/Result/Error enums and their methods work end to end, including a
         // method call on a value returned across a function boundary and the Err path.
         let (_, out) = run_src(
-            "fn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn divide(a: Int, b: Int) -> Result[Int, Error]:\n    if b == 0:\n        return Err(Invalid(\"divide by zero\"))\n    return Ok(a / b)\n\nprint(find_digit(\"ab7\").unwrap_or(0))\nprint(find_digit(\"abc\").is_some())\nprint(divide(10, 2).unwrap_or(0))\nprint(divide(10, 0).unwrap_or(-1))\nprint(divide(10, 0).is_err())\n",
+            "def find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\ndef divide(a: Int, b: Int) -> Result[Int, Error]:\n    if b == 0:\n        return Err(Invalid(\"divide by zero\"))\n    return Ok(a / b)\n\nprint(find_digit(\"ab7\").unwrap_or(0))\nprint(find_digit(\"abc\").is_some())\nprint(divide(10, 2).unwrap_or(0))\nprint(divide(10, 0).unwrap_or(-1))\nprint(divide(10, 0).is_err())\n",
         );
         assert_eq!(out, "7\nfalse\n5\n-1\ntrue\n");
     }
@@ -1603,7 +1603,7 @@ mod codegen_tests {
         // method's function id (the id was assigned before the return type was resolved, which
         // registers the method), so calling the function jumped to the method and trapped.
         let (_, out) = run_src(
-            "enum Box[T]:\n    Full(T)\n    Empty\n\n    fn tag(self) -> Int:\n        return match self:\n            case Full(v): 1\n            case Empty: 0\n\nfn make() -> Box[Int]:\n    return Full(9)\n\nlet b = make()\nlet r = match b:\n    case Full(v): v\n    case Empty: 0\nprint(r)\n",
+            "enum Box[T]:\n    Full(T)\n    Empty\n\n    def tag(self) -> Int:\n        return match self:\n            case Full(v): 1\n            case Empty: 0\n\ndef make() -> Box[Int]:\n    return Full(9)\n\nlet b = make()\nlet r = match b:\n    case Full(v): v\n    case Empty: 0\nprint(r)\n",
         );
         assert_eq!(out, "9\n");
     }
@@ -1614,7 +1614,7 @@ mod codegen_tests {
         // so a function can return `Option[Int]` (including a bare `None`) and another can match on
         // an `Option[Int]` parameter.
         let (_, out) = run_src(
-            "fn find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\nfn show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): \"found \" + str(v)\n        case None: \"no digit\"\n\nprint(show(find_digit(\"abc7de\")))\nprint(show(find_digit(\"hello\")))\n",
+            "def find_digit(s: String) -> Option[Int]:\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b >= 48 and b <= 57:\n            return Some(b - 48)\n        i = i + 1\n    return None\n\ndef show(o: Option[Int]) -> String:\n    return match o:\n        case Some(v): \"found \" + str(v)\n        case None: \"no digit\"\n\nprint(show(find_digit(\"abc7de\")))\nprint(show(find_digit(\"hello\")))\n",
         );
         assert_eq!(out, "found 7\nno digit\n");
     }
@@ -1642,7 +1642,7 @@ mod codegen_tests {
         // A reference payload bound in an arm and returned is retained correctly, so repeatedly
         // matching a fresh value keeps the heap flat.
         let (vm, out) = run_src(
-            "enum Msg:\n    Text(String)\n    Empty\n\nfn describe(m: Msg) -> String:\n    return match m:\n        case Text(s): s\n        case Empty: \"empty\"\n\nprint(describe(Text(\"hi\")))\nlet i = 0\nwhile i < 60:\n    let r = describe(Text(\"row\" + str(i)))\n    i = i + 1\n",
+            "enum Msg:\n    Text(String)\n    Empty\n\ndef describe(m: Msg) -> String:\n    return match m:\n        case Text(s): s\n        case Empty: \"empty\"\n\nprint(describe(Text(\"hi\")))\nlet i = 0\nwhile i < 60:\n    let r = describe(Text(\"row\" + str(i)))\n    i = i + 1\n",
         );
         assert_eq!(out, "hi\n");
         assert!(
@@ -1774,7 +1774,7 @@ mod codegen_tests {
         // correctly. Each local depends on the previous, so all stay live to the end, and the
         // returned one is reloaded from the spill table. The chain a{i} = a{i-1} + 1 from a0 = 0
         // yields 129.
-        let mut src = String::from("fn big(x: Int) -> Int:\n    let a0 = x\n");
+        let mut src = String::from("def big(x: Int) -> Int:\n    let a0 = x\n");
         for i in 1..130 {
             src.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
         }
@@ -1787,11 +1787,11 @@ mod codegen_tests {
     fn loop_depths_mark_the_loop_body() {
         use super::loop_depths;
         // A straight-line function has no loop, so every statement is at depth 0.
-        let straight = function_ir("fn f(n: Int) -> Int:\n    let a = n + 1\n    return a\n");
+        let straight = function_ir("def f(n: Int) -> Int:\n    let a = n + 1\n    return a\n");
         assert!(loop_depths(&straight).iter().all(|&d| d == 0));
         // A while loop puts its body at depth 1, so at least one statement is deeper than 0.
         let looped = function_ir(
-            "fn f(n: Int) -> Int:\n    let t = 0\n    let i = 0\n    while i < n:\n        t = t + i\n        i = i + 1\n    return t\n",
+            "def f(n: Int) -> Int:\n    let t = 0\n    let i = 0\n    while i < n:\n        t = t + i\n        i = i + 1\n    return t\n",
         );
         assert!(loop_depths(&looped).iter().any(|&d| d >= 1));
     }
@@ -1805,7 +1805,7 @@ mod codegen_tests {
         use solid_snake_vm::executor::interpreted::implimentation::MAX_REGISTERS;
 
         let capacity = register_resident_capacity(MAX_REGISTERS);
-        let mut src = String::from("fn f(n: Int) -> Int:\n    let a0 = n\n");
+        let mut src = String::from("def f(n: Int) -> Int:\n    let a0 = n\n");
         // A straight-line chain of depth-0 variables, each used once after definition.
         for i in 1..capacity {
             src.push_str(&format!("    let a{i} = a{prev} + 0\n", prev = i - 1));
@@ -1845,7 +1845,7 @@ mod codegen_tests {
         // desync the compiler's idea of where a spilled variable lived from the path actually run,
         // corrupting a value read after the branch. With a fixed per-variable location this is
         // sound. All a{i} equal n, so a129 - a128 is 0 no matter how many spill, on every path.
-        let mut src = String::from("fn f(n: Int) -> Int:\n    let a0 = n\n");
+        let mut src = String::from("def f(n: Int) -> Int:\n    let a0 = n\n");
         for i in 1..130 {
             src.push_str(&format!("    let a{i} = a{prev} + 0\n", prev = i - 1));
         }
@@ -1861,7 +1861,7 @@ mod codegen_tests {
         // spill), then read at the end (forcing a reload) and dropped. If eviction or the drop of an
         // evicted reference mishandled the handle, the string would leak once per call, growing the
         // heap with the loop count. Correct release keeps the working set to one string per call.
-        let mut src = String::from("fn big(x: Int) -> Int:\n    let s = \"ref\"\n    let a0 = x\n");
+        let mut src = String::from("def big(x: Int) -> Int:\n    let s = \"ref\"\n    let a0 = x\n");
         for i in 1..130 {
             src.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
         }
@@ -1878,7 +1878,7 @@ mod codegen_tests {
     fn non_spilling_function_emits_no_spill_table_free() {
         // A function well under the register threshold allocates no spill table, so it must emit no
         // Deallocate: the table is freed only when one was actually allocated.
-        let decoded = decoded_for("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+        let decoded = decoded_for("def add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
         assert!(
             !decoded
                 .iter()
@@ -1898,7 +1898,7 @@ mod codegen_tests {
         let capacity = register_resident_capacity(MAX_REGISTERS);
 
         // A chain of `capacity` variables fits with no spilling.
-        let mut fit = String::from("fn f() -> Int:\n    let a0 = 0\n");
+        let mut fit = String::from("def f() -> Int:\n    let a0 = 0\n");
         for i in 1..capacity {
             fit.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
         }
@@ -1909,7 +1909,7 @@ mod codegen_tests {
         assert!(!plan_fit.needs_spill_table(), "should not spill at capacity");
 
         // Ten more variables force exactly ten slots.
-        let mut over = String::from("fn f() -> Int:\n    let a0 = 0\n");
+        let mut over = String::from("def f() -> Int:\n    let a0 = 0\n");
         for i in 1..(capacity + 10) {
             over.push_str(&format!("    let a{i} = a{prev} + 1\n", prev = i - 1));
         }
@@ -1923,13 +1923,13 @@ mod codegen_tests {
     #[test]
     fn calls_function_and_returns_value() {
         let (vm, _) =
-            run_src("fn add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
+            run_src("def add(a: Int, b: Int) -> Int:\n    return a + b\n\nlet x = add(2, 3)\n");
         assert_eq!(vm.registers().raw[0] as i64, 5);
     }
 
     #[test]
     fn recursive_fibonacci() {
-        let src = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nlet x = fib(10)\n";
+        let src = "def fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nlet x = fib(10)\n";
         let (vm, _) = run_src(src);
         assert_eq!(vm.registers().raw[0] as i64, 55);
     }
@@ -1984,7 +1984,7 @@ mod codegen_tests {
         // A function taking and returning String, concatenating a parameter, run without folding so
         // the concatenation happens at runtime.
         let (_, out) = run_src_no_opt(
-            "fn greet(name: String) -> String:\n    return \"hello \" + name\n\nlet who = \"george\"\nprint(greet(who))\nprint(greet(\"world\"))\n",
+            "def greet(name: String) -> String:\n    return \"hello \" + name\n\nlet who = \"george\"\nprint(greet(who))\nprint(greet(\"world\"))\n",
         );
         assert_eq!(out, "hello george\nhello world\n");
     }
@@ -2003,7 +2003,7 @@ mod codegen_tests {
         // A user type conforming to Display joins the same `str` surface: str(p) routes through the
         // generic bridge to the type's str(self).
         let (_, out) = run_src(
-            "type Point(Display):\n    x: Int\n    y: Int\n\n    fn str(self) -> String:\n        return \"(\" + int_to_str(self.x) + \", \" + int_to_str(self.y) + \")\"\n\nprint(str(Point(3, 4)))\n",
+            "type Point(Display):\n    x: Int\n    y: Int\n\n    def str(self) -> String:\n        return \"(\" + int_to_str(self.x) + \", \" + int_to_str(self.y) + \")\"\n\nprint(str(Point(3, 4)))\n",
         );
         assert_eq!(out, "(3, 4)\n");
     }
@@ -2187,7 +2187,7 @@ mod codegen_tests {
         // params are still live, clobbering them. A register is now freed only at a variable's final
         // Drop, so the fall-through path still reads the correct params.
         let (_, out) = run_src(
-            "fn m(s: String, p: String) -> Int:\n    if len(s) > 100:\n        return 1\n    return len(s) + len(p)\n\nprint(m(\"hi\", \"yo\"))\n",
+            "def m(s: String, p: String) -> Int:\n    if len(s) > 100:\n        return 1\n    return len(s) + len(p)\n\nprint(m(\"hi\", \"yo\"))\n",
         );
         assert_eq!(out, "4\n");
     }
@@ -2199,7 +2199,7 @@ mod codegen_tests {
         // never-freed spill table. The spill decision is now per function, so unrelated iterators
         // are freed and the heap stays flat.
         let (vm, _) = run_src(
-            "fn parse(s: String) -> Int:\n    let result = 0\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b > 47:\n            if b < 58:\n                result = result * 10 + b - 48\n        i = i + 1\n    return result\n\nlet n = 0\nwhile n < 30:\n    for i in range(3):\n        n = n + 1\n",
+            "def parse(s: String) -> Int:\n    let result = 0\n    let i = 0\n    while i < len(s):\n        let b = byte_at(s, i)\n        if b > 47:\n            if b < 58:\n                result = result * 10 + b - 48\n        i = i + 1\n    return result\n\nlet n = 0\nwhile n < 30:\n    for i in range(3):\n        n = n + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 8,
@@ -2384,7 +2384,7 @@ mod codegen_tests {
     #[test]
     fn overload_by_argument_type() {
         let (_, out) = run_src(
-            "fn label(x: Int) -> String:\n    return \"int\"\n\nfn label(x: Bool) -> String:\n    return \"bool\"\n\nprint(label(5))\nprint(label(1 < 2))\n",
+            "def label(x: Int) -> String:\n    return \"int\"\n\ndef label(x: Bool) -> String:\n    return \"bool\"\n\nprint(label(5))\nprint(label(1 < 2))\n",
         );
         assert_eq!(out, "int\nbool\n");
     }
@@ -2394,7 +2394,7 @@ mod codegen_tests {
         // A concrete overload is preferred over a generic of the same name (most-specific wins);
         // other argument types fall back to the generic.
         let (_, out) = run_src(
-            "fn kind(x: Int) -> Int:\n    return 1\n\nfn kind[T](x: T) -> Int:\n    return 0\n\nprint(kind(5))\nprint(kind(1 < 2))\n",
+            "def kind(x: Int) -> Int:\n    return 1\n\ndef kind[T](x: T) -> Int:\n    return 0\n\nprint(kind(5))\nprint(kind(1 < 2))\n",
         );
         assert_eq!(out, "1\n0\n");
     }
@@ -2488,7 +2488,7 @@ mod codegen_tests {
         // Iteration goes through ArrayIter[Point], so the loop variable is typed Point and its method
         // resolves. This is what the generic-iterator path buys over the old index desugar.
         let (_, out) = run_src(
-            "type Point:\n    x: Int\n    y: Int\n\n    fn sum(self) -> Int:\n        return self.x + self.y\n\nlet pts = [Point(1, 2), Point(3, 4)]\nlet t = 0\nfor p in pts:\n    t = t + p.sum()\nprint(t)\n",
+            "type Point:\n    x: Int\n    y: Int\n\n    def sum(self) -> Int:\n        return self.x + self.y\n\nlet pts = [Point(1, 2), Point(3, 4)]\nlet t = 0\nfor p in pts:\n    t = t + p.sum()\nprint(t)\n",
         );
         assert_eq!(out, "10\n");
     }
@@ -2526,7 +2526,7 @@ mod codegen_tests {
     #[test]
     fn if_on_bool_parameter() {
         let (_, out) = run_src(
-            "fn pick(flag: Bool) -> Int:\n    if flag:\n        return 1\n    return 0\n\nprint(pick(1 < 2))\nprint(pick(2 < 1))\n",
+            "def pick(flag: Bool) -> Int:\n    if flag:\n        return 1\n    return 0\n\nprint(pick(1 < 2))\nprint(pick(2 < 1))\n",
         );
         assert_eq!(out, "1\n0\n");
     }
@@ -2535,7 +2535,7 @@ mod codegen_tests {
     fn generic_identity_over_two_types() {
         // One template, two monomorphized instances inferred from the argument types.
         let (_, out) = run_src(
-            "fn id[T](x: T) -> T:\n    return x\n\nprint(id(5))\nprint(id(1 < 2))\n",
+            "def id[T](x: T) -> T:\n    return x\n\nprint(id(5))\nprint(id(1 < 2))\n",
         );
         assert_eq!(out, "5\ntrue\n");
     }
@@ -2543,7 +2543,7 @@ mod codegen_tests {
     #[test]
     fn generic_selects_second_argument() {
         let (_, out) = run_src(
-            "fn second[T](a: T, b: T) -> T:\n    return b\n\nprint(second(10, 20))\n",
+            "def second[T](a: T, b: T) -> T:\n    return b\n\nprint(second(10, 20))\n",
         );
         assert_eq!(out, "20\n");
     }
@@ -2551,7 +2551,7 @@ mod codegen_tests {
     #[test]
     fn generic_bounded_calls_protocol_method() {
         let (_, out) = run_src(
-            "protocol Named:\n    fn name(self) -> String\n\ntype Dog(Named):\n    id: Int\n\n    fn name(self) -> String:\n        return \"dog\"\n\nfn announce[T: Named](x: T) -> String:\n    return x.name()\n\nprint(announce(Dog(7)))\n",
+            "protocol Named:\n    def name(self) -> String\n\ntype Dog(Named):\n    id: Int\n\n    def name(self) -> String:\n        return \"dog\"\n\ndef announce[T: Named](x: T) -> String:\n    return x.name()\n\nprint(announce(Dog(7)))\n",
         );
         assert_eq!(out, "dog\n");
     }
@@ -2561,7 +2561,7 @@ mod codegen_tests {
         // The Box instance of `ignore` drops its reference parameter on return (it is not returned),
         // balancing the call-site retain, so the boxes are freed.
         let (vm, _) = run_src(
-            "type Box:\n    v: Int\n\nfn ignore[T](x: T) -> Int:\n    return 0\n\nlet i = 0\nwhile i < 50:\n    let r = ignore(Box(i))\n    i = i + 1\n",
+            "type Box:\n    v: Int\n\ndef ignore[T](x: T) -> Int:\n    return 0\n\nlet i = 0\nwhile i < 50:\n    let r = ignore(Box(i))\n    i = i + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 4,
@@ -2575,7 +2575,7 @@ mod codegen_tests {
         // One `type Box[T]` template, two monomorphized instances inferred from construction, each
         // dispatching its own `get`.
         let (_, out) = run_src(
-            "type Box[T]:\n    value: T\n\n    fn get(self) -> T:\n        return self.value\n\nprint(Box(42).get())\nprint(Box(\"hi\").get())\n",
+            "type Box[T]:\n    value: T\n\n    def get(self) -> T:\n        return self.value\n\nprint(Box(42).get())\nprint(Box(\"hi\").get())\n",
         );
         assert_eq!(out, "42\nhi\n");
     }
@@ -2607,7 +2607,7 @@ mod codegen_tests {
         // Each File is dropped at the loop body's scope end; conforming to Delete runs `delete` as
         // the finalizer before the object is reclaimed, and the heap still returns to baseline.
         let (vm, out) = run_src(
-            "type File(Delete):\n    id: Int\n\n    fn delete(self):\n        print(\"closing\")\n\nlet i = 0\nwhile i < 3:\n    let f = File(i)\n    i = i + 1\n",
+            "type File(Delete):\n    id: Int\n\n    def delete(self):\n        print(\"closing\")\n\nlet i = 0\nwhile i < 3:\n    let f = File(i)\n    i = i + 1\n",
         );
         assert_eq!(out, "closing\nclosing\nclosing\n");
         assert!(
@@ -2620,7 +2620,7 @@ mod codegen_tests {
     #[test]
     fn protocol_conformance_and_method_call() {
         let (_, out) = run_src(
-            "protocol Shape:\n    fn area(self) -> Int\n\ntype Circle(Shape):\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
+            "protocol Shape:\n    def area(self) -> Int\n\ntype Circle(Shape):\n    r: Int\n\n    def area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
         );
         assert_eq!(out, "9\n");
     }
@@ -2628,7 +2628,7 @@ mod codegen_tests {
     #[test]
     fn extend_adds_inherent_method() {
         let (_, out) = run_src(
-            "type Point:\n    x: Int\n    y: Int\n\nextend Point:\n    fn sum(self) -> Int:\n        return self.x + self.y\n\nlet p = Point(3, 4)\nprint(p.sum())\n",
+            "type Point:\n    x: Int\n    y: Int\n\nextend Point:\n    def sum(self) -> Int:\n        return self.x + self.y\n\nlet p = Point(3, 4)\nprint(p.sum())\n",
         );
         assert_eq!(out, "7\n");
     }
@@ -2636,7 +2636,7 @@ mod codegen_tests {
     #[test]
     fn extend_adds_protocol_conformance() {
         let (_, out) = run_src(
-            "protocol Summable:\n    fn total(self) -> Int\n\ntype Pair:\n    a: Int\n    b: Int\n\nextend Pair(Summable):\n    fn total(self) -> Int:\n        return self.a + self.b\n\nlet p = Pair(10, 5)\nprint(p.total())\n",
+            "protocol Summable:\n    def total(self) -> Int\n\ntype Pair:\n    a: Int\n    b: Int\n\nextend Pair(Summable):\n    def total(self) -> Int:\n        return self.a + self.b\n\nlet p = Pair(10, 5)\nprint(p.total())\n",
         );
         assert_eq!(out, "15\n");
     }
@@ -2644,7 +2644,7 @@ mod codegen_tests {
     #[test]
     fn method_overload_by_arity() {
         let (_, out) = run_src(
-            "type Calc:\n    base: Int\n\n    fn add(self, x: Int) -> Int:\n        return self.base + x\n\n    fn add(self, x: Int, y: Int) -> Int:\n        return self.base + x + y\n\nlet c = Calc(100)\nprint(c.add(5))\nprint(c.add(5, 10))\n",
+            "type Calc:\n    base: Int\n\n    def add(self, x: Int) -> Int:\n        return self.base + x\n\n    def add(self, x: Int, y: Int) -> Int:\n        return self.base + x + y\n\nlet c = Calc(100)\nprint(c.add(5))\nprint(c.add(5, 10))\n",
         );
         assert_eq!(out, "105\n115\n");
     }
@@ -2652,7 +2652,7 @@ mod codegen_tests {
     #[test]
     fn method_overload_by_argument_type() {
         let (_, out) = run_src(
-            "type Tag:\n    n: Int\n\n    fn of(self, x: Int) -> String:\n        return \"int\"\n\n    fn of(self, x: Bool) -> String:\n        return \"bool\"\n\nlet t = Tag(0)\nprint(t.of(1))\nprint(t.of(1 < 2))\n",
+            "type Tag:\n    n: Int\n\n    def of(self, x: Int) -> String:\n        return \"int\"\n\n    def of(self, x: Bool) -> String:\n        return \"bool\"\n\nlet t = Tag(0)\nprint(t.of(1))\nprint(t.of(1 < 2))\n",
         );
         assert_eq!(out, "int\nbool\n");
     }
@@ -2660,7 +2660,7 @@ mod codegen_tests {
     #[test]
     fn method_reads_self_field() {
         let (_, out) = run_src(
-            "type Circle:\n    r: Int\n\n    fn area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
+            "type Circle:\n    r: Int\n\n    def area(self) -> Int:\n        return self.r * self.r\n\nlet c = Circle(3)\nprint(c.area())\n",
         );
         assert_eq!(out, "9\n");
     }
@@ -2670,7 +2670,7 @@ mod codegen_tests {
         // Calling a method passes the receiver as `self`; the call-site retain must be balanced by
         // the callee dropping its `self` parameter, so the boxes are freed and the heap stays small.
         let (vm, _) = run_src(
-            "type Box:\n    v: Int\n\n    fn get(self) -> Int:\n        return self.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = b.get()\n    i = i + 1\n",
+            "type Box:\n    v: Int\n\n    def get(self) -> Int:\n        return self.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = b.get()\n    i = i + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 4,
@@ -2684,7 +2684,7 @@ mod codegen_tests {
         // A free function taking a struct must release it on the return path, balancing the
         // call-site retain, so passing boxes in a loop does not leak.
         let (vm, _) = run_src(
-            "type Box:\n    v: Int\n\nfn first(b: Box) -> Int:\n    return b.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = first(b)\n    i = i + 1\n",
+            "type Box:\n    v: Int\n\ndef first(b: Box) -> Int:\n    return b.v\n\nlet i = 0\nwhile i < 50:\n    let b = Box(i)\n    let x = first(b)\n    i = i + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 4,
@@ -2696,7 +2696,7 @@ mod codegen_tests {
     #[test]
     fn method_takes_extra_argument() {
         let (_, out) = run_src(
-            "type Counter:\n    n: Int\n\n    fn add(self, k: Int) -> Int:\n        return self.n + k\n\nlet c = Counter(10)\nprint(c.add(5))\n",
+            "type Counter:\n    n: Int\n\n    def add(self, k: Int) -> Int:\n        return self.n + k\n\nlet c = Counter(10)\nprint(c.add(5))\n",
         );
         assert_eq!(out, "15\n");
     }
@@ -2741,7 +2741,7 @@ mod codegen_tests {
         // fresh string and passes it to a function that returns early, so a missing release on the
         // taken path would grow the heap with iteration count. A correct release keeps it flat.
         let (vm, _) = run_src(
-            "fn choose(s: String, p: String, n: Int) -> Int:\n    if n > 0:\n        return len(s)\n    return len(s) + len(p)\n\nlet k = 0\nwhile k < 60:\n    let a = \"row\" + str(k)\n    let r = choose(a, a, k)\n    k = k + 1\n",
+            "def choose(s: String, p: String, n: Int) -> Int:\n    if n > 0:\n        return len(s)\n    return len(s) + len(p)\n\nlet k = 0\nwhile k < 60:\n    let a = \"row\" + str(k)\n    let r = choose(a, a, k)\n    k = k + 1\n",
         );
         assert!(
             vm.heap_section_count() <= 8,

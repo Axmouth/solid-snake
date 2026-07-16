@@ -2,7 +2,7 @@
 # rather than trapping, and ? propagates errors so the happy path reads top to bottom.
 
 # Parse the decimal digit at index i, or an error.
-fn digit_at(s: String, i: Int) -> Result[Int, Error]:
+def digit_at(s: String, i: Int) -> Result[Int, Error]:
     if i >= len(s):
         return Err(NotFound)
     let b = byte_at(s, i)
@@ -11,13 +11,13 @@ fn digit_at(s: String, i: Int) -> Result[Int, Error]:
     return Ok(b - 48)
 
 # Add the first two digits. Each ? returns early on an error, so no error checking clutters the body.
-fn sum_first_two(s: String) -> Result[Int, Error]:
+def sum_first_two(s: String) -> Result[Int, Error]:
     let a = digit_at(s, 0)?
     let b = digit_at(s, 1)?
     return Ok(a + b)
 
 # Turn a result into a message, matching on the error kind.
-fn describe(r: Result[Int, Error]) -> String:
+def describe(r: Result[Int, Error]) -> String:
     return match r:
         case Ok(n): "sum = " + str(n)
         case Err(e): match e:
@@ -30,7 +30,7 @@ print(describe(sum_first_two("7")))
 print(describe(sum_first_two("2x")))
 
 # Option for a value that may be absent, with unwrap_or for a default.
-fn find_space(s: String) -> Option[Int]:
+def find_space(s: String) -> Option[Int]:
     let i = 0
     while i < len(s):
         if byte_at(s, i) == 32:

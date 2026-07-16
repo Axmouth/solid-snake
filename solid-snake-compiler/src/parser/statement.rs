@@ -81,7 +81,7 @@ fn parse_statement(
             Token::EnumDef => parse_enum_def(stream, ctx).map(Some),
             Token::Protocol => parse_protocol_def(stream, ctx).map(Some),
             Token::Extend => parse_extend_def(stream, ctx).map(Some),
-            Token::Fn => parse_fn_def(stream, ctx).map(Some),
+            Token::Def => parse_fn_def(stream, ctx).map(Some),
             Token::Return => parse_return_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
@@ -423,8 +423,8 @@ fn parse_type_body(
             break;
         }
 
-        // A `fn` line is a method; everything else is a `field: type` line.
-        if matches!(stream.peek().map(|t| t.node), Some(Token::Fn)) {
+        // A `def` line is a method; everything else is a `field: type` line.
+        if matches!(stream.peek().map(|t| t.node), Some(Token::Def)) {
             methods.push(parse_fn_def(stream, ctx)?);
             continue;
         }
@@ -567,7 +567,7 @@ fn parse_enum_body(
             break;
         }
 
-        if matches!(stream.peek().map(|t| t.node), Some(Token::Fn)) {
+        if matches!(stream.peek().map(|t| t.node), Some(Token::Def)) {
             methods.push(parse_fn_def(stream, ctx)?);
             continue;
         }
@@ -693,7 +693,7 @@ fn parse_method_sig(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
 ) -> ParseResult<MethodSig> {
-    let fn_span = stream.expect(&Token::Fn)?;
+    let fn_span = stream.expect(&Token::Def)?;
     let (name, _) = expect_identifier(stream, "method name")?;
     stream.expect(&Token::LParen)?;
     let params = parse_params(stream, ctx)?;
@@ -811,7 +811,7 @@ fn parse_fn_def(
     ctx: &mut ParseContext,
 ) -> ParseResult<ASTNodeContainer> {
     let id = ctx.next_id();
-    let fn_span = stream.expect(&Token::Fn)?;
+    let fn_span = stream.expect(&Token::Def)?;
     let (name, _) = expect_identifier(stream, "function name")?;
 
     let type_params = parse_type_params(stream, ctx)?;
@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn parses_generic_protocol_header() {
-        let nodes = parse_src("protocol Iterator[T]:\n    fn next(self) -> T\n");
+        let nodes = parse_src("protocol Iterator[T]:\n    def next(self) -> T\n");
         let params = nodes
             .iter()
             .find_map(|n| match &n.node {

@@ -29,7 +29,7 @@ parameters, corrupted a parameter used on another return path. It was a use-afte
 a leak.
 
 ```
-fn m(s: String, p: String) -> Int:
+def m(s: String, p: String) -> Int:
     if len(s) > 100:      # branch not taken
         return 1
     return len(s) + len(p)   # trapped: NullPointerException
@@ -115,7 +115,7 @@ grows without bound instead of staying flat).
 
 ```
 # This function is never called, yet its presence makes the loop below leak its iterators.
-fn parse(s: String) -> Int:
+def parse(s: String) -> Int:
     let result = 0
     let i = 0
     while i < len(s):

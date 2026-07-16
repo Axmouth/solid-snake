@@ -97,7 +97,7 @@ value and a success flag (a dedicated register or status), and a thin prelude wr
 into a `Result`. So the low-level flag stays hidden and the language surface is always `Result`:
 
 ```
-fn read_file(path: String) -> Result[String, Error]:
+def read_file(path: String) -> Result[String, Error]:
     # __read_file (builtin) yields (flag, contents); the wrapper builds Ok/Err
 ```
 
@@ -173,7 +173,7 @@ Reference payloads get traced descriptors for free via the struct path. Test
 3. Parser: `parse_enum_def` in `parser/statement.rs` mirroring `parse_typedef_stmt` (`~353`): name,
    `parse_type_params`, optional `parse_conformance_list`, then a variant block. One variant per
    indented line: `Name` (unit) or `Name(T, U)` (tuple). Reuse the payload-type parsing from
-   `typing.rs parse_enum_body` (`~236`) or `parse_type`. An `fn` line in the body is a method
+   `typing.rs parse_enum_body` (`~236`) or `parse_type`. An `def` line in the body is a method
    (reuse `parse_fn_def`). Dispatch from `parse_statement` on the new keyword.
 4. Registration (`collect_enum_decls`, new, called next to `collect_struct_decls` in
    `analyze_ast_with_opts`): for a non-generic enum, for each variant allocate a struct-like layout
@@ -344,7 +344,7 @@ Original notes follow.
    trapping.
 2. Add the mechanism VM-side (a status register or a second return slot) and a compiler intrinsic
    name convention (e.g. `__fallible_*`).
-3. Prelude wrapper pattern: `fn read_file(path) -> Result[String, Error]:` calls the raw builtin,
+3. Prelude wrapper pattern: `def read_file(path) -> Result[String, Error]:` calls the raw builtin,
    reads the flag, and returns `Ok(value)` or `Err(Error.NotFound)` (mapping flag/code to an `Error`
    variant). This keeps the flag hidden and the surface `Result`.
 4. First real consumer is file I/O (see `plans/FILE_IO.md`).

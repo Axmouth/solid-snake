@@ -2,7 +2,7 @@
 # content with `==`/`!=`. Run with `--no-opt` to exercise the runtime paths (otherwise constant
 # expressions fold at compile time). Strings are reference counted like every other heap value.
 
-fn greet(name: String) -> String:
+def greet(name: String) -> String:
     return "hello " + name
 
 let who = "world"

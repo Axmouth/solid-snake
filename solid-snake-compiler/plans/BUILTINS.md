@@ -5,7 +5,7 @@ LOWERING.md.
 
 ## The need
 
-The language can define and call functions (`fn`, `CallFn`, the function registry), but it has
+The language can define and call functions (`def`, `CallFn`, the function registry), but it has
 no way to reach VM capabilities that are not expressible in the surface language: printing,
 length, allocation, conversions. These are builtins. The first is `print`.
 
@@ -33,7 +33,7 @@ intrinsic node names exactly which capability is used.
 Surface: `print(x)` as an expression statement. Two prerequisites beyond the intrinsic itself:
 
 1. Expression statements. The parser currently allows only `let`, assignment, `if`, `while`,
-   `fn`, `return`, and control keywords as statements, so a bare call does not parse. Add an
+   `def`, `return`, and control keywords as statements, so a bare call does not parse. Add an
    expression-statement form (parse an expression, and if it is not followed by `=`, it is a
    statement evaluated for effect). A user-function call used as a statement lowers to a normal
    `Call` with a discarded destination.
@@ -91,7 +91,7 @@ builtins to come:
   errors-as-values and the status register stays hidden:
 
   ```
-  fn parse_int(s: String) -> Result[Int, Error]:
+  def parse_int(s: String) -> Result[Int, Error]:
       let value = __parse_int(s)
       if __status() == 0:
           return Ok(value)

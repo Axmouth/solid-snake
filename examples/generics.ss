@@ -1,9 +1,9 @@
 # Generic functions: one definition reused across concrete types, inferred from the arguments.
 
-fn id[T](x: T) -> T:
+def id[T](x: T) -> T:
     return x
 
-fn second[T](a: T, b: T) -> T:
+def second[T](a: T, b: T) -> T:
     return b
 
 print(id(42))

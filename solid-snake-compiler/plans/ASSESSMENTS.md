@@ -75,7 +75,7 @@ this).
 
 The design is now settled and lives in `plans/DECORATORS.md`. That doc is the reference; the notes below
 are the earlier assessment that led to it, kept for the reasoning. Verdict in short: a reserved
-`@intrinsic.builtin("symbol")` binding (symbol optional, defaults to the fn name, symbol not number) with
+`@intrinsic.builtin("symbol")` binding (symbol optional, defaults to the function name, symbol not number) with
 a required `...` stub body, plus a flat `@name` family for user hints, doing this before the file and TCP
 builtins.
 
@@ -86,7 +86,7 @@ declarations) states that the body is not implemented in this block.
 
 Why it matters: today builtins are bound through a hardcoded `Builtin::from_name` table in the
 compiler. Decorators would move the binding into prelude source
-(`@builtin(id = 25)` on `fn __parse_int(s: String) -> Int`), making the prelude self-describing and
+(`@builtin(id = 25)` on `def __parse_int(s: String) -> Int`), making the prelude self-describing and
 the compiler table generic. The same mechanism generalizes to later needs: `@inline` hints, `@test`,
 ABI/extern declarations for AOT, optimization pragmas.
 

@@ -865,7 +865,7 @@ impl ASTNode {
                     None => String::new(),
                 };
                 format!(
-                    "{}fn {}{}({}){}:\n{}",
+                    "{}def {}{}({}){}:\n{}",
                     indentation,
                     name,
                     generics,
@@ -934,8 +934,8 @@ impl ASTNode {
                             .collect::<Vec<_>>()
                             .join(", ");
                         match &m.ret {
-                            Some(ret) => format!("{}    fn {}({}) -> {}", indentation, m.name, params, ret),
-                            None => format!("{}    fn {}({})", indentation, m.name, params),
+                            Some(ret) => format!("{}    def {}({}) -> {}", indentation, m.name, params, ret),
+                            None => format!("{}    def {}({})", indentation, m.name, params),
                         }
                     })
                     .collect::<Vec<_>>()

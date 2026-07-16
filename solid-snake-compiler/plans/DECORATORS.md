@@ -8,7 +8,7 @@ be built without re-deriving it, and is meant to be read cold.
 ## Why
 
 Today a builtin is four parallel Rust tables in `intermediate_pass1.rs`: `from_name`, `name`, `arity`,
-and `ret_type`. Three of those restate what the prelude signature already says. `fn __parse_int(s:
+and `ret_type`. Three of those restate what the prelude signature already says. `def __parse_int(s:
 String) -> Int` already carries the name, argument count, argument types, and return type. The only fact
 the compiler cannot read off the parsed declaration is which native implementation the function binds to.
 So the decorator payload is tiny, and the win is concrete: the four tables collapse to one map from an
@@ -55,18 +55,18 @@ The symbol defaults to the function's own name, with an optional string override
 name and the ABI symbol should differ.
 
 ```
-@intrinsic.builtin                    # symbol = the fn's own name
-fn __parse_int(s: String) -> Int:
+@intrinsic.builtin                    # symbol = the function's own name
+def __parse_int(s: String) -> Int:
     ...
 
 @intrinsic.builtin("parse_int")       # explicit override when they should differ
-fn __parse_int(s: String) -> Int:
+def __parse_int(s: String) -> Int:
     ...
 ```
 
 ## The stub body
 
-A function signature with nothing under it is not allowed, so that every `fn` still opens a block and no
+A function signature with nothing under it is not allowed, so that every `def` still opens a block and no
 declaration reads as unfinished. An intrinsic therefore needs a body line that means the implementation
 lives out of band, and that line is `...`.
 
@@ -104,8 +104,8 @@ over the tcp primitives.
 ## End to end shape
 
 ```
-@intrinsic.builtin("parse_int")   # symbol optional, defaults to the fn name
-fn __parse_int(s: String) -> Int:
+@intrinsic.builtin("parse_int")   # symbol optional, defaults to the function name
+def __parse_int(s: String) -> Int:
     ...                            # required stub body, pairs with the binding
 ```
 
@@ -116,12 +116,12 @@ Front end (`solid-snake-compiler/src/parser`):
 - Lex a decorator line: `@`, a dotted name, an optional `( args )` with positional-then-`key = value`
   arguments in the Python style, so future intrinsics such as `@intrinsic.extern("write", abi = "c")`
   parse without a grammar change.
-- Allow a `fn` to carry one or more decorator lines above it, and allow a decorated `fn` whose sole body
+- Allow a `def` to carry one or more decorator lines above it, and allow a decorated `def` whose sole body
   statement is `...`.
-- Reject an undecorated `...` body and reject a decorated `fn` with a real body.
+- Reject an undecorated `...` body and reject a decorated `def` with a real body.
 
 Declaration collection (`intermediate_pass1.rs`, where `from_name` is consulted at `~4630` and `~5089`):
-- Read `@intrinsic.builtin` during the declaration pass. Resolve its symbol (override or the fn name) to
+- Read `@intrinsic.builtin` during the declaration pass. Resolve its symbol (override or the function name) to
   a `BuiltinFn` through one symbol-to-opcode map, replacing `from_name` and its `name` / `arity` /
   `ret_type` companions. Arity and return type come from the parsed signature.
 - Treat an unknown decorator as an error for now. No user macro or attribute system is built here. The

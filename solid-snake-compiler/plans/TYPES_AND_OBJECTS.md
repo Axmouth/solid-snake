@@ -142,13 +142,13 @@ dynamic dispatch (a heterogeneous collection of different implementers).
 
 ```text
 interface Shape:
-    fn area(self) -> Float
+    def area(self) -> Float
 
 type Circle:
     r: Float
 
 impl Shape for Circle:
-    fn area(self) -> Float:
+    def area(self) -> Float:
         return 3.14159 * self.r * self.r
 ```
 
@@ -168,7 +168,7 @@ as the `self` argument.
 
 ### Interfaces and generics are intertwined
 
-Static polymorphism needs generics (a function `fn largest[T: Ord](items: ...)`). Full generics
+Static polymorphism needs generics (a function `def largest[T: Ord](items: ...)`). Full generics
 are a large feature (monomorphization or dictionary passing). Recommendation: start with concrete
 interfaces and methods (no type parameters), which already enables `impl` blocks and method calls,
 then add bounded generics as a following step. This keeps each step shippable.
@@ -179,10 +179,10 @@ Define iteration through an interface so it generalizes across arrays, ranges, a
 
 ```text
 interface Iterator:
-    fn next(self) -> Option[Item]
+    def next(self) -> Option[Item]
 
 interface Iterable:
-    fn iter(self) -> some Iterator
+    def iter(self) -> some Iterator
 ```
 
 `for x in xs:` then desugars to: get an iterator from `xs`, loop calling `next`, bind `x`, stop on

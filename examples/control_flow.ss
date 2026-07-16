@@ -1,4 +1,4 @@
-fn classify(n: Int) -> Int:
+def classify(n: Int) -> Int:
     if n < 0:
         return 0 - 1
     elif n == 0:

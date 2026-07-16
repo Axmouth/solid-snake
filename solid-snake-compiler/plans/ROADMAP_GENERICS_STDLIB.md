@@ -68,10 +68,10 @@ The prerequisite for formatting and most of the standard library.
   `str` on top of them (A4). Medium.
 - **A4. A unified `str` surface, over the builtins.** The user-facing conversion is a single name,
   not three. Two layers, both in the language:
-  - Overloaded `str(x)` in the prelude for the scalars, each calling its builtin: `fn str(x: Int) ->
-    String`, `fn str(x: Float) -> String`, `fn str(x: Bool) -> String`, and `fn str(x: String) ->
+  - Overloaded `str(x)` in the prelude for the scalars, each calling its builtin: `def str(x: Int) ->
+    String`, `def str(x: Float) -> String`, `def str(x: Bool) -> String`, and `def str(x: String) ->
     String` (identity). This reuses the overload table, so `str(anything scalar)` resolves by type.
-  - A `Display` (or `Show`) protocol, `fn str(self) -> String`, so user types participate in the same
+  - A `Display` (or `Show`) protocol, `def str(self) -> String`, so user types participate in the same
     surface by implementing `str(self)`. The scalar `str` overloads are the built-in conformances
     that call the builtins; a struct's `str(customValue)` resolves to its method. This is the
     "shared protocol that calls builtins" shape: the protocol is the extensible face, the builtins
@@ -131,7 +131,7 @@ Approach, building on the existing overload machinery:
   methods.
 - Allow user-defined constructor overloads under the type name, resolved by argument types. A
   convenience constructor ultimately calls the implicit all-fields constructor to build the object
-  (for example `fn Point(r: Float) -> Point: return Point(r, r)`, where the inner call resolves to
+  (for example `def Point(r: Float) -> Point: return Point(r, r)`, where the inner call resolves to
   the field constructor keyed by `(Float, Float)`).
 - Resolution picks the overload whose parameter types match the call, exactly as elsewhere. A user
   constructor whose argument types collide with the field constructor is ambiguous and rejected.

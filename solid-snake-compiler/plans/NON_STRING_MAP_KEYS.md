@@ -20,10 +20,10 @@ the key type must satisfy:
 
 ```
 protocol Hash:
-    fn hash(self) -> Int
+    def hash(self) -> Int
 
 protocol Eq:
-    fn eq(self, other: Self) -> Bool
+    def eq(self, other: Self) -> Bool
 ```
 
 - **Int keys (first step, no user protocols needed):** an `Int` key is stored inline in the entry's

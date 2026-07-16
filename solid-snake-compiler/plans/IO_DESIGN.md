@@ -161,7 +161,7 @@ match executor.network.recv_nb(conn, max) {          // Real / Virtual / Denied
 type Connection:
     handle: Int
 
-    fn read(self, max: Int) -> Result[String, Error]:
+    def read(self, max: Int) -> Result[String, Error]:
         while true:
             let data = __tcp_recv(self.handle, max)
             let s = __status()
@@ -172,15 +172,15 @@ type Connection:
             else:
                 return Err(Invalid("recv"))
 
-    fn write(self, data: String) -> Result[Int, Error]:
+    def write(self, data: String) -> Result[Int, Error]:
         ... same poll-then-send loop ...
 
-    fn close(self):
+    def close(self):
         __tcp_close(self.handle)
 
 type Listener:
     handle: Int
-    fn accept(self) -> Result[Connection, Error]:
+    def accept(self) -> Result[Connection, Error]:
         while true:
             let h = __tcp_accept(self.handle)
             let s = __status()
@@ -188,7 +188,7 @@ type Listener:
             if s == 1: __poll(self.handle, 0 - 1)
             else: return Err(Invalid("accept"))
 
-fn listen(port: Int) -> Result[Listener, Error]:
+def listen(port: Int) -> Result[Listener, Error]:
     let h = __tcp_listen(port)
     if __status() == 0:
         return Ok(Listener(h))
@@ -198,14 +198,14 @@ fn listen(port: Int) -> Result[Listener, Error]:
 ### User code (a sample program, all language) — blocking-looking
 
 ```
-fn handle(conn: Connection) -> Result[Int, Error]:
+def handle(conn: Connection) -> Result[Int, Error]:
     let request = conn.read(4096)?          # blocking-looking; ? bails on error
     let response = build_response(request)  # pure string/Bytes work, no I/O primitives
     let n = conn.write(response)?
     conn.close()
     return Ok(n)
 
-fn main():
+def main():
     match listen(8080):
         case Ok(server):
             while true:
@@ -332,7 +332,7 @@ The switch does not even need to be an instruction. Builtins already mutate exec
 (`last_status`), and a builtin can swap the live context and set the pc, after which dispatch simply
 continues in the resumed context. The plausible entire VM surface is therefore two builtins:
 
-- `__ctx_new(fn) -> id` — allocate a context entering `fn`, in a context table on the executor.
+- `__ctx_new(f) -> id` — allocate a context entering the function `f`, in a context table on the executor.
 - `__ctx_switch(id)` — save the current context, continue the target. Symmetric: no resume/yield
   pair, no parent links. "Yield" is just switching to the scheduler's context, whose id the userland
   scheduler tracks itself.

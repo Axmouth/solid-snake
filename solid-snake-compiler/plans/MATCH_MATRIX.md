@@ -20,7 +20,7 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 | --- | --- | --- |
 | Non-generic enum | done | |
 | Generic enum instance (`Option[Int]`) | done | The scrutinee must resolve to a concrete instance. |
-| Generic-enum function parameter (`fn f(o: Option[Int])`) | done | Signature generics are now monomorphized. |
+| Generic-enum function parameter (`def f(o: Option[Int])`) | done | Signature generics are now monomorphized. |
 | Returning a generic enum (`-> Option[Int]`, including `return None`) | done | |
 | Literal switch on `Int` / `String` / `Bool` (match on a non-enum) | planned | Only enums today; a non-enum scrutinee errors. |
 
@@ -64,7 +64,7 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 
 - **Generic types in function signatures — FIXED.** `resolve_declared_type` now runs over function
   parameter and return types (in `collect_function_decls`, `lower_function_unit`, and `def_link_name`
-  via a read-only `mangle_declared_type`), so `fn f(o: Option[Int]) -> Result[Int, E]` monomorphizes
+  via a read-only `mangle_declared_type`), so `def f(o: Option[Int]) -> Result[Int, E]` monomorphizes
   its signature. Matching on a generic-enum parameter and returning a generic enum (including a bare
   `return None`, hinted by the resolved return type) both work. This unblocks the natural
   `Result`/`Option`-returning-function style for Phase 4/5.

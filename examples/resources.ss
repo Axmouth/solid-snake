@@ -4,7 +4,7 @@
 type Connection(Delete):
     id: Int
 
-    fn delete(self):
+    def delete(self):
         print("closing connection", self.id)
 
 let i = 1

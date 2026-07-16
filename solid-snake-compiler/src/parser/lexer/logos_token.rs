@@ -111,8 +111,8 @@ pub enum LogosToken<'source> {
     Break,
     #[token("continue", word_callback)]
     Continue,
-    #[token("fn", word_callback)]
-    Fn,
+    #[token("def", word_callback)]
+    Def,
     #[token("return", word_callback)]
     Return,
     #[token("type", word_callback)]

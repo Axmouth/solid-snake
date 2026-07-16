@@ -4,28 +4,28 @@
 # An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
 # loops on `has_next`/`next`. The element type is Int for now, pending generic protocols.
 protocol Iterator:
-    fn has_next(self) -> Bool
-    fn next(self) -> Int
+    def has_next(self) -> Bool
+    def next(self) -> Int
 
 type Range(Iterator):
     cur: Int
     stop: Int
 
-    fn iter(self) -> Range:
+    def iter(self) -> Range:
         return Range(self.cur, self.stop)
 
-    fn has_next(self) -> Bool:
+    def has_next(self) -> Bool:
         return self.cur < self.stop
 
-    fn next(self) -> Int:
+    def next(self) -> Int:
         let value = self.cur
         self.cur = self.cur + 1
         return value
 
-fn range(n: Int) -> Range:
+def range(n: Int) -> Range:
     return Range(0, n)
 
-fn range(start: Int, stop: Int) -> Range:
+def range(start: Int, stop: Int) -> Range:
     return Range(start, stop)
 
 # The `str` conversion: one surface over every value. The scalar overloads call the low-level
@@ -33,21 +33,21 @@ fn range(start: Int, stop: Int) -> Range:
 # its own `str(self)`. `str(x)` on such a type routes through the generic overload to `x.str()`, so
 # the same call works for built-in and user types alike.
 protocol Display:
-    fn str(self) -> String
+    def str(self) -> String
 
-fn str(x: Int) -> String:
+def str(x: Int) -> String:
     return int_to_str(x)
 
-fn str(x: Float) -> String:
+def str(x: Float) -> String:
     return float_to_str(x)
 
-fn str(x: Bool) -> String:
+def str(x: Bool) -> String:
     return bool_to_str(x)
 
-fn str(x: String) -> String:
+def str(x: String) -> String:
     return x
 
-fn str[T: Display](x: T) -> String:
+def str[T: Display](x: T) -> String:
     return x.str()
 
 # Iterators over the built-in collections, parameterized by element type. `for x in arr` and
@@ -57,10 +57,10 @@ type ArrayIter[T]:
     seq: Array[T]
     idx: Int
 
-    fn has_next(self) -> Bool:
+    def has_next(self) -> Bool:
         return self.idx < len(self.seq)
 
-    fn next(self) -> T:
+    def next(self) -> T:
         let value = self.seq[self.idx]
         self.idx = self.idx + 1
         return value
@@ -69,10 +69,10 @@ type ListIter[T]:
     seq: List[T]
     idx: Int
 
-    fn has_next(self) -> Bool:
+    def has_next(self) -> Bool:
         return self.idx < len(self.seq)
 
-    fn next(self) -> T:
+    def next(self) -> T:
         let value = self.seq[self.idx]
         self.idx = self.idx + 1
         return value
@@ -81,11 +81,11 @@ type ListIter[T]:
 # text such as an HTTP request or a config file.
 
 # The one-character string at index `i`.
-fn char_at(s: String, i: Int) -> String:
+def char_at(s: String, i: Int) -> String:
     return substring(s, i, i + 1)
 
 # Parse a decimal integer, honoring a leading `-`. Non-digit characters are skipped.
-fn str_to_int(s: String) -> Int:
+def str_to_int(s: String) -> Int:
     let sign = 1
     let i = 0
     if len(s) > 0:
@@ -101,14 +101,14 @@ fn str_to_int(s: String) -> Int:
     return sign * result
 
 # Whether `s` begins with `prefix`.
-fn starts_with(s: String, prefix: String) -> Bool:
+def starts_with(s: String, prefix: String) -> Bool:
     let result = false
     if len(prefix) <= len(s):
         result = substring(s, 0, len(prefix)) == prefix
     return result
 
 # The index of the first occurrence of the one-character `c`, or -1 if absent.
-fn index_of(s: String, c: String) -> Int:
+def index_of(s: String, c: String) -> Int:
     let found = 0 - 1
     let i = 0
     while i < len(s):
@@ -119,7 +119,7 @@ fn index_of(s: String, c: String) -> Int:
     return found
 
 # Split `s` on each occurrence of the one-character separator `sep`, returning the pieces.
-fn split(s: String, sep: String) -> List[String]:
+def split(s: String, sep: String) -> List[String]:
     let parts: List[String] = list()
     let start = 0
     let i = 0
@@ -132,7 +132,7 @@ fn split(s: String, sep: String) -> List[String]:
     return parts
 
 # Read one line of input and parse it as an integer.
-fn read_int() -> Int:
+def read_int() -> Int:
     return str_to_int(read_line())
 
 # Errors-as-values. `Option[T]` is a value that may be absent; `Result[T, E]` is a value or an error.
@@ -144,18 +144,18 @@ enum Option[T]:
     Some(T)
     None
 
-    fn is_some(self) -> Bool:
+    def is_some(self) -> Bool:
         return match self:
             case Some(v): true
             case None: false
 
-    fn is_none(self) -> Bool:
+    def is_none(self) -> Bool:
         return match self:
             case Some(v): false
             case None: true
 
     # The contained value, or `fallback` when absent.
-    fn unwrap_or(self, fallback: T) -> T:
+    def unwrap_or(self, fallback: T) -> T:
         return match self:
             case Some(v): v
             case None: fallback
@@ -164,18 +164,18 @@ enum Result[T, E]:
     Ok(T)
     Err(E)
 
-    fn is_ok(self) -> Bool:
+    def is_ok(self) -> Bool:
         return match self:
             case Ok(v): true
             case Err(e): false
 
-    fn is_err(self) -> Bool:
+    def is_err(self) -> Bool:
         return match self:
             case Ok(v): false
             case Err(e): true
 
     # The success value, or `fallback` when this is an error.
-    fn unwrap_or(self, fallback: T) -> T:
+    def unwrap_or(self, fallback: T) -> T:
         return match self:
             case Ok(v): v
             case Err(e): fallback
@@ -189,7 +189,7 @@ enum Error:
 # when the input is not a valid integer. The first user of the fallible-builtin convention: the native
 # `__parse_int` sets a recoverable status that `__status()` reads, and this wrapper turns it into a
 # Result. Fallible file and network builtins will follow the same shape.
-fn parse_int(s: String) -> Result[Int, Error]:
+def parse_int(s: String) -> Result[Int, Error]:
     let value = __parse_int(s)
     if __status() == 0:
         return Ok(value)

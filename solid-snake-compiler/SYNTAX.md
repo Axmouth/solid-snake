@@ -102,7 +102,7 @@ Where uncertain:
 
 | Category | Words |
 |:---|:---|
-| Control flow | `if`, `elif`, `else`, `for`, `while`, `break`, `continue`, `return`, `match`, `case`, `import`, `fn` |
+| Control flow | `if`, `elif`, `else`, `for`, `while`, `break`, `continue`, `return`, `match`, `case`, `import`, `def` |
 | Error handling | `?` operator |
 | Parallelism | `parallel` (modifier keyword) |
 | Ownership | `mut` (mutable variable hint) |
@@ -129,7 +129,7 @@ Where uncertain:
 
 | Construct | Syntax Example | Notes |
 |:---|:---|:---|
-| Function definition | `fn name(args) -> ReturnType:` | Always need type signature (even if inferred) |
+| Function definition | `def name(args) -> ReturnType:` | Always need type signature (even if inferred) |
 | Import | `import module_name` | Simple, Pythonic |
 | Class/Interface | TBD ("interface" for now, traits later) | |
 | Constant | `const NAME = value` | |

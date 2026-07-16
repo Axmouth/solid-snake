@@ -40,7 +40,7 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
                     LogosToken::While => Token::While,
                     LogosToken::Break => Token::Break,
                     LogosToken::Continue => Token::Continue,
-                    LogosToken::Fn => Token::Fn,
+                    LogosToken::Def => Token::Def,
                     LogosToken::Return => Token::Return,
                     LogosToken::Arrow => Token::Arrow,
                     LogosToken::TypeDef => Token::TypeDef,
@@ -576,7 +576,7 @@ x = x + 1
         assert_eq!(tokens, vec![expected]);
     }
 
-    #[test_case("fn", Token::Fn)]
+    #[test_case("def", Token::Def)]
     #[test_case("return", Token::Return)]
     #[test_case("->", Token::Arrow)]
     fn test_function_tokens(input: &str, expected: Token) {

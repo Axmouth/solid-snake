@@ -6,7 +6,7 @@ type Point(Display):
     x: Int
     y: Int
 
-    fn str(self) -> String:
+    def str(self) -> String:
         return "(" + int_to_str(self.x) + ", " + int_to_str(self.y) + ")"
 
 print("int:   " + str(42))

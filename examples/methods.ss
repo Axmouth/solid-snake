@@ -4,14 +4,14 @@ type Point:
     x: Int
     y: Int
 
-    fn sum(self) -> Int:
+    def sum(self) -> Int:
         return self.x + self.y
 
-    fn shifted(self, d: Int) -> Int:
+    def shifted(self, d: Int) -> Int:
         return self.sum() + d
 
 extend Point:
-    fn doubled(self) -> Int:
+    def doubled(self) -> Int:
         return self.sum() + self.sum()
 
 let p = Point(3, 4)

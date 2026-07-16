@@ -1,6 +1,6 @@
 # Generic protocols (Phase C)
 
-Protocols are monomorphic today: `protocol Iterator: fn next(self) -> Int` hardcodes the element type
+Protocols are monomorphic today: `protocol Iterator: def next(self) -> Int` hardcodes the element type
 to `Int` (see `prelude.ss` and its `Iterator.next -> Int` comment), and conformance is checked by
 exact name + parameter types + return type in `check_conformances`. This blocks a protocol whose
 signature depends on a type parameter, e.g. `Iterator[T]` yielding `T`, or a `Container[T]` protocol.
@@ -31,8 +31,8 @@ A protocol may declare type parameters and use them in its method signatures:
 
 ```
 protocol Iterator[T]:
-    fn has_next(self) -> Bool
-    fn next(self) -> T
+    def has_next(self) -> Bool
+    def next(self) -> T
 ```
 
 A conformance reference supplies the arguments: `type Range(Iterator[Int]):`,
@@ -60,7 +60,7 @@ concrete `T` must `conforms` to `Display`.
 4. Generic conformers: when `instantiate_generic_type` (`~2257`) creates `ArrayIter$Int`, substitute
    the conformance args too (`Iterator[T]` -> `Iterator[Int]`) and check conformance for the instance.
 5. Bounds: where a generic parameter has bounds (`T: Display`), check each concrete argument
-   `conforms` to the bound at instantiation (partly done for fn/type generics; extend to protocol
+   `conforms` to the bound at instantiation (partly done for function/type generics; extend to protocol
    bounds).
 6. Iterator generalization: change the prelude `Iterator` to `Iterator[T]` with `next(self) -> T`, and
    `ArrayIter[T]`/`ListIter[T]`/`Range` to conform accordingly. Update the `for` desugar so the loop

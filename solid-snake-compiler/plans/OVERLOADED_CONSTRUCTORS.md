@@ -13,7 +13,7 @@ All paths `solid-snake-compiler/src/`.
 - Overload table: `overloads: HashMap<String, Vec<OverloadEntry>>` (`intermediate_pass1.rs:1259`),
   `OverloadEntry { params, link }` (`:1274`), populated in `collect_function_decls` (`:2099`); first
   occurrence keeps the plain name as link, later ones use `mangle_overload` (`type_system.rs:199`).
-  Call sites match `params == arg_types` (free fn `~3236`, method `~2695`).
+  Call sites match `params == arg_types` (free function `~3236`, method `~2695`).
 - Struct construction: struct-call detection + `StructNew` emit in the `ExprKind::Call` arm
   (`~3058-3104`); arity checked against `struct_layout(name).fields`.
 - Method hoisting: `hoist_methods` (`~1803`) turns a type's methods into `Type.method` overloads.
@@ -26,12 +26,12 @@ Constructors are just functions named after the type, registered as overloads:
 - The **implicit all-fields constructor** is registered as an overload of the type name, with
   `params` = the field types and `link` = a canonical constructor link that lowers to the current
   `StructNew` of all fields. So `Point(1, 2)` resolves through the overload table like any call.
-- A **user constructor** is written in the type body as a specially named method (e.g. `fn new(...)`
+- A **user constructor** is written in the type body as a specially named method (e.g. `def new(...)`
   or an `init`), or as a free function returning the type, and registered as another overload of the
   type name. Its body constructs and returns an instance (it can call the all-fields constructor).
 
 Chosen surface (pick at implementation, kept consistent): user constructors are methods named `init`
-in the type body, `fn init(x: Int): ...` with no explicit `self` result, desugared to a function
+in the type body, `def init(x: Int): ...` with no explicit `self` result, desugared to a function
 returning the type that allocates via the all-fields path and runs the body's field assignments.
 Simpler alternative to start: user constructors are ordinary free functions returning the type,
 registered as overloads of the type name; no new syntax, just allow a function named like a type.

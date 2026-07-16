@@ -287,13 +287,13 @@ mod tests {
 
     #[test]
     fn protocol_without_colon_reports_error() {
-        let msgs = error_messages("protocol P\n    fn a(self) -> Int\n");
+        let msgs = error_messages("protocol P\n    def a(self) -> Int\n");
         assert!(!msgs.is_empty(), "expected a parse error for a protocol with no body");
     }
 
     #[test]
     fn malformed_generic_params_report_error() {
-        let msgs = error_messages("fn f[T(x: T) -> T:\n    return x\n");
+        let msgs = error_messages("def f[T(x: T) -> T:\n    return x\n");
         assert!(!msgs.is_empty(), "expected a parse error for malformed generic params");
     }
 
@@ -370,26 +370,26 @@ mod tests {
 
     #[test]
     fn parse_fn_definition() {
-        let input = "fn add(a: Int, b: Int) -> Int:\n    let c = a\n";
+        let input = "def add(a: Int, b: Int) -> Int:\n    let c = a\n";
         let (out, errors) = parse_and_pretty(input);
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert!(
-            out.contains("fn add(a: Int, b: Int) -> Int:"),
+            out.contains("def add(a: Int, b: Int) -> Int:"),
             "got: {out}"
         );
 
-        let (out, errors) = parse_and_pretty("fn greet():\n    let x = 1\n");
+        let (out, errors) = parse_and_pretty("def greet():\n    let x = 1\n");
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-        assert!(out.contains("fn greet():"), "got: {out}");
+        assert!(out.contains("def greet():"), "got: {out}");
     }
 
     #[test]
     fn parse_return_statement() {
-        let (out, errors) = parse_and_pretty("fn f() -> Int:\n    return 1\n");
+        let (out, errors) = parse_and_pretty("def f() -> Int:\n    return 1\n");
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert!(out.contains("return 1"), "got: {out}");
 
-        let (out, errors) = parse_and_pretty("fn f():\n    return\n");
+        let (out, errors) = parse_and_pretty("def f():\n    return\n");
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
         assert!(out.contains("return"), "got: {out}");
     }

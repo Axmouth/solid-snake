@@ -9,7 +9,7 @@ cold.
 
 ## Motivation
 
-Generic functions already work by monomorphization: `fn id[T](x: T) -> T` is a template instantiated
+Generic functions already work by monomorphization: `def id[T](x: T) -> T` is a template instantiated
 per concrete argument type. Types and protocols are not yet parameterized, so:
 
 - The prelude `Iterator` protocol hardcodes `next(self) -> Int`. Routing a typed array through it

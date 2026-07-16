@@ -58,14 +58,14 @@ Using the fallible-builtin convention (value in R0, success flag in R1; see
 ## Prelude wrappers (the language surface)
 
 ```
-fn read_file(path: String) -> Result[String, Error]:
+def read_file(path: String) -> Result[String, Error]:
     # __read_file yields (flag, contents); map the flag to Ok/Err
     ...
 
-fn write_file(path: String, contents: String) -> Result[Void, Error]:
+def write_file(path: String, contents: String) -> Result[Void, Error]:
     ...
 
-fn file_exists(path: String) -> Bool:
+def file_exists(path: String) -> Bool:
     return __file_exists(path)
 ```
 

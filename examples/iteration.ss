@@ -15,13 +15,13 @@ print("sum 0..9:", total)
 type Countdown(Iterator):
     n: Int
 
-    fn iter(self) -> Countdown:
+    def iter(self) -> Countdown:
         return Countdown(self.n)
 
-    fn has_next(self) -> Bool:
+    def has_next(self) -> Bool:
         return self.n > 0
 
-    fn next(self) -> Int:
+    def next(self) -> Int:
         self.n = self.n - 1
         return self.n + 1
 

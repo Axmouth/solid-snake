@@ -2056,6 +2056,17 @@ mod codegen_tests {
     }
 
     #[test]
+    fn user_intrinsic_binding_lowers_to_builtin() {
+        // A user-declared `@intrinsic.builtin` binds a fresh name to an existing intrinsic symbol
+        // and calls lower straight to the builtin, proving the prelude's own declarations use a
+        // generic mechanism rather than compiler-special names.
+        let (_, out) = run_src(
+            "@intrinsic.builtin(\"byte_at\")\ndef first_byte(s: String, i: Int) -> Int:\n    ...\n\nprint(first_byte(\"A\", 0))\n",
+        );
+        assert_eq!(out, "65\n");
+    }
+
+    #[test]
     fn string_reassign_reads_its_own_old_value() {
         // `s = s + t` (and `s = t + s`) must copy the old bytes before the fresh allocation lands
         // in `s`'s register. Lowering the concat straight into the target used to clobber the

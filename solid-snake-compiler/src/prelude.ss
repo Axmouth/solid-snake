@@ -1,6 +1,58 @@
 # The prelude: library code available to every program, written in Solid Snake itself. Only the
 # syntax that uses it (such as `for`) is compiler-side; the behavior lives here as normal code.
 
+# The native primitive layer. Each declaration binds a name to an intrinsic the compile target
+# implements: the `...` body means the implementation lives out of band, and the symbol (the
+# argument, defaulting to the declared name) is the ABI the target provides. The signature here is
+# the single visible truth for the binding; the compiler checks it against the intrinsic.
+# Everything below this block is ordinary language code over these primitives.
+
+# Read one line from the program's input.
+@intrinsic.builtin
+def read_line() -> String:
+    ...
+
+# Low-level number-to-string conversions returning a fresh string. The `str` overloads call these.
+@intrinsic.builtin
+def int_to_str(x: Int) -> String:
+    ...
+
+@intrinsic.builtin
+def float_to_str(x: Float) -> String:
+    ...
+
+@intrinsic.builtin
+def bool_to_str(x: Bool) -> String:
+    ...
+
+# The raw output primitives: `print` desugars to these over `str`.
+@intrinsic.builtin
+def write_str(s: String):
+    ...
+
+@intrinsic.builtin
+def write_byte(b: Int):
+    ...
+
+# String primitives; higher string operations are built on these below.
+@intrinsic.builtin
+def byte_at(s: String, i: Int) -> Int:
+    ...
+
+@intrinsic.builtin
+def substring(s: String, start: Int, stop: Int) -> String:
+    ...
+
+# The fallible-builtin convention: a fallible intrinsic sets a status (0 ok, 2+ an error code) that
+# `__status()` reads, and a wrapper turns the pair into a Result. `parse_int` below is the pattern.
+@intrinsic.builtin("parse_int")
+def __parse_int(s: String) -> Int:
+    ...
+
+@intrinsic.builtin("status")
+def __status() -> Int:
+    ...
+
 # An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
 # loops on `has_next`/`next`. The element type is Int for now, pending generic protocols.
 protocol Iterator:

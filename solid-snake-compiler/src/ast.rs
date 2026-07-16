@@ -668,13 +668,19 @@ pub enum ASTNode {
     },
     FunctionDef {
         name: String,
-        /// Generic type parameters, `fn largest[T: Ord](...)`. Empty for ordinary functions. A
+        /// Generic type parameters, `def largest[T: Ord](...)`. Empty for ordinary functions. A
         /// generic function is a template: it is instantiated (monomorphized) per concrete type
         /// argument rather than compiled directly.
         type_params: Vec<TypeParam>,
         params: Vec<Param>,
         ret: Option<IntermediateType>,
         body: Vec<ASTNodeContainer>,
+        /// Metadata decorator lines above the declaration (`@intrinsic.builtin("symbol")`). Read
+        /// by the compiler at declaration collection; no runtime semantics.
+        decorators: Vec<Decorator>,
+        /// True when the body is the `...` stub, meaning the implementation lives out of band.
+        /// Valid only together with an intrinsic-binding decorator; `body` is empty when set.
+        is_stub: bool,
     },
     Return(Option<Expr>),
     Continue,
@@ -687,6 +693,27 @@ pub struct StructField {
     pub name: String,
     pub ty: IntermediateType,
     pub span: Span,
+}
+
+/// A metadata decorator line above a declaration: `@name` or `@name(args)`, with a dotted name for
+/// the compiler-reserved namespace (`@intrinsic.builtin`). Decorators carry information to the
+/// compiler and have no runtime behavior; full Python-style runtime decorators would need
+/// first-class functions and are a separate, future feature.
+#[derive(Debug, Clone)]
+pub struct Decorator {
+    /// The dotted name as written, e.g. `intrinsic.builtin` or `inline`.
+    pub name: String,
+    pub args: Vec<DecoratorArg>,
+    pub span: Span,
+}
+
+/// One decorator argument: a positional string literal, or a `key = value` pair kept as raw text.
+/// The grammar accepts both so future decorators (`@intrinsic.extern("write", abi = "c")`) parse
+/// without a change; each decorator validates the shapes it actually supports.
+#[derive(Debug, Clone)]
+pub enum DecoratorArg {
+    Str(String),
+    Named { key: String, value: String },
 }
 
 /// One variant of an `enum`: a name and an ordered tuple payload. An empty payload is a unit
@@ -838,7 +865,31 @@ impl ASTNode {
                 params,
                 ret,
                 body,
+                decorators,
+                is_stub,
             } => {
+                let decoration = decorators
+                    .iter()
+                    .map(|d| {
+                        let args = if d.args.is_empty() {
+                            String::new()
+                        } else {
+                            let rendered = d
+                                .args
+                                .iter()
+                                .map(|a| match a {
+                                    DecoratorArg::Str(s) => format!("{s:?}"),
+                                    DecoratorArg::Named { key, value } => {
+                                        format!("{key} = {value}")
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            format!("({rendered})")
+                        };
+                        format!("{}@{}{}\n", indentation, d.name, args)
+                    })
+                    .collect::<String>();
                 let generics = if type_params.is_empty() {
                     String::new()
                 } else {
@@ -864,14 +915,14 @@ impl ASTNode {
                     Some(t) => format!(" -> {}", t),
                     None => String::new(),
                 };
-                format!(
-                    "{}def {}{}({}){}:\n{}",
-                    indentation,
-                    name,
-                    generics,
-                    params,
-                    ret,
+                let body_text = if *is_stub {
+                    format!("{}    ...\n", indentation)
+                } else {
                     pretty_print_block(body, indent)
+                };
+                format!(
+                    "{}{}def {}{}({}){}:\n{}",
+                    decoration, indentation, name, generics, params, ret, body_text
                 )
             }
             ASTNode::Return(Some(expr)) => format!("{}return {}", indentation, expr.pretty()),

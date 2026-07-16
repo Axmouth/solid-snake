@@ -1,13 +1,13 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-13. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-16. This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state
 
 - Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
   committed, tree clean.
-- Tests green: 298 compiler, 668 VM. Build clean. Adding any VM opcode means re-running
+- Tests green: 312 compiler, 668 VM. Build clean. Adding any VM opcode means re-running
   `cargo run --bin docgen` or the two doc-sync tests fail.
 - When merging to `main`, early verbose commit bodies can be squashed at merge time.
 
@@ -31,16 +31,27 @@ Done on this thread, in order:
   (Ready/Pending plus one `poll` wait primitive), thin non-blocking socket builtins with blocking
   files, a swappable capability backend, a colorless blocking-looking surface (async/await rejected
   for its coloring cost), and green threads later via one language-neutral VM coroutine primitive
-  with the scheduler as userland prelude code.
+  with the scheduler as userland prelude code. Also settled: the host side is a poller not a runtime
+  (mio decided, for Windows), fuel-based preemption with compiler-inserted costed checks, and the
+  minimal VM footprint (two context builtins, everything else userland).
+- **Function keyword migrated to `def`** (was `fn`; clean slate, no alias). Cosmetic backlog lives
+  in `plans/SYNTAX_POLISH.md`.
+- **Metadata decorators built** (`plans/DECORATORS.md`): `@intrinsic.builtin("symbol")` with a
+  required `...` stub body binds a prelude declaration to a native builtin through
+  `Builtin::from_symbol`; the declared signature is validated against the intrinsic so drift is a
+  compile error. Every fixed-signature builtin is now declared in the prelude, and
+  `Builtin::from_name` keeps only the compiler-dispatched intrinsics (`print`, `len`, `push`,
+  `pop`, `set`). Runtime (Python-style) decorators are a separate future feature needing
+  first-class functions.
 
-Next per the plans: file I/O builtins (`plans/FILE_IO.md`), then the non-blocking TCP substrate and
-the blocking `Connection`/`Listener` prelude (`plans/TCP_NETWORKING.md`), then a single-connection
-`examples/web_server.ss`.
+Next per the plans: file I/O builtins (`plans/FILE_IO.md`) binding through `@intrinsic.builtin`,
+then the non-blocking TCP substrate and the blocking `Connection`/`Listener` prelude
+(`plans/TCP_NETWORKING.md`), then a single-connection `examples/web_server.ss`.
 
 Future design work is queued in `plans/ASSESSMENTS.md` (AOT-compilation compatibility ledger,
-compiler decorators for builtin binding, static imports and a parallel front end,
-inlining/unrolling/TCO, refined types, async runtime survey follow-ups). Also noted there in spirit:
-several prelude free functions may become methods once built-in types can be method receivers.
+static imports and a parallel front end, inlining/unrolling/TCO, refined types, async runtime
+survey follow-ups). Also noted there in spirit: several prelude free functions may become methods
+once built-in types can be method receivers.
 
 ## Resume point (current)
 

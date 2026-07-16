@@ -1,5 +1,14 @@
 # Compiler decorators and intrinsic bindings
 
+**Status: BUILT.** Metadata decorators are implemented as designed below: `@intrinsic.builtin` with
+the `...` stub body, symbol resolution through `Builtin::from_symbol`, prelude declarations for every
+fixed-signature builtin, and `from_name` shrunk to the compiler-dispatched intrinsics (`print`,
+`len`, `push`, `pop`, `set`). The declared signature is validated against the intrinsic at
+declaration collection, so drift is a compile error. These are metadata decorators only: they carry
+information to the compiler and have no runtime behavior. Full Python-style runtime decorators
+(`f = decorator(f)`) would need first-class function values and are a separate future feature that
+can reuse this surface syntax; the reserved `@intrinsic.*` namespace will not conflict with it.
+
 A decorator syntax that hands metadata to the compiler rather than doing anything at runtime. The first
 and driving use is binding a prelude function to a native builtin, replacing the hardcoded
 `Builtin::from_name` table with a self-describing prelude. This doc records the settled design so it can

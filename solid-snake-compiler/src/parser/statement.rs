@@ -1,5 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, EnumVariant, Expr, ExprKind, IfGroup, IntermediateType, MatchArm,
+    ASTNode, ASTNodeContainer, Decorator, DecoratorArg, EnumVariant, Expr, ExprKind, IfGroup,
+    IntermediateType, MatchArm,
     MatchArmBody, MatchPattern, MethodSig, Param, Span, StructField, TypeParam, VarName,
 };
 use crate::error_reporting::CompileErrorList;
@@ -81,7 +82,26 @@ fn parse_statement(
             Token::EnumDef => parse_enum_def(stream, ctx).map(Some),
             Token::Protocol => parse_protocol_def(stream, ctx).map(Some),
             Token::Extend => parse_extend_def(stream, ctx).map(Some),
-            Token::Def => parse_fn_def(stream, ctx).map(Some),
+            Token::Def => parse_fn_def(stream, ctx, Vec::new()).map(Some),
+            // Decorator lines annotate the declaration that follows them.
+            Token::At => {
+                let at_span = tok.span;
+                let decorators = parse_decorators(stream, ctx)?;
+                if matches!(stream.peek().map(|t| t.node), Some(Token::Def)) {
+                    parse_fn_def(stream, ctx, decorators).map(Some)
+                } else {
+                    let found = stream
+                        .peek()
+                        .map(|t| t.node.err_display())
+                        .unwrap_or_else(|| "end of input".into());
+                    Err(ParseError::new(
+                        at_span,
+                        format!(
+                            "decorators must be followed by a function declaration, found {found}"
+                        ),
+                    ))
+                }
+            }
             Token::Return => parse_return_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
@@ -282,7 +302,16 @@ fn parse_block(
     ctx: &mut ParseContext,
 ) -> ParseResult<Vec<ASTNodeContainer>> {
     let indent_span = stream.expect(&Token::Indent)?;
+    parse_block_body(stream, ctx, indent_span)
+}
 
+/// The statements of a block whose `Indent` the caller has already consumed (so a caller can peek
+/// past the indent first, as the `...` stub body does). Consumes the closing `Dedent`.
+fn parse_block_body(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+    indent_span: Span,
+) -> ParseResult<Vec<ASTNodeContainer>> {
     // Guard block nesting depth (recursion via parse_statement -> if/while -> parse_block).
     ctx.nested(indent_span, |ctx| {
         let mut items = Vec::new();
@@ -425,7 +454,12 @@ fn parse_type_body(
 
         // A `def` line is a method; everything else is a `field: type` line.
         if matches!(stream.peek().map(|t| t.node), Some(Token::Def)) {
-            methods.push(parse_fn_def(stream, ctx)?);
+            methods.push(parse_fn_def(stream, ctx, Vec::new())?);
+            continue;
+        }
+        if matches!(stream.peek().map(|t| t.node), Some(Token::At)) {
+            let decorators = parse_decorators(stream, ctx)?;
+            methods.push(parse_fn_def(stream, ctx, decorators)?);
             continue;
         }
 
@@ -568,7 +602,12 @@ fn parse_enum_body(
         }
 
         if matches!(stream.peek().map(|t| t.node), Some(Token::Def)) {
-            methods.push(parse_fn_def(stream, ctx)?);
+            methods.push(parse_fn_def(stream, ctx, Vec::new())?);
+            continue;
+        }
+        if matches!(stream.peek().map(|t| t.node), Some(Token::At)) {
+            let decorators = parse_decorators(stream, ctx)?;
+            methods.push(parse_fn_def(stream, ctx, decorators)?);
             continue;
         }
 
@@ -809,6 +848,7 @@ fn parse_return_stmt(
 fn parse_fn_def(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
+    decorators: Vec<Decorator>,
 ) -> ParseResult<ASTNodeContainer> {
     let id = ctx.next_id();
     let fn_span = stream.expect(&Token::Def)?;
@@ -826,7 +866,7 @@ fn parse_fn_def(
         None
     };
 
-    let body = parse_colon_block(stream, ctx)?;
+    let (body, is_stub) = parse_fn_body(stream, ctx)?;
 
     let end = body.last().map(|n| n.span.end).unwrap_or(fn_span.end);
     let span = Span {
@@ -843,10 +883,130 @@ fn parse_fn_def(
             params,
             ret,
             body,
+            decorators,
+            is_stub,
         },
         span,
         statement_id: id,
     })
+}
+
+/// A function body: either an ordinary indented block, or the `...` stub meaning the
+/// implementation lives out of band (valid only with an intrinsic-binding decorator, enforced in
+/// the analysis pass where the pairing can be reported with both spans in hand).
+fn parse_fn_body(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<(Vec<ASTNodeContainer>, bool)> {
+    stream.expect(&Token::Colon)?;
+    stream.expect(&Token::Newline)?;
+    let indent_span = stream.expect(&Token::Indent)?;
+    if consume_if(stream, &Token::Ellipsis).is_some() {
+        skip_newlines(stream);
+        stream.expect(&Token::Dedent)?;
+        skip_newlines(stream);
+        return Ok((Vec::new(), true));
+    }
+    let body = parse_block_body(stream, ctx, indent_span)?;
+    Ok((body, false))
+}
+
+/// Zero or more decorator lines: `@dotted.name` or `@dotted.name(args)`, each ending in a newline,
+/// immediately above the declaration they annotate.
+fn parse_decorators(
+    stream: &mut TokenStream<'_>,
+    _ctx: &mut ParseContext,
+) -> ParseResult<Vec<Decorator>> {
+    let mut decorators = Vec::new();
+    while matches!(stream.peek().map(|t| t.node), Some(Token::At)) {
+        let at_span = stream.expect(&Token::At)?;
+        let (mut name, mut name_span) = expect_identifier(stream, "decorator name")?;
+        while consume_if(stream, &Token::Dot).is_some() {
+            let (part, part_span) = expect_identifier(stream, "decorator name part")?;
+            name.push('.');
+            name.push_str(&part);
+            name_span = part_span;
+        }
+        let args = if consume_if(stream, &Token::LParen).is_some() {
+            let args = parse_decorator_args(stream)?;
+            stream.expect(&Token::RParen)?;
+            args
+        } else {
+            Vec::new()
+        };
+        stream.expect(&Token::Newline)?;
+        decorators.push(Decorator {
+            name,
+            args,
+            span: Span {
+                start: at_span.start,
+                end: name_span.end,
+                line: at_span.line,
+                column: at_span.column,
+            },
+        });
+    }
+    Ok(decorators)
+}
+
+/// Decorator arguments: positional string literals first, then `key = value` pairs whose value is
+/// kept as raw text. Stops at the closing paren without consuming it.
+fn parse_decorator_args(stream: &mut TokenStream<'_>) -> ParseResult<Vec<DecoratorArg>> {
+    /// What the next token holds, copied to owned data so the stream can advance afterwards.
+    enum Head {
+        Str(String),
+        Key(String),
+        Other(Span, String),
+    }
+
+    let mut args = Vec::new();
+    if matches!(stream.peek().map(|t| t.node), Some(Token::RParen)) {
+        return Ok(args);
+    }
+    loop {
+        let head = match stream.peek() {
+            Some(tok) => match tok.node {
+                Token::String(s) => Head::Str(s.to_string()),
+                Token::Identifier(key) => Head::Key(key.to_string()),
+                other => Head::Other(tok.span, other.err_display()),
+            },
+            None => return Err(ParseError::eof("decorator argument")),
+        };
+        match head {
+            Head::Str(s) => {
+                stream.next();
+                args.push(DecoratorArg::Str(s));
+            }
+            Head::Key(key) => {
+                stream.next();
+                stream.expect(&Token::Assign)?;
+                let value = match stream.peek() {
+                    Some(tok) => match tok.node {
+                        Token::String(v) | Token::Identifier(v) | Token::Int(v) => v.to_string(),
+                        other => {
+                            return Err(ParseError::new(
+                                tok.span,
+                                format!("expected a decorator argument value, found {}", other.err_display()),
+                            ));
+                        }
+                    },
+                    None => return Err(ParseError::eof("decorator argument value")),
+                };
+                stream.next();
+                args.push(DecoratorArg::Named { key, value });
+            }
+            Head::Other(span, found) => {
+                return Err(ParseError::new(
+                    span,
+                    format!("expected a string literal or key = value decorator argument, found {found}"),
+                ));
+            }
+        }
+        if consume_if(stream, &Token::Comma).is_none() {
+            break;
+        }
+    }
+    Ok(args)
 }
 
 /// Parse an optional generic parameter list, `[T, U: Ord]`. Each parameter is a name with an

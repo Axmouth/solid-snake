@@ -209,8 +209,15 @@ pub enum LogosToken<'source> {
     Comma,
     #[token(".", word_callback)]
     Dot,
+    /// The stub body of an intrinsic declaration (`...`), meaning the implementation lives out of
+    /// band. Declared as one token so it wins over three `.` by longest match.
+    #[token("...", word_callback)]
+    Ellipsis,
     #[token("?", word_callback)]
     Question,
+    /// Introduces a decorator line (`@intrinsic.builtin(...)`) above a declaration.
+    #[token("@", word_callback)]
+    At,
 
     // Newline and indentation
     #[token("<<INDENT>>", word_callback)]

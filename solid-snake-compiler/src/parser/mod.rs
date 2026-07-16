@@ -384,6 +384,27 @@ mod tests {
     }
 
     #[test]
+    fn parse_decorated_intrinsic_stub() {
+        let input = "@intrinsic.builtin(\"status\")\ndef __status() -> Int:\n    ...\n";
+        let (out, errors) = parse_and_pretty(input);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("@intrinsic.builtin(\"status\")"), "got: {out}");
+        assert!(out.contains("def __status() -> Int:"), "got: {out}");
+        assert!(out.contains("..."), "got: {out}");
+
+        // A bare decorator with no arguments and no parens parses too.
+        let (out, errors) = parse_and_pretty("@intrinsic.builtin\ndef read_line() -> String:\n    ...\n");
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert!(out.contains("@intrinsic.builtin\n"), "got: {out}");
+    }
+
+    #[test]
+    fn decorator_without_declaration_errors() {
+        let (_, errors) = parse_and_pretty("@intrinsic.builtin\nlet x = 1\n");
+        assert!(!errors.is_empty(), "expected an error for a decorator with no declaration");
+    }
+
+    #[test]
     fn parse_return_statement() {
         let (out, errors) = parse_and_pretty("def f() -> Int:\n    return 1\n");
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");

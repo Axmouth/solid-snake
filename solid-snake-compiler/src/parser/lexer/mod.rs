@@ -89,6 +89,8 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
                     LogosToken::Colon => Token::Colon,
                     LogosToken::Comma => Token::Comma,
                     LogosToken::Dot => Token::Dot,
+                    LogosToken::Ellipsis => Token::Ellipsis,
+                    LogosToken::At => Token::At,
                     LogosToken::Question => Token::Question,
                     LogosToken::Indent => Token::Indent,
                     LogosToken::Dedent => Token::Dedent,
@@ -249,7 +251,7 @@ x = 1 # assign x
 
     #[test]
     fn test_invalid_tokens() {
-        let input = r#"@"#;
+        let input = r#"$"#;
         let tokens = lex(input);
         assert!(matches!(
             tokens[0].as_ref().unwrap_err().kind,
@@ -571,6 +573,8 @@ x = x + 1
     #[test_case(":", Token::Colon)]
     #[test_case(",", Token::Comma)]
     #[test_case(".", Token::Dot)]
+    #[test_case("...", Token::Ellipsis)]
+    #[test_case("@", Token::At)]
     fn test_delimiters(input: &str, expected: Token) {
         let tokens = extract_kinds(lex(input));
         assert_eq!(tokens, vec![expected]);

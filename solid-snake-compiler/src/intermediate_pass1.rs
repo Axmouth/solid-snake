@@ -7,9 +7,9 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 
 use crate::{
     ast::{
-        ASTNode, ASTNodeContainer, BinaryOp, EnumVariant, Expr, ExprKind, IntermediateType,
-        MatchArm, MatchArmBody, Param, ProcessedType, Span, StructField, TypeParam, UnaryOp,
-        VarName,
+        ASTNode, ASTNodeContainer, BinaryOp, Decorator, DecoratorArg, EnumVariant, Expr, ExprKind,
+        IntermediateType, MatchArm, MatchArmBody, Param, ProcessedType, Span, StructField,
+        TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
     layout::{
@@ -223,15 +223,30 @@ pub enum Builtin {
 }
 
 impl Builtin {
+    /// The compiler-dispatched intrinsics: names whose meaning needs compiler analysis (variadic
+    /// `print`, receiver-typed `len`/`set`, element-typed list operations) rather than a fixed
+    /// signature. Everything with a fixed signature is declared in the prelude with
+    /// `@intrinsic.builtin` and resolved through `from_symbol`, not here.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "print" => Some(Builtin::Print),
-            "read_line" => Some(Builtin::ReadLine),
-            // `read_int` is a prelude function over `read_line` and `str_to_int`.
             "len" => Some(Builtin::Len),
             "push" => Some(Builtin::Push),
             "pop" => Some(Builtin::Pop),
             "set" => Some(Builtin::Set),
+            _ => None,
+        }
+    }
+
+    /// The one symbol-to-implementation map: resolves an `@intrinsic.builtin` symbol declared in
+    /// the prelude to the native builtin it binds. The symbol is the ABI a compile target
+    /// implements (this interpreter maps it to a `BuiltinFn`; a native backend would map the same
+    /// symbol to its own function), so it is target-neutral where `BuiltinFn` ids are not.
+    /// Compiler-dispatched intrinsics (`print`, `len`, indexing, list and map operations) are not
+    /// symbols; they stay in `from_name`.
+    pub fn from_symbol(symbol: &str) -> Option<Self> {
+        match symbol {
+            "read_line" => Some(Builtin::ReadLine),
             "int_to_str" => Some(Builtin::IntToStr),
             "float_to_str" => Some(Builtin::FloatToStr),
             "bool_to_str" => Some(Builtin::BoolToStr),
@@ -239,8 +254,8 @@ impl Builtin {
             "write_byte" => Some(Builtin::WriteByte),
             "byte_at" => Some(Builtin::ByteAt),
             "substring" => Some(Builtin::Substring),
-            "__parse_int" => Some(Builtin::ParseInt),
-            "__status" => Some(Builtin::Status),
+            "parse_int" => Some(Builtin::ParseInt),
+            "status" => Some(Builtin::Status),
             _ => None,
         }
     }
@@ -1274,6 +1289,10 @@ pub struct AnalysisContext {
     /// link name to call from the argument types. A non-overloaded name has a single entry whose
     /// link name is the name itself.
     overloads: HashMap<String, Vec<OverloadEntry>>,
+    /// Prelude-declared builtin bindings (`@intrinsic.builtin` on a `...`-stubbed declaration):
+    /// the declared surface name maps to the native builtin it lowers to. Consulted before
+    /// `Builtin::from_name`, which keeps only the compiler-dispatched intrinsics.
+    intrinsic_bindings: HashMap<String, Builtin>,
     /// Generic function templates, keyed by name. Instantiated per concrete type at call sites.
     generic_templates: HashMap<String, GenericTemplate>,
     /// Generic type templates, keyed by name. Instantiated per concrete type argument on use.
@@ -1377,6 +1396,7 @@ impl AnalysisContext {
             current_fn_is_finalizer: false,
             protocols: ProtocolRegistry::new(),
             overloads: HashMap::new(),
+            intrinsic_bindings: HashMap::new(),
             generic_templates: HashMap::new(),
             generic_type_templates: HashMap::new(),
             enum_templates: HashMap::new(),
@@ -1877,6 +1897,8 @@ fn hoist_one_method(
         params,
         ret,
         body,
+        decorators,
+        is_stub,
         ..
     } = &m.node
     else {
@@ -1907,6 +1929,8 @@ fn hoist_one_method(
             params,
             ret: ret.clone(),
             body: body.clone(),
+            decorators: decorators.clone(),
+            is_stub: *is_stub,
         },
         span: m.span,
         statement_id: m.statement_id,
@@ -2237,6 +2261,126 @@ fn register_concrete_enum(
     });
 }
 
+/// Process a declaration's metadata decorators during declaration collection. Returns true when
+/// the declaration was consumed here (an intrinsic binding, or invalid enough that no function
+/// should be registered), false when it is an ordinary function the caller registers as usual.
+///
+/// The pairing rules are two halves of one statement: a `...` stub body requires an
+/// `@intrinsic.builtin` decorator (nothing else says where the implementation lives), and the
+/// decorator requires the stub (a real body under it would contradict it).
+fn process_declaration_decorators(
+    name: &str,
+    type_params: &[TypeParam],
+    params: &[Param],
+    ret: &Option<IntermediateType>,
+    decorators: &[Decorator],
+    is_stub: bool,
+    span: Span,
+    ctx: &mut AnalysisContext,
+) -> bool {
+    // Every decorator is compiler-reserved for now; the only member is the intrinsic binding.
+    let mut intrinsic: Option<&Decorator> = None;
+    for d in decorators {
+        if d.name == "intrinsic.builtin" {
+            if intrinsic.is_some() {
+                ctx.errors.push_error(CompileError::unexpected_error(
+                    format!("'{name}' has more than one @intrinsic.builtin decorator"),
+                    d.span,
+                ));
+                return true;
+            }
+            intrinsic = Some(d);
+        } else {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "unknown decorator '@{}'; the only decorator currently supported is @intrinsic.builtin",
+                    d.name
+                ),
+                d.span,
+            ));
+        }
+    }
+
+    let Some(dec) = intrinsic else {
+        if is_stub {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "'{name}' has a '...' stub body but no @intrinsic.builtin decorator saying where the implementation lives"
+                ),
+                span,
+            ));
+            return true;
+        }
+        return false;
+    };
+
+    if !is_stub {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!(
+                "'{name}' is declared @intrinsic.builtin, so its body must be the '...' stub; the implementation lives in the compile target, not here"
+            ),
+            span,
+        ));
+        return true;
+    }
+    if !type_params.is_empty() {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!("intrinsic '{name}' cannot be generic; intrinsics bind one concrete signature"),
+            span,
+        ));
+        return true;
+    }
+
+    // The bound symbol: the optional positional string, defaulting to the declared name.
+    let symbol = match dec.args.as_slice() {
+        [] => name.to_string(),
+        [DecoratorArg::Str(s)] => s.clone(),
+        _ => {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                "@intrinsic.builtin takes at most one positional string, the symbol to bind"
+                    .to_string(),
+                dec.span,
+            ));
+            return true;
+        }
+    };
+    let Some(builtin) = Builtin::from_symbol(&symbol) else {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!("no intrinsic named '{symbol}' exists in this compile target"),
+            dec.span,
+        ));
+        return true;
+    };
+
+    // The declared signature must agree with the intrinsic it binds, so the prelude declaration
+    // stays the single visible truth and cannot silently drift from the implementation.
+    if let Some(expected) = builtin.arity() {
+        if params.len() != expected {
+            ctx.errors.push_error(CompileError::unexpected_error(
+                format!(
+                    "intrinsic '{symbol}' takes {expected} argument(s), but '{name}' declares {}",
+                    params.len()
+                ),
+                span,
+            ));
+            return true;
+        }
+    }
+    let declared_ret = ret.as_ref().map(|t| resolve_declared_type(ctx, t, span));
+    if declared_ret != builtin.ret_type() {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!(
+                "the declared return type of '{name}' does not match intrinsic '{symbol}'"
+            ),
+            span,
+        ));
+        return true;
+    }
+
+    ctx.intrinsic_bindings.insert(name.to_string(), builtin);
+    true
+}
+
 /// Record every function signature before lowering so calls can resolve forward references.
 /// `FuncId` 0 is reserved for main, so user functions are numbered from 1 in source order.
 fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
@@ -2247,8 +2391,24 @@ fn collect_function_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             params,
             ret,
             body,
+            decorators,
+            is_stub,
         } = &node_c.node
         {
+            // An intrinsic binding registers no user function: calls to it lower directly to the
+            // bound builtin. Invalid decorator pairings are also consumed here, already reported.
+            if process_declaration_decorators(
+                name,
+                type_params,
+                params,
+                ret,
+                decorators,
+                *is_stub,
+                node_c.span,
+                ctx,
+            ) {
+                continue;
+            }
             // Generic functions are templates, not concrete signatures: store them for
             // instantiation rather than registering and lowering them directly. A name may have both
             // a generic template and concrete overloads (the specialization case), so this only
@@ -4623,6 +4783,11 @@ fn lower_match(
 /// list (`set`, `len`) by the receiver type, and recognizing the map-only `has`. Returns `None` for
 /// anything that is not a builtin (a user function call). `map()` construction is handled separately.
 fn builtin_for_call(fn_name: &str, args: &[Expr], ctx: &AnalysisContext) -> Option<Builtin> {
+    // Prelude-declared bindings first: an `@intrinsic.builtin` declaration is the source of truth
+    // for the names it binds, and `from_name` keeps only the compiler-dispatched intrinsics.
+    if let Some(b) = ctx.intrinsic_bindings.get(fn_name) {
+        return Some(*b);
+    }
     let arg0_is_map = args
         .first()
         .map(|a| matches!(infer_expr_type(a, ctx), IntermediateType::Map { .. }))
@@ -5086,6 +5251,9 @@ fn infer_call_type(callee: &Expr, args: &[Expr], ctx: &AnalysisContext) -> Inter
         };
     }
 
+    if let Some(builtin) = ctx.intrinsic_bindings.get(name) {
+        return builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
+    }
     if let Some(builtin) = Builtin::from_name(name) {
         return builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
     }
@@ -5186,10 +5354,14 @@ pub fn create_scopes_map_ast(
                 params,
                 ret,
                 body,
+                is_stub,
+                ..
             } => {
                 // Generic functions are templates: instantiated per concrete type at call sites
-                // (monomorphization), not lowered at their definition.
-                if !type_params.is_empty() {
+                // (monomorphization), not lowered at their definition. A `...` stub has no body to
+                // lower: valid ones registered an intrinsic binding at declaration collection, and
+                // invalid ones already reported their error there.
+                if !type_params.is_empty() || *is_stub {
                     continue;
                 }
                 // Lower under the overload's link name so each overload is a distinct unit.
@@ -6063,6 +6235,58 @@ mod function_lowering_tests {
         assert!(
             ctx.errors().is_fatal(),
             "expected an error extending an unknown type"
+        );
+    }
+
+    #[test]
+    fn stub_body_without_intrinsic_decorator_errors() {
+        let ctx = analyze_src("def ghost() -> Int:\n    ...\n");
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected an error for a stub body with no binding decorator"
+        );
+    }
+
+    #[test]
+    fn intrinsic_with_real_body_errors() {
+        let ctx =
+            analyze_src("@intrinsic.builtin(\"status\")\ndef s() -> Int:\n    return 0\n");
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected an error for an intrinsic with a real body"
+        );
+    }
+
+    #[test]
+    fn unknown_decorator_errors() {
+        let ctx = analyze_src("@wat\ndef f() -> Int:\n    return 0\n");
+        assert!(ctx.errors().is_fatal(), "expected an unknown-decorator error");
+    }
+
+    #[test]
+    fn unknown_intrinsic_symbol_errors() {
+        let ctx = analyze_src("@intrinsic.builtin(\"warp_drive\")\ndef w() -> Int:\n    ...\n");
+        assert!(ctx.errors().is_fatal(), "expected an unknown-symbol error");
+    }
+
+    #[test]
+    fn intrinsic_signature_mismatch_errors() {
+        // `status` takes no arguments; declaring one must be rejected so the prelude declaration
+        // cannot drift from the intrinsic it binds.
+        let ctx =
+            analyze_src("@intrinsic.builtin(\"status\")\ndef s(x: Int) -> Int:\n    ...\n");
+        assert!(ctx.errors().is_fatal(), "expected an arity-mismatch error");
+    }
+
+    #[test]
+    fn intrinsic_declaration_binds_and_is_callable() {
+        let ctx = analyze_src(
+            "@intrinsic.builtin(\"byte_at\")\ndef first_byte(s: String, i: Int) -> Int:\n    ...\nlet b = first_byte(\"A\", 0)\n",
+        );
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
         );
     }
 

@@ -92,8 +92,8 @@ Two principles hold regardless of the concurrency surface:
 
 ## The substrate: non-blocking + poll (decided)
 
-Sockets are non-blocking. `accept`/`recv`/`send` return Ready or Pending. One `poll(handles, timeout)`
-reports readiness. Files share the **same semantic contract**, with one difference below the
+Sockets are non-blocking. `accept`/`recv`/`send` complete immediately or report Pending with an op
+materialized. One `poll(ops, timeout)` waits for completions. Files share the **same semantic contract**, with one difference below the
 capability: OS-level readiness does not exist for regular files (`poll(2)` reports them always
 ready), so a file backend that ever wants real Pending must be completion-shaped internally (a
 thread pool or io_uring, the same bridge described for IOCP later in this doc). The v1 native
@@ -155,7 +155,7 @@ __tcp_accept(listener) -> handle    # Ready(conn handle) or Pending (no pending 
 __tcp_recv(conn, max) -> String     # Ready(bytes) or Pending (no data)
 __tcp_send(conn, data) -> Int       # Ready(count written) or Pending (not writable)
 __tcp_close(handle)
-__poll(handle, timeout) -> Int      # the only blocking call: kernel-park until ready / timeout
+__poll(ops, timeout) -> Int         # the only blocking call: kernel-park until an op completes
 __file_open(path, mode) -> handle   # same contract as sockets; v1 backend always reports Ready
 __file_read(handle, max) -> String
 __file_write(handle, data) -> Int
@@ -645,8 +645,8 @@ Deferred (additive, reuses the substrate, user code unchanged):
   (array in, ready index out) to be decided, and costs no VM changes. To be exact about what it is:
   the PoC is not a scheduler behind the seam, it is a program that never uses the seam, calling the
   raw non-blocking ops directly and holding continuations as data. Without coroutines the seam
-  admits exactly one implementation (poll-one and retry), because reacting to a different handle's
-  readiness means suspending the current computation, which is definitionally what coroutines are.
+  admits exactly one implementation (poll-one and fetch), because reacting to a different op's
+  completion means suspending the current computation, which is definitionally what coroutines are.
   The alternatives are all known-bad: re-entrant dispatch grows the live stack unboundedly, a
   state-machine transform is the colored path already rejected, and callbacks need first-class
   functions. So the ladder is: substrate proves the primitives, the PoC proves the reactor half,

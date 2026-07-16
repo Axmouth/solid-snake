@@ -380,10 +380,36 @@ threads, identical behavior on Linux, Windows, and wasm (where returning control
 just fairness but a hard requirement of the event loop).
 
 Cost and placement: a per-instruction decrement taxes the hot dispatch loop, and the standard fix is to
-check only on **back-edges and calls** — long-running computation must loop or recurse, so checking
-there bounds any straight-line burst by the longest basic block, and straight-line code pays nothing
-(the same insight as JVM safepoint polls). When no scheduler is active the check is a predictable
-never-taken branch (or compiled out of the single-task path entirely).
+check only on **back-edges and function entries** — long-running computation must loop or recurse, so
+checking there bounds any straight-line burst by the longest basic block, and straight-line code pays
+nothing (the same insight as JVM safepoint polls). When no scheduler is active the check still executes
+but can never fire (fuel parked at a sentinel maximum), a predictable never-taken branch, so a
+non-concurrent program pays effectively nothing and no second compilation variant exists.
+
+**The checks are compiler-inserted, not VM-embedded (decided).** Two placements were possible: a
+counter fused into the interpreter's dispatch loop (the Wasmtime shape), or explicit check operations
+the compiler emits into the IR at back-edges and function entries. The IR placement wins on every axis
+that matters here:
+
+- **AOT portability.** A dispatch-loop counter is interpreter-only machinery — a C transpile has no
+  dispatch loop, so that mechanism evaporates exactly when preemption gets hard, and native code would
+  need a second story (historically: signals, the thing this design avoids). An IR-level check lowers
+  mechanically in both backends: one cheap opcode in the interpreter (decrement, yield the coroutine at
+  zero), and `if (--fuel <= 0) fiber_yield();` in C. One semantics, two trivial lowerings.
+- **VM neutrality.** The VM's entire contribution is a fuel counter (beside `last_status`) and the
+  already-planned coroutine yield. Scheduling policy, budgets, and check placement all live above it.
+- **Static costing.** With checks in the IR, the compiler aggregates: each check carries an immediate
+  equal to the statically summed cost of the region since the previous check, so fuel drains in coarse,
+  accurate chunks and the runtime does one decrement-and-branch per loop iteration. Later work
+  composes: inlining merges check regions, and refined types that bound a trip count could batch a
+  loop's checks (every N iterations) or hoist them.
+
+Native-cost honesty: per-back-edge checks in compiled output cost real percentage points — that is why
+Go rejected inserted checks and chose async signals (SIGURG) for tight loops. In an interpreter the
+check is noise (dispatch dominates), and for a C transpile a few percent for portable, signal-free
+preemption is the right trade at this scale, with batching as the escape hatch. Go's original
+prologue-only placement is also a warning: checking only at function entries leaves call-free tight
+loops unpreemptible, so back-edge checks are not optional.
 
 Limits, stated honestly: fuel cannot interrupt *inside* one instruction, and a builtin call is one
 instruction — a blocking file read or a large memcpy runs to completion (the file-stall caveat above,
@@ -393,8 +419,8 @@ needs.
 
 Sequencing: nothing to build now. The only design constraint it places today is one the coroutine
 design already meets — suspension must be legal at any instruction boundary, which owned-data contexts
-give for free. Fuel lands with the scheduler, as scheduler policy plus one counter in the dispatch
-loop.
+give for free. Fuel lands with the scheduler: the compiler pass that inserts costed checks, one check
+opcode, and a counter on the executor.
 
 ## The wasm wrinkle
 

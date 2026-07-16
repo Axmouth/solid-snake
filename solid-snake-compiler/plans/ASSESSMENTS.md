@@ -29,6 +29,9 @@ Per-feature compatibility ledger, to start now and keep updated as features land
   (ucontext/makecontext, minicoro-style), or a CPS/state-machine lowering. Assess before the
   coroutine primitive's semantics are frozen, so the primitive stays implementable both ways. This is
   the one planned feature that genuinely constrains the coroutine API design; keep it C-fiber-able.
+- Preemption fuel checks (planned, `plans/IO_DESIGN.md`): AOT-clean by construction, because the
+  checks are compiler-inserted in the IR rather than fused into the interpreter loop — under C each
+  lowers to a decrement-and-branch calling the fiber yield.
 - General rule: avoid any feature that requires runtime code generation or introspection of the
   interpreter, either breaks AOT.
 

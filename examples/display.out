@@ -1,0 +1,4 @@
+int:   42
+float: 3.5
+bool:  true
+point: (3, 4)

@@ -76,10 +76,16 @@ cargo run -p solid-snake-compiler -- examples/error_handling.ss
 | `resources.ss` | reference counting and cleanup |
 | `values.ss` | scalars and basic expressions |
 
-These are meant to grow into integration tests: each example is a full program with deterministic output,
-so the plan is to snapshot expected output per example and run them as golden tests under both the folded
-and unfolded builds. Until that harness lands they are run by hand as above, and every one is expected to
-produce identical output with and without `--no-opt`.
+The examples double as integration tests. Each has a checked-in `.out` snapshot beside it (and an `.in`
+file when it reads input), and a golden test compiles and runs every example under both the folded and
+unfolded builds, requiring the two to agree with each other and with the snapshot:
+
+```
+cargo test -p solid-snake-compiler --test goldens             # verify
+UPDATE_GOLDENS=1 cargo test -p solid-snake-compiler --test goldens   # bless intentional changes
+```
+
+Adding an example is: write the `.ss`, bless, and eyeball the new `.out` in the diff.
 
 ## Building and testing
 

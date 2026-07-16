@@ -633,6 +633,13 @@ Deferred (additive, reuses the substrate, user code unchanged):
   state-machine transform is the colored path already rejected, and callbacks need first-class
   functions. So the ladder is: substrate proves the primitives, the PoC proves the reactor half,
   coroutines prove the seam, and only then does the `Scheduler` protocol name a real choice.
+- The context builtins (`__ctx_new`/`__ctx_switch`) land at the coroutine milestone, where the
+  scheduler consumes them immediately, not before: nothing earlier on the path needs them, and
+  primitives built ahead of any consumer calcify wrong. One early exception is worth its day: a
+  feasibility spike, a VM-level test that hand-builds two contexts and switches between them, no
+  compiler surface and no API commitment, purely to confirm a builtin can swap the live context on
+  the real dispatch path. Either answer is fine (the fallback is a single neutral SwitchContext
+  opcode), so the spike is optional de-risking, slotted before or alongside TCP.
 - The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
   where B's implicit surface fully lands. Nothing built now precludes it.
 - A native thread pool under the capability for file offload.

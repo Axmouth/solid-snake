@@ -155,6 +155,70 @@ Key questions:
 - Interactions: the prelude is currently prepended source text, and monomorphization dedup
   (`instantiated` set) would need to be cross-module.
 
+## Compilation speed (measured 2026-07-16)
+
+Measured on the release build, single-threaded, whole pipeline (preprocess, lex, parse, analysis
+and lowering with folding, monomorphization, bytecode generation) plus a trivial run, best of three,
+on synthetic function-heavy sources. Numbers are net of the ~3.5 ms floor (process startup plus
+compiling the ~330-line prelude, which is currently re-compiled per program).
+
+- ~900 lines: ~8 ms (~110k lines/s)
+- ~9,000 lines: ~107 ms (~84k lines/s)
+- ~45,000 lines: ~546 ms (~82k lines/s) — scaling is essentially linear, no quadratic blowup
+- Structs and enums mixed in: no measurable change (~90k lines/s)
+- Generics-heavy (600 monomorphizations in 1,800 lines): ~65 µs per instantiation, ~43k lines/s —
+  half the plain throughput, still linear
+
+Where that sits (public figures and lore, rough): TCC ~1M lines/s and Delphi in the several-100k/s
+class; V and Jai claim ~250k-1M/s; **Go and D (dmd) sit around 50-150k/s — our class**; javac
+~10-50k/s; clang/gcc -O0 ~30-80k/s of C; rustc ~1-10k/s effective. So the current compiler is
+already in the fast-compiler class (Go/dmd territory) while doing real work per line (typing,
+monomorphization, RC insertion, folding, register allocation), which is the payoff of the design:
+few passes, no constraint solving, no LLVM, direct bytecode emission.
+
+Untapped multipliers, in rough order of value:
+1. **Prelude caching**: serialize the analyzed prelude (or lazily lower only used prelude
+   functions); removes most of the fixed floor and grows with the std library.
+2. **Parallel front end** after modules land (see the module-system section): lex/parse per file is
+   embarrassingly parallel; declaration collection and lowering need the export-table design.
+3. **Clone hygiene**: the mega-pass clones AST bodies liberally (`body.clone()` at hoisting,
+   template instantiation); an arena or Rc would cut allocator pressure.
+4. Function-level laziness: unused functions are currently fully compiled.
+
+None of these are worth doing now; the point of measuring is that the architecture is not
+speed-hostile and stays interactive well past 100k-line programs.
+
+### C transpile + C compiler (projected)
+
+The transpile phase itself is IR-to-text, mechanical, and will run at roughly bytecode-gen speed, so
+the front end stays ~80-100k lines/s. The C compiler then dominates, and the controlling variable is
+the **expansion factor**: flat IR with explicit RC operations plausibly expands one source line into
+~5-10 lines of C. From C-compiler throughput (TCC ~500k-1M lines/s; gcc/clang -O0 ~30-80k/s; -O2
+~10-25k/s), effective source-relative speeds at ~7x expansion:
+
+- **Dev shape, TCC backend**: ~70-140k source lines/s — the whole pipeline stays as interactive as
+  the interpreter path.
+- **Release shape, gcc/clang -O2**: ~1.5-3k source lines/s single-threaded — a 50k-line program is
+  ~20-30 s, brought back to seconds by per-module C files compiled in parallel plus ccache.
+
+The precedent is Nim, which has exactly this architecture (fast front end, C backend, per-module C
+files, optional TCC for dev): its real-world profile is instant-feeling dev builds and
+tens-of-seconds full release builds. Our situation is strictly better because the bytecode VM *is*
+the dev path — the C transpile only ever needs to serve release builds, where -O2 cost is accepted.
+Design consequences worth honoring when the transpile is built: emit one C file per module (parallel
++ incremental recompile), keep generated C compact (expansion factor is the whole game), and treat
+TCC compatibility as a cheap check that the generated C stays simple.
+
+## Doc comments
+
+Attach documentation to declarations, later consumed by a doc generator or hover tooling. The
+assessment is that this is small: the parser already sees comments (`ASTNode::Comment`), so the work
+is attaching a leading comment block to the following declaration as a doc string field on the AST
+item (functions, types, enums, protocols, and their methods), plus a convention for which comments
+count (the contiguous block immediately above a declaration). No new syntax is needed unless a
+distinct marker is wanted later. Not scheduled; note kept so the AST work is done with this in mind
+rather than discovered as a retrofit.
+
 ## Inlining, unrolling, and tail calls
 
 Favorability calculations for function inlining and loop unrolling, and a decision on tail call

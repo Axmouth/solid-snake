@@ -209,23 +209,6 @@ Design consequences worth honoring when the transpile is built: emit one C file 
 + incremental recompile), keep generated C compact (expansion factor is the whole game), and treat
 TCC compatibility as a cheap check that the generated C stays simple.
 
-## Bytes versus String
-
-Whether file and network content should be a dedicated `Bytes` type (an array of u8) rather than
-`String`. The honest current state: `String` already is a raw length-prefixed byte block with no
-UTF-8 validation, and `byte_at`/`substring` are byte operations, so introducing `Bytes` today would
-rename the representation without adding safety. The separation earns its keep only as the full
-Python 3 model: `String` guarantees valid text, `Bytes` is raw, and the boundary converts explicitly
-(`decode` returning `Result` for invalid input, `encode` total). That model fits the reliability
-goal and is probably the right endgame, but it is an arc: validation at string construction,
-encoding choices, decode-error handling, and what literals produce.
-
-Decision for now: file and network content stays `String`, as the I/O plans already state. Revisit
-when something genuinely binary arrives (images, compression, binary protocols) or when `String`
-gains text guarantees, whichever comes first. The swap is contained when it comes: `read_file` and
-socket reads start returning `Bytes`, and a `read_text_file`/decode step owns the conversion, so
-the wrapper layer localizes the change.
-
 ## Doc comments
 
 Attach documentation to declarations, later consumed by a doc generator or hover tooling. The

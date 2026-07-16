@@ -39,9 +39,6 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
         Some(BuiltinFn::ParseInt) => builtin_parse_int(executor),
         Some(BuiltinFn::Status) => builtin_status(executor),
-        Some(BuiltinFn::FileRead) => builtin_file_read(executor),
-        Some(BuiltinFn::FileWrite) => builtin_file_write(executor),
-        Some(BuiltinFn::FileExists) => builtin_file_exists(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -582,50 +579,6 @@ fn builtin_parse_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
 /// `status`: return the recoverable status set by the last fallible builtin in R0 (0 = ok).
 fn builtin_status(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     executor.registers_mut().raw[0] = executor.last_status as u64;
-    Ok(())
-}
-
-/// `file_read`: read the whole file named by the string in R1 into a fresh string in R0, through
-/// the filesystem capability. Fallible: sets the recoverable status and returns an empty string on
-/// failure rather than trapping, so the prelude wrapper can build a Result.
-fn builtin_file_read(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
-
-    let path_section = executor.registers().raw[1] as usize;
-    let path = String::from_utf8_lossy(&string_bytes(executor, path_section)?).into_owned();
-    let (bytes, status) = match executor.filesystem().read(&path) {
-        Ok(bytes) => (bytes, 0),
-        Err(code) => (Vec::new(), code),
-    };
-    let section = alloc_rc_string(executor, &bytes)?;
-    executor.last_status = status;
-    executor.registers_mut().raw[0] = section as u64;
-    Ok(())
-}
-
-/// `file_write`: write the string in R2 as the whole contents of the file named by the string in
-/// R1. Fallible like `file_read`. R0 is the byte count written, 0 on failure.
-fn builtin_file_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    let path_section = executor.registers().raw[1] as usize;
-    let contents_section = executor.registers().raw[2] as usize;
-    let path = String::from_utf8_lossy(&string_bytes(executor, path_section)?).into_owned();
-    let contents = string_bytes(executor, contents_section)?;
-    let (written, status) = match executor.filesystem_mut().write(&path, &contents) {
-        Ok(()) => (contents.len() as u64, 0),
-        Err(code) => (0, code),
-    };
-    executor.last_status = status;
-    executor.registers_mut().raw[0] = written;
-    Ok(())
-}
-
-/// `file_exists`: whether the file named by the string in R1 exists, as 0/1 in R0. Total, so it
-/// leaves the recoverable status alone.
-fn builtin_file_exists(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    let path_section = executor.registers().raw[1] as usize;
-    let path = String::from_utf8_lossy(&string_bytes(executor, path_section)?).into_owned();
-    let exists = executor.filesystem().exists(&path);
-    executor.registers_mut().raw[0] = exists as u64;
     Ok(())
 }
 

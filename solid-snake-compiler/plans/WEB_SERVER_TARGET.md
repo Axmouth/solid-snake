@@ -10,13 +10,11 @@ order the missing pieces are best built in. It is meant to be read cold.
 - HTTP request parsing (method, path, version, headers): string processing. **Missing** (this arc).
 - Headers and config as key to value: string-keyed maps. **Done.**
 - Building responses (status line, headers, body): string concatenation and `str`. **Done.**
-- Reading a file to serve it, and reading a config file: file I/O. **Done** (`plans/FILE_IO.md`:
-  `read_file`/`write_file` returning `Result`, `file_exists`, over the `FileSystem` capability).
+- Reading a file to serve it, and reading a config file: file I/O. **Missing.**
 - Listening, accepting a connection, reading the request, writing the response: TCP networking.
   **Missing.**
 - Failing gracefully (404 for a missing file, 400 for a bad request) rather than trapping the VM:
-  error handling. **Done** (`plans/ERROR_HANDLING.md`: enums, `match`, `Result`/`Option`, `?`, and
-  fallible builtins).
+  error handling. **Missing** (errors currently trap).
 - Structs, functions, control flow, `print`: **Done.**
 
 ## Build order
@@ -24,11 +22,11 @@ order the missing pieces are best built in. It is meant to be read cold.
 1. **String processing. Done.** HTTP-parsing primitives and library: `byte_at`/`substring` native,
    plus prelude `char_at`, `str_to_int`, `starts_with`, `index_of`, `split`, and the `read_int`
    migration. `len(s)` already worked.
-2. **Error handling. Done.** Enums + `match` + `Result`/`Option` + `?`, so a missing file
-   or malformed request produces a response rather than trapping. Detailed plan in
-   `plans/ERROR_HANDLING.md`.
-3. **File I/O. Done.** `read_file`/`write_file`/`file_exists` over the `FileSystem` capability,
-   fallible via the status convention. Detailed plan in `plans/FILE_IO.md`.
+2. **Error handling (current thread).** Enums + `match` + `Result`/`Option` + `?`, so a missing file
+   or malformed request produces a response rather than trapping. Sequenced first because file I/O and
+   networking return `Result`. Detailed plan in `plans/ERROR_HANDLING.md`.
+3. **File I/O.** Native builtins to read a file into a string (and later write), fallible via the
+   error-handling convention. Detailed plan in `plans/FILE_IO.md`.
 4. **Networking.** Native TCP builtins over a non-blocking + `poll` substrate, with a blocking-looking
    language API. Single-connection to start. Async-ready by construction. Detailed plan in
    `plans/TCP_NETWORKING.md`.

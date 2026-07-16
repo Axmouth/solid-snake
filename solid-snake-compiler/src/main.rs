@@ -22,7 +22,7 @@ use runner::compile_with_opts;
 
 use solid_snake_vm::executor::{
     ext::VmExecutorExt,
-    interpreted::implimentation::{FileSystem, InputSource, VmInterpretedExecutor},
+    interpreted::implimentation::{InputSource, VmInterpretedExecutor},
 };
 
 const DEFAULT_SCRIPT: &str = "./test_data/test.ss";
@@ -112,10 +112,8 @@ fn compile_and_run(source: &str, label: &str, verbose: bool, opts: AnalysisOptio
     vm.set_constants(compiled.constants);
     vm.set_functions(compiled.functions);
     vm.set_descriptors(compiled.descriptors);
-    // The read builtins draw from real stdin on the CLI, and the file builtins reach the real
-    // filesystem. Embeddings that must stay sandboxed (tests, wasm) keep the denied default.
+    // The read builtins draw from real stdin on the CLI.
     vm.set_input(InputSource::Stdin);
-    vm.set_filesystem(FileSystem::Real);
 
     if let Err(e) = vm.preprocess_bytecode(&compiled.bytecode) {
         eprintln!("{}", format!("VM error: {e:?}").red().bold());

@@ -1,107 +1,85 @@
 # File I/O
 
-**Status: BUILT.** The `FileSystem` capability (`Real`/`Virtual`/`Denied`, denied by default) lives
-on the executor, with the CLI wiring `Real` and tests seeding `Virtual`. The builtins are
-`__file_read`, `__file_write`, and `file_exists`, declared in the prelude via `@intrinsic.builtin`
-(the first new intrinsics bound through the decorator mechanism rather than compiler tables).
-Failures use the recoverable-status convention with distinct codes (2 not found, 3 permission
-denied, 4 other) that a shared prelude `io_error` helper maps to `Error` variants, so
-`read_file`/`write_file` return `Result` and `file_exists` is total and binds directly under its
-public name. `write_file` returns the byte count written. Whole-file only, as planned below.
-Streaming and seeking wait for a real need and would join the socket handle table. Content stays
-`String` for now (see the Bytes-versus-String assessment in `plans/ASSESSMENTS.md`).
+**Status: reverted and redesigned.** A first version shipped whole-file `__file_read`/`__file_write`
+builtins that completed synchronously inside one builtin call. That contract was wrong by this
+project's own design: a builtin is one instruction, so a blocking builtin stalls the whole VM, not
+the calling task, and no future runtime could ever fix that from outside because the contract itself
+forecloses it. It also made whole-file convenience a *primitive*, violating the thin-primitives rule
+(a read-everything loop is expressible in the language). The version was reverted rather than kept,
+so nothing accretes on the wrong contract. What survives from it: the `FileSystem` capability split
+(`Real`/`Virtual`/`Denied`, denied by default), the status codes (2 not found, 3 permission denied,
+4 other), the `io_error` mapping idea, and `file_exists` as a total operation.
 
-The original plan follows.
+## The corrected contract
 
-Native builtins to read (and later write) files, so a program can serve a file and read a config.
-Kept thin: the builtin layer does the syscall and returns bytes. Everything else is language code.
-Depends on error handling (`plans/ERROR_HANDLING.md`) for the fallible-builtin convention, so a
-missing or unreadable file returns `Err`, not a trap.
+Files use the same semantic contract as sockets. There is one substrate, and files and sockets are
+two clients of it:
 
-See `plans/IO_DESIGN.md` for the overall I/O architecture (thin syscall primitives, a swappable
-capability backend, blocking-looking language types, and the concurrency-model survey). Files are the
-deliberately-blocking case there: genuinely async file I/O needs io_uring, so file primitives stay
-plain blocking and the async story is thread-pool offload, a future runtime concern.
+- `__file_open(path, mode) -> handle`, fallible via the status convention.
+- `__file_read(handle, max)`, returning Ready(bytes) or Pending.
+- `__file_write(handle, data)`, returning Ready(count) or Pending.
+- `__file_close(handle)`.
+- The shared `__poll(handles, timeout)` and the generation-tagged handle table from
+  `plans/IO_DESIGN.md`, common with TCP.
 
-Bytes are held in strings for now (a string is a length-prefixed byte block), which covers text files
-and HTTP bodies. A dedicated bytes/buffer type is deferred until binary handling needs it.
+The v1 native backend never actually emits Pending for files: it completes the operation inline,
+blocking the thread, and reports Ready. That is honest because the *contract* permits Pending and no
+caller may assume Ready. A later thread-pool or io_uring backend makes Pending real (submit on the
+call, complete through `poll`) without changing one line above the capability. Blocking never lives
+in the contract, only in the current backend.
 
-## The builtin registration pattern (reference)
+Readiness does not exist for regular files at the OS level (`poll(2)` reports a regular file always
+ready), which is exactly why the backend for files is completion-shaped internally. The semantic
+Ready/Pending contract accommodates that, as recorded in `plans/IO_DESIGN.md`.
 
-Adding a builtin end to end, from the existing `read_line`:
+## The language surface (prelude, ordinary code)
 
-- VM (`solid-snake-vm/src`): add a `BuiltinFn` variant with an id in `opcodes.rs` (e.g. after
-  `StrSubstring = 24`). Write a handler in `executor/interpreted/builtins.rs` (mirror
-  `builtin_read_line`, `~558`) reading args from R1.. and writing R0. Wire it into the dispatch match
-  (`builtins.rs:~21`). Adding any opcode/builtin means regenerating docs (`cargo run --bin docgen`)
-  or the doc-sync tests fail.
-- Compiler (`solid-snake-compiler/src`): add a `Builtin` variant (`intermediate_pass1.rs:~176`), then
-  register it in `from_name` (`~216`), `name` (`~239`), arg-count (`~267`), return-type (`~290`), and
-  map `Builtin -> BuiltinFn` in the `CallBuiltin` codegen arm (`bytecode_gen.rs`, the list around the
-  R1.. argument builtins).
-- I/O host layer: input already flows through `InputSource` (Stdin/Buffer/Forward/Empty) on the
-  executor. Output through `OutputSink`. File I/O needs a filesystem capability on the executor,
-  mirroring that design (see below), so tests can stub the filesystem and the WASM build can deny or
-  virtualize it.
-
-## Host filesystem layer
-
-Add a `FileSystem` capability to `VmInterpretedExecutor`, mirroring `InputSource`:
-
-- An enum/trait with at least `Real` (std::fs, native CLI), `Virtual(HashMap<String, Vec<u8>>)` (tests
-  and WASM), and `Denied` (default for sandboxes). The CLI wires `Real`. Tests wire `Virtual` with
-  seeded files. The WASM build wires `Denied` or a virtual FS, never real disk.
-- Methods: `read(path) -> Result<Vec<u8>, FsError>` and later `write(path, bytes) -> Result<(),
-  FsError>`. `FsError` distinguishes not-found, permission-denied, and other, so the prelude wrapper
-  can map to the `Error` enum variants.
-
-## Builtins (fallible)
-
-Using the fallible-builtin convention (value in R0, success flag in R1. See
-`plans/ERROR_HANDLING.md` Phase 6):
-
-1. `__read_file(path: String)`: read the whole file into a fresh reference-counted string (the same
-   headered heap layout `read_line` produces), set R0 to the string section and R1 to the success
-   flag. On failure set R1 to a failure code distinguishing not-found vs permission vs other. Does not
-   trap.
-2. `__write_file(path: String, contents: String)`: write the bytes. R1 is the success flag. (Second
-   step. Reading is enough to serve files.)
-3. `__file_exists(path: String) -> Bool`: cheap, total (no failure), for existence checks.
-
-## Prelude wrappers (the language surface)
+A `File` type over the handle, whose methods loop on the `wait_ready` seam exactly like
+`Connection.read` in the I/O design:
 
 ```
+type File:
+    handle: Int
+
+    def read(self, max: Int) -> Result[String, Error]: ...
+    def write(self, data: String) -> Result[Int, Error]: ...
+    def close(self): ...
+
+def open(path: String) -> Result[File, Error]: ...
+
+# Whole-file convenience is language code over the streaming primitives, not a primitive.
 def read_file(path: String) -> Result[String, Error]:
-    # __read_file yields (flag, contents); map the flag to Ok/Err
+    # open, read to end, close, propagating errors
     ...
 
-def write_file(path: String, contents: String) -> Result[Void, Error]:
-    ...
+def write_file(path: String, contents: String) -> Result[Int, Error]: ...
 
-def file_exists(path: String) -> Bool:
-    return __file_exists(path)
+def file_exists(path: String) -> Bool: ...
 ```
 
-`read_file` maps the failure code to an `Error` variant (`NotFound`, `PermissionDenied`, or
-`Invalid(msg)`), so callers `match` on it or use `?`.
+`read_file` maps status codes to `Error` variants through a shared `io_error` helper that the
+network wrappers reuse. All builtins are declared in the prelude with `@intrinsic.builtin`.
 
-## Steps
+## Sequencing
 
-1. Add the `FileSystem` capability to the executor with `Real`/`Virtual`/`Denied`, a `read` method,
-   and `FsError`. Wire `Real` in the CLI (`main.rs`), `Virtual` in the test harness, `Denied`/virtual
-   in WASM.
-2. Add `__read_file` and `__file_exists` builtins end to end (VM handler + dispatch, compiler
-   `Builtin` registration + codegen), fallible ones using the convention. Regenerate opcode docs.
-3. Add the prelude wrappers `read_file`/`file_exists` returning `Result`/`Bool`.
-4. Add `__write_file` + `write_file` (after read works).
-5. Tests (source-based, both fold modes, `Virtual` filesystem): read an existing file returns its
-   contents as `Ok`. A missing file returns `Err(NotFound)` without trapping. `file_exists` true/false.
-   Round-trip write then read.
-6. Update `plans/WEB_SERVER_TARGET.md` (file I/O done) and `plans/BUILTINS.md` (the fallible ABI).
+The substrate comes first, then files ride it:
+
+1. The generation-tagged handle table and `__poll` on the executor (shared with TCP).
+2. The `FileSystem` capability returning handle-based operations with the corrected contract.
+3. File builtins, prelude `File` type, whole-file wrappers.
+4. Tests on the `Virtual` backend, source-based, both fold modes: read existing, missing file to
+   `Err(NotFound)`, write round-trip, `file_exists`, denied default to `Err(PermissionDenied)`, and
+   a leak check over repeated reads.
+5. The `Delete` finalizer on `File` can close a dropped handle once finalizers and handles meet, so
+   forgotten closes do not leak OS resources.
+
+Cleanup (close on a stale generation, read on a closed handle) fails as a recoverable error through
+the handle table's generation check, never as a trap.
 
 ## Notes
 
-- Keep the syscall surface minimal: read-whole-file and write-whole-file, not streaming, for the first
-  target. Streaming/seek is deferred.
-- The WASM build must never touch the real filesystem. It uses the virtual or denied capability, so
-  the browser demo stays sandboxed.
+- Bytes are held in strings for now (a string is a length-prefixed byte block). The
+  Bytes-versus-String separation is assessed in `plans/ASSESSMENTS.md`.
+- The wasm build keeps `Denied` or a virtual filesystem, never real disk.
+- Seeking and metadata (size, mtime) are deferred until something needs them, but they join the
+  same handle-based surface when they come.

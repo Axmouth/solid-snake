@@ -100,9 +100,12 @@ macro_rules! impl_op_match {
     }};
 }
 
-pub const RESERVED_REGS: u8 = 4; // r0–r3: return, args, etc.
-pub const SCRATCH_REGS: u8 = 6; // r4–r9: for immediate loads, alloc, math, etc.
-pub const SPILL_TABLE_REG: u8 = 10; // r10: holds pointer to spill table
+// R0 is the return value and R1..R7 carry call arguments, so a call supports up to seven
+// arguments before the argument band would overlap allocator-owned registers. Widening this band
+// costs variable registers one for one, which is cheap against the ~117 usable ones.
+pub const RESERVED_REGS: u8 = 8;
+pub const SCRATCH_REGS: u8 = 6; // r8–r13: for immediate loads, alloc, math, etc.
+pub const SPILL_TABLE_REG: u8 = 14; // holds the pointer to the spill table
 pub const FIRST_USABLE_REG: u8 = SPILL_TABLE_REG + 1;
 // The top of the usable range is reserved as working registers: scratch-like slots that materialize
 // a memory-resident variable transiently within a single statement (a load before a use, a store
@@ -2194,6 +2197,27 @@ mod codegen_tests {
     }
 
     #[test]
+    fn conditionally_reassigned_constant_does_not_fold_stale() {
+        // A constant-initialized variable reassigned inside an if, then consumed by folding after
+        // the merge. The linear fold used to carry the initializer's constant across the merge and
+        // fold the concat against the untaken path's value.
+        let (_, out) = run_src(
+            "def f(s: String) -> String:\n    let parts = split(s, \" \")\n    let path = \"?\"\n    if len(parts) >= 2:\n        path = parts[1]\n    return \"served \" + path\n\nprint(f(\"GET /one HTTP/1.0\"))\n",
+        );
+        assert_eq!(out, "served /one\n");
+    }
+
+    #[test]
+    fn if_else_assigned_constant_after_merge_is_sound() {
+        // Both branches assign different constants. The fold must not pick either across the
+        // merge; run_src already asserts folded and unfolded outputs agree.
+        let (_, out) = run_src(
+            "let x = 1\nif len(\"aa\") == 2:\n    x = 2\nelse:\n    x = 3\nprint(x + 10)\n",
+        );
+        assert_eq!(out, "12\n");
+    }
+
+    #[test]
     fn loop_condition_written_in_match_arm_terminates() {
         // A variable read by a loop condition and assigned inside a match arm within the loop must
         // register as a loop write. Dropping that fact let constant folding treat the condition as
@@ -2318,7 +2342,7 @@ mod codegen_tests {
         // Fetching a file handle as an op, polling a file handle, and double-fetching all fail as
         // status errors, never traps.
         let (_, out) = run_src_with_files(
-            "let h = __file_open(\"f.txt\", 0)\nlet bogus = __op_result_str(h)\nprint(__status())\nlet ops = [h]\nlet idx = __poll(ops, 0)\nprint(__status())\n__file_close(h)\n",
+            "let h = __file_open(\"f.txt\", 0)\nlet bogus = __op_result_str(h)\nprint(__status())\nlet ops: List[Int] = list()\npush(ops, h)\nlet idx = __poll(ops, 0)\nprint(__status())\n__file_close(h)\n",
             &[("f.txt", "x")],
         );
         assert_eq!(out, "4\n4\n");

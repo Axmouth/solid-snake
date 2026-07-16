@@ -641,7 +641,14 @@ impl IrStmt<IntermediateType> {
                 condition: condition.try_to_typed_ir_var(ctx)?,
                 target: target.clone(),
             }),
-            IRStmt::Label(label) => Ok(TypedIRStmt::Label(label.clone())),
+            IRStmt::Label(label) => {
+                // A label is a control-flow merge point, and this fold walks the flattened IR
+                // linearly with no branch awareness. Any constant tracked across a merge may
+                // describe a path that was not taken, so all of them die here. Folding within
+                // straight-line stretches is untouched, which is where it earns its keep.
+                ctx.var_const_map().clear();
+                Ok(TypedIRStmt::Label(label.clone()))
+            }
             IRStmt::Call {
                 function_name,
                 args,
@@ -803,7 +810,13 @@ impl IrExpr<IntermediateType> {
                     .set(ir_var.id(), Some(const_val.clone()));
                 const_val.to_ir_expr()
             }
-            _ => self.clone(),
+            _ => {
+                // The destination now holds a runtime value: any constant it carried is stale.
+                if ctx.fold_constants {
+                    ctx.var_const_map().set(ir_var.id(), None);
+                }
+                self.clone()
+            }
         };
 
         match expression {
@@ -1177,6 +1190,12 @@ impl VarConstValMap {
 
     pub fn get(&self, id: usize) -> Option<TypedConstVal> {
         self.map.get(&id).cloned().flatten()
+    }
+
+    /// Forget every tracked constant, used at control-flow merge points where the linear fold
+    /// cannot know which path's assignments happened.
+    pub fn clear(&mut self) {
+        self.map.clear();
     }
 
     pub fn set(&mut self, id: usize, val: Option<TypedConstVal>) {

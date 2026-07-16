@@ -1,5 +1,18 @@
 # File I/O
 
+**Status: BUILT.** The `FileSystem` capability (`Real`/`Virtual`/`Denied`, denied by default) lives
+on the executor, with the CLI wiring `Real` and tests seeding `Virtual`. The builtins are
+`__file_read`, `__file_write`, and `file_exists`, declared in the prelude via `@intrinsic.builtin`
+(the first new intrinsics bound through the decorator mechanism rather than compiler tables).
+Failures use the recoverable-status convention with distinct codes (2 not found, 3 permission
+denied, 4 other) that a shared prelude `io_error` helper maps to `Error` variants, so
+`read_file`/`write_file` return `Result` and `file_exists` is total and binds directly under its
+public name. `write_file` returns the byte count written. Whole-file only, as planned below;
+streaming and seeking wait for a real need and would join the socket handle table. Content stays
+`String` for now (see the Bytes-versus-String assessment in `plans/ASSESSMENTS.md`).
+
+The original plan follows.
+
 Native builtins to read (and later write) files, so a program can serve a file and read a config.
 Kept thin: the builtin layer does the syscall and returns bytes; everything else is language code.
 Depends on error handling (`plans/ERROR_HANDLING.md`) for the fallible-builtin convention, so a

@@ -868,7 +868,10 @@ fn lower_body(
                 | Builtin::ByteAt
                 | Builtin::Substring
                 | Builtin::ParseInt
-                | Builtin::Status => {
+                | Builtin::Status
+                | Builtin::FileRead
+                | Builtin::FileWrite
+                | Builtin::FileExists => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -899,6 +902,9 @@ fn lower_body(
                         Builtin::Substring => BuiltinFn::StrSubstring,
                         Builtin::ParseInt => BuiltinFn::ParseInt,
                         Builtin::Status => BuiltinFn::Status,
+                        Builtin::FileRead => BuiltinFn::FileRead,
+                        Builtin::FileWrite => BuiltinFn::FileWrite,
+                        Builtin::FileExists => BuiltinFn::FileExists,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1419,7 +1425,7 @@ mod codegen_tests {
     use crate::preprocessor::preprocess_indentation;
     use solid_snake_vm::executor::ext::VmExecutorExt;
     use solid_snake_vm::executor::interpreted::implimentation::{
-        InputSource, OutputSink, VmInterpretedExecutor,
+        FileSystem, InputSource, OutputSink, VmInterpretedExecutor,
     };
     use solid_snake_vm::opcodes::DecodedInstruction;
 
@@ -1472,10 +1478,50 @@ mod codegen_tests {
         result.expect("folded run produced a result")
     }
 
+    /// Like `run_src`, but with a virtual filesystem seeded from `files`, so file builtins are
+    /// exercised without touching the host. Runs both fold modes and asserts they agree.
+    fn run_src_with_files(src: &str, files: &[(&str, &str)]) -> (VmInterpretedExecutor, String) {
+        let modes = [
+            AnalysisOptions {
+                fold_constants: true,
+            },
+            AnalysisOptions {
+                fold_constants: false,
+            },
+        ];
+        let (mut result, mut baseline_out) = (None, None);
+        for opts in modes {
+            let (vm, out) = run_src_opts_fs(src, "", opts, files);
+            match &baseline_out {
+                None => baseline_out = Some(out.clone()),
+                Some(baseline) => assert_eq!(
+                    &out, baseline,
+                    "output differs between config modes (fold_constants={})",
+                    opts.fold_constants
+                ),
+            }
+            if opts.fold_constants {
+                result = Some((vm, out));
+            }
+        }
+        result.expect("folded run produced a result")
+    }
+
     fn run_src_opts(
         src: &str,
         input: &str,
         opts: AnalysisOptions,
+    ) -> (VmInterpretedExecutor, String) {
+        run_src_opts_fs(src, input, opts, &[])
+    }
+
+    /// The full pipeline with an explicit filesystem seed. An empty seed keeps the denied default,
+    /// so ordinary tests cannot reach any filesystem.
+    fn run_src_opts_fs(
+        src: &str,
+        input: &str,
+        opts: AnalysisOptions,
+        files: &[(&str, &str)],
     ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
@@ -1504,6 +1550,13 @@ mod codegen_tests {
             data: input.as_bytes().to_vec(),
             pos: 0,
         });
+        if !files.is_empty() {
+            let seeded = files
+                .iter()
+                .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
+                .collect();
+            vm.set_filesystem(FileSystem::Virtual(seeded));
+        }
         vm.set_constants(constants);
         vm.set_functions(metas);
         vm.set_descriptors(ctx.descriptors());
@@ -2051,6 +2104,51 @@ mod codegen_tests {
         assert!(
             vm.heap_section_count() <= 6,
             "expected concatenated strings freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn read_file_returns_contents_or_error() {
+        // The virtual filesystem seeds one file. Reading it yields Ok with its contents, a missing
+        // path maps the not-found status to the NotFound variant, and nothing touches the host.
+        let (_, out) = run_src_with_files(
+            "def show(r: Result[String, Error]) -> String:\n    return match r:\n        case Ok(c): \"ok \" + c\n        case Err(e): match e:\n            case NotFound: \"missing\"\n            case PermissionDenied: \"denied\"\n            case Invalid(p): \"invalid \" + p\n\nprint(show(read_file(\"config.txt\")))\nprint(show(read_file(\"absent.txt\")))\n",
+            &[("config.txt", "port=8080")],
+        );
+        assert_eq!(out, "ok port=8080\nmissing\n");
+    }
+
+    #[test]
+    fn write_file_round_trips_and_reports_count() {
+        let (_, out) = run_src_with_files(
+            "match write_file(\"out.txt\", \"hello\"):\n    case Ok(n):\n        print(\"wrote\", n)\n    case Err(e):\n        print(\"failed\")\nprint(read_file(\"out.txt\").unwrap_or(\"?\"))\nprint(file_exists(\"out.txt\"))\nprint(file_exists(\"other.txt\"))\n",
+            &[("seed.txt", "")],
+        );
+        assert_eq!(out, "wrote 5\nhello\ntrue\nfalse\n");
+    }
+
+    #[test]
+    fn denied_filesystem_maps_to_permission_error() {
+        // Without a seeded filesystem the denied default refuses everything, and the wrapper turns
+        // that into PermissionDenied rather than a trap.
+        let (_, out) = run_src(
+            "def show(e: Error) -> String:\n    return match e:\n        case PermissionDenied: \"denied\"\n        case NotFound: \"missing\"\n        case Invalid(p): \"invalid\"\n\nprint(read_file(\"anything.txt\").is_err())\nmatch read_file(\"anything.txt\"):\n    case Ok(c):\n        print(\"ok\")\n    case Err(e):\n        print(show(e))\nprint(file_exists(\"anything.txt\"))\n",
+        );
+        assert_eq!(out, "true\ndenied\nfalse\n");
+    }
+
+    #[test]
+    fn repeated_file_reads_do_not_leak() {
+        // Each read allocates a fresh contents string that the Result owns. Looping keeps the heap
+        // bounded, so the wrapper releases what it builds.
+        let (vm, _) = run_src_with_files(
+            "let i = 0\nwhile i < 50:\n    let r = read_file(\"f.txt\")\n    i = i + 1\nprint(\"done\")\n",
+            &[("f.txt", "abc")],
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected read results freed, heap grew to {} sections",
             vm.heap_section_count()
         );
     }

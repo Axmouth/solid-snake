@@ -220,6 +220,11 @@ pub enum Builtin {
     /// setting a nonzero status when `s` is not a valid integer.
     ParseInt,
     Status,
+    /// File primitives through the executor's filesystem capability (see `plans/FILE_IO.md`).
+    /// `FileRead` and `FileWrite` are fallible via the status convention; `FileExists` is total.
+    FileRead,
+    FileWrite,
+    FileExists,
 }
 
 impl Builtin {
@@ -256,6 +261,9 @@ impl Builtin {
             "substring" => Some(Builtin::Substring),
             "parse_int" => Some(Builtin::ParseInt),
             "status" => Some(Builtin::Status),
+            "file_read" => Some(Builtin::FileRead),
+            "file_write" => Some(Builtin::FileWrite),
+            "file_exists" => Some(Builtin::FileExists),
             _ => None,
         }
     }
@@ -285,6 +293,9 @@ impl Builtin {
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
             Builtin::Status => "__status",
+            Builtin::FileRead => "__file_read",
+            Builtin::FileWrite => "__file_write",
+            Builtin::FileExists => "file_exists",
         }
     }
 
@@ -309,6 +320,9 @@ impl Builtin {
             Builtin::Substring => Some(3),
             Builtin::ParseInt => Some(1),
             Builtin::Status => Some(0),
+            Builtin::FileRead => Some(1),
+            Builtin::FileWrite => Some(2),
+            Builtin::FileExists => Some(1),
         }
     }
 
@@ -335,6 +349,9 @@ impl Builtin {
             Builtin::ByteAt => Some(IntermediateType::Int),
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
+            Builtin::FileRead => Some(IntermediateType::String),
+            Builtin::FileWrite => Some(IntermediateType::Int),
+            Builtin::FileExists => Some(IntermediateType::Boolean),
         }
     }
 }

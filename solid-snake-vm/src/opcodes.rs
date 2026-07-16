@@ -104,6 +104,16 @@ pub enum BuiltinFn {
     /// Return the recoverable status set by the last fallible builtin in R0 (0 = ok). Reading it does
     /// not clear it.
     Status = 26,
+    /// Read the whole file named by the string in R1 into a fresh string in R0, through the
+    /// executor's filesystem capability. Fallible: sets the recoverable status (0 = ok, 2 = not
+    /// found, 3 = permission denied, 4 = other), returning an empty string on failure. Never traps.
+    FileRead = 27,
+    /// Write the string in R2 as the whole contents of the file named by the string in R1. Fallible
+    /// with the same status codes as FileRead. R0 is the byte count written (0 on failure).
+    FileWrite = 28,
+    /// Whether the file named by the string in R1 exists, as 0/1 in R0. Total: does not touch the
+    /// recoverable status, and a denied filesystem simply has no files.
+    FileExists = 29,
 }
 
 impl BuiltinFn {

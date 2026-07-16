@@ -53,6 +53,22 @@ def __parse_int(s: String) -> Int:
 def __status() -> Int:
     ...
 
+# Whole-file primitives through the host filesystem capability. Both are fallible: the status
+# distinguishes not-found (2), permission-denied (3), and other failures (4), and the wrappers
+# below map those to Error variants. Streaming and seeking are deferred until something needs them.
+@intrinsic.builtin("file_read")
+def __file_read(path: String) -> String:
+    ...
+
+@intrinsic.builtin("file_write")
+def __file_write(path: String, contents: String) -> Int:
+    ...
+
+# Total, so it binds directly under its public name with no wrapper.
+@intrinsic.builtin("file_exists")
+def file_exists(path: String) -> Bool:
+    ...
+
 # An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
 # loops on `has_next`/`next`. The element type is Int for now, pending generic protocols.
 protocol Iterator:
@@ -246,3 +262,27 @@ def parse_int(s: String) -> Result[Int, Error]:
     if __status() == 0:
         return Ok(value)
     return Err(Invalid(s))
+
+# The status an I/O primitive just set, as an Error. Shared by the file wrappers below and by the
+# network wrappers to come, so the code-to-variant mapping lives in one place.
+def io_error(context: String) -> Error:
+    let s = __status()
+    if s == 2:
+        return NotFound
+    if s == 3:
+        return PermissionDenied
+    return Invalid(context)
+
+# Read a whole file into a string, or say why it could not be read.
+def read_file(path: String) -> Result[String, Error]:
+    let contents = __file_read(path)
+    if __status() == 0:
+        return Ok(contents)
+    return Err(io_error(path))
+
+# Replace a file's contents, returning the byte count written.
+def write_file(path: String, contents: String) -> Result[Int, Error]:
+    let written = __file_write(path, contents)
+    if __status() == 0:
+        return Ok(written)
+    return Err(io_error(path))

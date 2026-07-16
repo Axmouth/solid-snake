@@ -454,6 +454,65 @@ impl InputSource {
     }
 }
 
+/// The filesystem capability: where the file builtins read and write. `Real` touches the host
+/// filesystem (the CLI wires this), `Virtual` is an in-memory map (tests, and a wasm build that
+/// wants scripted files), `Denied` refuses everything and is the default, so an embedder must opt
+/// in before a program can reach any filesystem at all.
+#[derive(Debug)]
+pub enum FileSystem {
+    Real,
+    Virtual(std::collections::HashMap<String, Vec<u8>>),
+    Denied,
+}
+
+/// Status codes for the fallible file builtins, following the recoverable-status convention
+/// (0 = ok, 1 = pending, 2+ = error kinds a prelude wrapper maps to `Error` variants).
+pub const FS_STATUS_NOT_FOUND: i64 = 2;
+pub const FS_STATUS_PERMISSION: i64 = 3;
+pub const FS_STATUS_OTHER: i64 = 4;
+
+impl FileSystem {
+    /// Read a whole file. The error is a status code from the constants above.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, i64> {
+        match self {
+            FileSystem::Real => std::fs::read(path).map_err(io_error_status),
+            FileSystem::Virtual(files) => {
+                files.get(path).cloned().ok_or(FS_STATUS_NOT_FOUND)
+            }
+            FileSystem::Denied => Err(FS_STATUS_PERMISSION),
+        }
+    }
+
+    /// Write a whole file, replacing any existing contents.
+    pub fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), i64> {
+        match self {
+            FileSystem::Real => std::fs::write(path, bytes).map_err(io_error_status),
+            FileSystem::Virtual(files) => {
+                files.insert(path.to_string(), bytes.to_vec());
+                Ok(())
+            }
+            FileSystem::Denied => Err(FS_STATUS_PERMISSION),
+        }
+    }
+
+    /// Whether a file exists. Total: a denied filesystem simply has no files.
+    pub fn exists(&self, path: &str) -> bool {
+        match self {
+            FileSystem::Real => std::path::Path::new(path).exists(),
+            FileSystem::Virtual(files) => files.contains_key(path),
+            FileSystem::Denied => false,
+        }
+    }
+}
+
+fn io_error_status(e: std::io::Error) -> i64 {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => FS_STATUS_NOT_FOUND,
+        std::io::ErrorKind::PermissionDenied => FS_STATUS_PERMISSION,
+        _ => FS_STATUS_OTHER,
+    }
+}
+
 pub struct VmInterpretedExecutor {
     pub frame_stack: Vec<CallFrame>,
     pub stack_top: usize,
@@ -475,6 +534,7 @@ pub struct VmInterpretedExecutor {
     descriptors: Vec<Descriptor>,
     output: OutputSink,
     input: InputSource,
+    filesystem: FileSystem,
     /// The decoded program, indexed by program counter. Held on the executor so a function can be
     /// run re-entrantly from inside an opcode handler (a `Delete` finalizer during `DecRef`), where
     /// the bytecode is otherwise out of reach.
@@ -499,6 +559,7 @@ impl VmInterpretedExecutor {
             descriptors: Vec::new(),
             output: OutputSink::Stdout,
             input: InputSource::Empty,
+            filesystem: FileSystem::Denied,
             program: Vec::new(),
         }
     }
@@ -526,6 +587,20 @@ impl VmInterpretedExecutor {
     /// Read the next line of input through the configured source. Used by the read builtins.
     pub fn read_input_line(&mut self) -> Option<Vec<u8>> {
         self.input.read_line()
+    }
+
+    /// Choose which filesystem the file builtins reach. Defaults to `Denied`, so an embedder must
+    /// opt in before a program touches any files.
+    pub fn set_filesystem(&mut self, filesystem: FileSystem) {
+        self.filesystem = filesystem;
+    }
+
+    pub fn filesystem(&self) -> &FileSystem {
+        &self.filesystem
+    }
+
+    pub fn filesystem_mut(&mut self) -> &mut FileSystem {
+        &mut self.filesystem
     }
 
     /// Run a function to completion from inside another instruction, used to invoke a `Delete`

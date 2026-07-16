@@ -330,10 +330,17 @@ tokio would duplicate our top half, force async-colored Rust through the VM inte
 along its blocking thread pool. So the decision is: **own runtime, and the "runtime" on the host side is
 deliberately just a poller.**
 
-Concretely: std sockets with `set_nonblocking(true)` cover the ops, and the wait is `poll(2)` via libc
-on unix. If Windows support is wanted, `mio` is acceptable as a dependency *at this altitude only* — it
-is a thin portable poller (epoll/kqueue/IOCP) with no threads, no executor, and no tasks, which is
-exactly the layer we need and nothing more. Anything that ships an executor is the wrong shape.
+Concretely: std sockets with `set_nonblocking(true)` cover the ops, and the wait goes through `mio`
+(decided — Windows matters). `mio` is acceptable as a dependency *at this altitude only*: a thin
+portable poller (epoll/kqueue/IOCP) with no threads, no executor, and no tasks, which is exactly the
+layer we need and nothing more. It exists precisely to absorb the OS-specific depth we want to avoid,
+including the genuinely nasty part — Windows IOCP is completion-based, not readiness-based, and mio
+internally bridges it (via AFD) to present the same readiness semantics as epoll, so our Ready/Pending
+substrate holds unmodified on Windows. Anything that ships an executor is the wrong shape.
+
+Per-OS testing stays shallow because of the capability split: everything above the syscall boundary
+tests against the `Virtual` backend on any platform, and only the thin `Real` backend (a few mio calls
+and std::fs, which is already portable) needs a per-OS CI matrix.
 
 **No hidden threads** is a standing constraint, not an implementation detail: concurrency here is one
 thread plus a reactor, and a thread must never appear implicitly under an innocent-looking call. The one
@@ -354,6 +361,40 @@ timers unify through the timeout, and files do not unify at all.
 design from poll-all; it is the same seam with a parked set of size one. That is the cleanest statement
 of why nothing written for the blocking runtime is thrown away when the scheduler lands: the scheduler
 generalizes the wait, it does not replace it.
+
+## Preempting CPU-bound tasks: fuel, not signals
+
+Cooperative scheduling's classic weakness is a compute-heavy task starving the rest (it never reaches
+an I/O point, so it never yields). Native runtimes find preemption genuinely hard — Go needed years and
+async signals (SIGURG) plus safepoint machinery, because interrupting native code at an arbitrary
+machine instruction leaves state a scheduler cannot safely walk. A bytecode interpreter is in the
+opposite position, the same inversion as stackful coroutines: the dispatch loop owns every instruction
+boundary, and a task context is plain owned data, so **every instruction boundary is already a safe
+suspension point**.
+
+Preemption therefore degenerates to **fuel counting** (Erlang's reductions, Wasmtime's fuel): the
+scheduler gives the running task a budget, the interpreter decrements it and, at zero, suspends the
+task exactly as if it had yielded at a Pending I/O — requeue at the back of the ready queue, resume the
+next task. Round-robin fairness falls out. Nothing about it is OS-specific: no signals, no timers, no
+threads, identical behavior on Linux, Windows, and wasm (where returning control periodically is not
+just fairness but a hard requirement of the event loop).
+
+Cost and placement: a per-instruction decrement taxes the hot dispatch loop, and the standard fix is to
+check only on **back-edges and calls** — long-running computation must loop or recurse, so checking
+there bounds any straight-line burst by the longest basic block, and straight-line code pays nothing
+(the same insight as JVM safepoint polls). When no scheduler is active the check is a predictable
+never-taken branch (or compiled out of the single-task path entirely).
+
+Limits, stated honestly: fuel cannot interrupt *inside* one instruction, and a builtin call is one
+instruction — a blocking file read or a large memcpy runs to completion (the file-stall caveat above,
+not a new problem). And this is preemption of *scheduling*, not parallelism: one task runs at a time
+regardless. Erlang calls exactly this model preemptive scheduling, and it is all a single-threaded VM
+needs.
+
+Sequencing: nothing to build now. The only design constraint it places today is one the coroutine
+design already meets — suspension must be legal at any instruction boundary, which owned-data contexts
+give for free. Fuel lands with the scheduler, as scheduler policy plus one counter in the dispatch
+loop.
 
 ## The wasm wrinkle
 
@@ -387,7 +428,8 @@ Deferred (additive, reuses the substrate; user code unchanged):
 - The coroutine primitive's exact API (builtins vs opcodes, what a context id looks like, whether it
   is exposed to user code as generators too), and whether an explicit scheduler handle is exposed for
   testing subtrees.
-- Preemption of CPU-bound tasks (cooperative-only at first, a compute-heavy task starves the rest).
+- Preemption of CPU-bound tasks: answered above (fuel counting on back-edges and calls); what remains
+  open is only the budget size and whether user code can adjust it.
 - The `poll` handle-set passing shape (a small array of handles), and cancellation/timeouts.
 - The `Bytes`/buffer type's shape (over `Array[Byte]`, or a dedicated growable byte buffer).
 - Runtime survey follow-ups (node/libuv file handling, Go's blocked-syscall handoff) are queued in

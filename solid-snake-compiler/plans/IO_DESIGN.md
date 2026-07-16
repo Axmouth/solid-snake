@@ -422,8 +422,15 @@ allocated into the reused slot. That is the classic fd-reuse ABA bug, designed o
 debugged later. Entries carry a kind (listener, connection, later pipe, child process, file stream). The
 kind check makes "recv on a listener" a clean error too. Language code never sees an OS fd, which is
 also what frees the backend to be something other than an fd (a virtual test socket, a uring
-buffer). Files in their v1 whole-file form need no handles. A later streaming file API takes slots
-in the same table.
+buffer). A later streaming file API takes slots in the same table.
+
+There are two handle tables in the full picture, and neither substitutes for the other. The host
+table above answers "is this handle real and what does it denote": validity, generations, the OS
+mapping, the sandbox. A language-side table answers "who is waiting on this handle and what happens
+next": the scheduler's parked map from handle to task, or the event-loop program's parallel
+handles-and-states arrays. The host cannot own the second one, because what-to-do-on-ready is a
+continuation or a state struct, language values the VM has no business understanding. Denotation
+and safety live host-side, meaning and scheduling live language-side.
 
 ## Completion-based backends (io_uring, IOCP) fit under the same contract
 

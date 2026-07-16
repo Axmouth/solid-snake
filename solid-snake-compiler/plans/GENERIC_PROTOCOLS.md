@@ -1,5 +1,20 @@
 # Generic protocols (Phase C)
 
+**Status: BUILT.** Protocols declare type parameters (`protocol Iterator[T]`), conformance
+references carry arguments (`type Range(Iterator[Int])`, `type ArrayIter[T](Iterator[T])`), and
+`verify_conformance` checks a type's methods against the protocol signatures with the arguments
+substituted in. Concrete types are checked in `check_conformances`. Generic conformers are checked
+per instance at instantiation, after the instance's methods are registered, with the template's
+bindings substituted into the reference. Conformance is recorded under the bare protocol name (what
+`T: Bound` checks consult) plus the mangled instance (`Iterator$Int`). A reference with the wrong
+argument count and a substituted-signature mismatch are both clear errors naming the expected
+method. The prelude `Iterator` is parameterized and `Range`/`ArrayIter[T]`/`ListIter[T]` conform.
+One planned step turned out unnecessary: the `for` desugar already types the loop variable through
+static overload resolution of the concrete iterator's `next`, so no desugar change was needed, and
+`for` over a `List[String]` binding `String` elements is covered by test.
+
+The original plan follows.
+
 Protocols are monomorphic today: `protocol Iterator: def next(self) -> Int` hardcodes the element type
 to `Int` (see `prelude.ss` and its `Iterator.next -> Int` comment), and conformance is checked by
 exact name + parameter types + return type in `check_conformances`. This blocks a protocol whose

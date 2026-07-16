@@ -7,9 +7,9 @@ use solid_snake_vm::executor::interpreted::implimentation::Descriptor;
 
 use crate::{
     ast::{
-        ASTNode, ASTNodeContainer, BinaryOp, Decorator, DecoratorArg, EnumVariant, Expr, ExprKind,
-        IntermediateType, MatchArm, MatchArmBody, Param, ProcessedType, Span, StructField,
-        TypeParam, UnaryOp, VarName,
+        ASTNode, ASTNodeContainer, BinaryOp, ConformanceRef, Decorator, DecoratorArg, EnumVariant,
+        Expr, ExprKind, IntermediateType, MatchArm, MatchArmBody, Param, ProcessedType, Span,
+        StructField, TypeParam, UnaryOp, VarName,
     },
     error_reporting::{CompileError, CompileErrorList},
     layout::{
@@ -1387,7 +1387,7 @@ struct GenericTemplate {
 struct GenericTypeTemplate {
     type_params: Vec<TypeParam>,
     fields: Vec<StructField>,
-    conformances: Vec<String>,
+    conformances: Vec<ConformanceRef>,
     methods: Vec<ASTNodeContainer>,
     statement_id: usize,
 }
@@ -1400,7 +1400,7 @@ struct GenericTypeTemplate {
 struct EnumTemplate {
     type_params: Vec<TypeParam>,
     variants: Vec<EnumVariant>,
-    conformances: Vec<String>,
+    conformances: Vec<ConformanceRef>,
     methods: Vec<ASTNodeContainer>,
     statement_id: usize,
 }
@@ -1493,6 +1493,10 @@ impl AnalysisContext {
 
     pub fn ir(&self) -> &[IRInstruction] {
         &self.ir_output
+    }
+
+    pub fn protocols(&self) -> &ProtocolRegistry {
+        &self.protocols
     }
 
     pub fn errors(&self) -> &CompileErrorList {
@@ -1996,7 +2000,7 @@ fn hoist_one_method(
 /// built-in `Delete` protocol is already seeded in the registry.
 fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
     for node_c in ast {
-        if let ASTNode::ProtocolDef { name, type_params: _, methods } = &node_c.node {
+        if let ASTNode::ProtocolDef { name, type_params, methods } = &node_c.node {
             let methods = methods
                 .iter()
                 .map(|m| ProtocolMethod {
@@ -2011,7 +2015,7 @@ fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
                     span: m.span,
                 })
                 .collect();
-            if !ctx.protocols.register_protocol(name.clone(), methods) {
+            if !ctx.protocols.register_protocol(name.clone(), type_params.clone(), methods) {
                 ctx.errors.push_error(CompileError::unexpected_error(
                     format!("protocol '{name}' is already defined"),
                     node_c.span,
@@ -2027,10 +2031,22 @@ fn collect_protocol_decls(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
 /// ownership of the type or the protocol) is trivially satisfied in a single program where
 /// everything is local, and is enforced once modules exist.
 fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
-    let mut requests: Vec<(String, String, Span)> = Vec::new();
+    let mut requests: Vec<(String, ConformanceRef, Span)> = Vec::new();
     for node_c in ast {
         match &node_c.node {
-            ASTNode::StructDef { name, conformances, .. } => {
+            // A generic template's conformances reference its own type parameters
+            // (`ArrayIter[T](Iterator[T])`) and are checked per instance at instantiation, where
+            // the parameters are bound.
+            ASTNode::StructDef { name, type_params, conformances, .. }
+                if type_params.is_empty() =>
+            {
+                for p in conformances {
+                    requests.push((name.clone(), p.clone(), node_c.span));
+                }
+            }
+            ASTNode::EnumDef { name, type_params, conformances, .. }
+                if type_params.is_empty() =>
+            {
                 for p in conformances {
                     requests.push((name.clone(), p.clone(), node_c.span));
                 }
@@ -2054,7 +2070,7 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
         }
     }
 
-    for (type_name, proto_name, span) in requests {
+    for (type_name, cref, span) in requests {
         if !ctx.layout.contains(&type_name) {
             ctx.errors.push_error(CompileError::unexpected_error(
                 format!("unknown type '{type_name}'"),
@@ -2062,36 +2078,94 @@ fn check_conformances(ast: &[ASTNodeContainer], ctx: &mut AnalysisContext) {
             ));
             continue;
         }
-        let Some(methods) = ctx.protocols.protocol_methods(&proto_name).cloned() else {
+        verify_conformance(ctx, &type_name, &cref, span);
+    }
+}
+
+/// Check one type against one protocol reference, substituting the reference's type arguments into
+/// the protocol's method signatures, and record the conformance when it holds. The recorded name is
+/// the bare protocol (what `T: Bound` checks consult) plus the mangled instance
+/// (`Iterator$Int`) when the reference carries arguments. Shared by concrete-type checking and by
+/// generic instantiation, which calls it with the template's bindings already substituted into the
+/// reference.
+fn verify_conformance(
+    ctx: &mut AnalysisContext,
+    type_name: &str,
+    cref: &ConformanceRef,
+    span: Span,
+) {
+    let Some(decl) = ctx.protocols.protocol_decl(&cref.name).cloned() else {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!("unknown protocol '{}'", cref.name),
+            span,
+        ));
+        return;
+    };
+
+    if decl.type_params.len() != cref.args.len() {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!(
+                "protocol '{}' takes {} type argument(s), but the reference '{}' supplies {}",
+                cref.name,
+                decl.type_params.len(),
+                cref.pretty(),
+                cref.args.len()
+            ),
+            span,
+        ));
+        return;
+    }
+
+    // Bind the protocol's parameters to the reference's arguments, normalized so a generic
+    // argument (`Box[Int]`) matches the mangled form method signatures use.
+    let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
+    for (tp, arg) in decl.type_params.iter().zip(cref.args.iter()) {
+        bindings.insert(tp.name.clone(), mangle_declared_type(ctx, arg));
+    }
+
+    for m in &decl.methods {
+        let expected_params: Vec<IntermediateType> =
+            m.params.iter().map(|t| substitute_type(t, &bindings)).collect();
+        let expected_ret = m.ret.as_ref().map(|t| substitute_type(t, &bindings));
+
+        // Some overload of `Type.method` must match: same explicit parameter types (after `self`)
+        // and the same return type.
+        let base = method_fn_name(type_name, &m.name);
+        let entries = ctx.overloads.get(&base).cloned().unwrap_or_default();
+        let satisfied = entries.iter().any(|e| {
+            let explicit: Vec<IntermediateType> = e.params.iter().skip(1).cloned().collect();
+            explicit == expected_params
+                && ctx
+                    .function_table
+                    .get(&e.link)
+                    .is_some_and(|s| s.ret == expected_ret)
+        });
+        if !satisfied {
+            let params_text = expected_params
+                .iter()
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let ret_text = expected_ret
+                .as_ref()
+                .map(|t| format!(" -> {t}"))
+                .unwrap_or_default();
             ctx.errors.push_error(CompileError::unexpected_error(
-                format!("unknown protocol '{proto_name}'"),
+                format!(
+                    "type '{type_name}' does not conform to protocol '{}': missing method '{}(self{}{params_text}){ret_text}'",
+                    cref.pretty(),
+                    m.name,
+                    if params_text.is_empty() { "" } else { ", " },
+                ),
                 span,
             ));
-            continue;
-        };
-
-        for m in &methods {
-            // Some overload of `Type.method` must match the protocol method: same explicit
-            // parameter types (after `self`) and the same return type.
-            let base = method_fn_name(&type_name, &m.name);
-            let entries = ctx.overloads.get(&base).cloned().unwrap_or_default();
-            let satisfied = entries.iter().any(|e| {
-                let explicit: Vec<IntermediateType> = e.params.iter().skip(1).cloned().collect();
-                explicit == m.params
-                    && ctx.function_table.get(&e.link).is_some_and(|s| s.ret == m.ret)
-            });
-            if !satisfied {
-                ctx.errors.push_error(CompileError::unexpected_error(
-                    format!(
-                        "type '{type_name}' does not conform to protocol '{proto_name}': no method '{}' matching the protocol signature",
-                        m.name
-                    ),
-                    span,
-                ));
-            }
         }
+    }
 
-        ctx.protocols.record_conformance(&type_name, &proto_name);
+    ctx.protocols.record_conformance(type_name, &cref.name);
+    if !cref.args.is_empty() {
+        let mangled = mangle_instance(&cref.name, &decl.type_params, &bindings);
+        ctx.protocols.record_conformance(type_name, &mangled);
     }
 }
 
@@ -2707,10 +2781,18 @@ fn instantiate_generic_type(
         },
     );
 
-    // Carry the instance's protocol conformances (bare protocol names for now).
-    for p in &template.conformances {
-        ctx.protocols.record_conformance(&mangled, p);
-    }
+    // Conformance is checked for the instance after its methods are registered below, with the
+    // template's parameters substituted into each reference (`Iterator[T]` at `T = Int` becomes
+    // `Iterator[Int]`).
+    let inst_conformances: Vec<ConformanceRef> = template
+        .conformances
+        .iter()
+        .map(|c| ConformanceRef {
+            name: c.name.clone(),
+            args: c.args.iter().map(|a| substitute_type(a, bindings)).collect(),
+            span: c.span,
+        })
+        .collect();
 
     // Hoist each method for this instance: substitute the type parameters, type `self` as the
     // instance, register the function, and queue its body for lowering.
@@ -2769,6 +2851,10 @@ fn instantiate_generic_type(
             body: body.clone(),
             statement_id: m.statement_id,
         });
+    }
+
+    for cref in &inst_conformances {
+        verify_conformance(ctx, &mangled, cref, span);
     }
 
     Some(mangled)
@@ -2932,9 +3018,18 @@ fn instantiate_generic_enum(
         variants: variant_layouts,
     });
 
-    for p in &template.conformances {
-        ctx.protocols.record_conformance(&mangled, p);
-    }
+    // Conformance is checked for the instance after its methods are registered below, with the
+    // template's parameters substituted into each reference (`Iterator[T]` at `T = Int` becomes
+    // `Iterator[Int]`).
+    let inst_conformances: Vec<ConformanceRef> = template
+        .conformances
+        .iter()
+        .map(|c| ConformanceRef {
+            name: c.name.clone(),
+            args: c.args.iter().map(|a| substitute_type(a, bindings)).collect(),
+            span: c.span,
+        })
+        .collect();
 
     // Hoist each method for this instance, typing `self` as the enum instance (mirrors the generic
     // type path). No enum has methods until the prelude Result/Option (Phase 4), but this makes them
@@ -2994,6 +3089,10 @@ fn instantiate_generic_enum(
             body: body.clone(),
             statement_id: m.statement_id,
         });
+    }
+
+    for cref in &inst_conformances {
+        verify_conformance(ctx, &mangled, cref, span);
     }
 
     Some(mangled)
@@ -6382,6 +6481,57 @@ mod function_lowering_tests {
             "unexpected errors: {:?}",
             ctx.errors()
         );
+    }
+
+    #[test]
+    fn generic_protocol_conformance_checked_at_instantiation() {
+        // Holder[T] claims Container[T]. The Int instance provides get(self) -> Int, satisfying
+        // the substituted signature, so no error.
+        let ctx = analyze_src(
+            "protocol Container[T]:\n    def get(self) -> T\n\ntype Holder[T](Container[T]):\n    v: T\n\n    def get(self) -> T:\n        return self.v\n\nlet h = Holder(3)\nlet x = h.get()\n",
+        );
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
+        );
+    }
+
+    #[test]
+    fn generic_protocol_conformance_mismatch_errors() {
+        // Wrong[T] claims Container[T] but get returns Int regardless of T, so the String
+        // instantiation fails the substituted signature get(self) -> String.
+        let ctx = analyze_src(
+            "protocol Container[T]:\n    def get(self) -> T\n\ntype Wrong[T](Container[T]):\n    v: T\n\n    def get(self) -> Int:\n        return 0\n\nlet w = Wrong(\"s\")\n",
+        );
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected a substituted-signature conformance error"
+        );
+    }
+
+    #[test]
+    fn conformance_reference_arity_mismatch_errors() {
+        // A bare reference to a parameterized protocol must name its arguments.
+        let ctx = analyze_src(
+            "protocol Container[T]:\n    def get(self) -> T\n\ntype Plain(Container):\n    v: Int\n\n    def get(self) -> Int:\n        return self.v\n",
+        );
+        assert!(ctx.errors().is_fatal(), "expected an argument-count error");
+    }
+
+    #[test]
+    fn concrete_conformance_with_type_arguments_is_checked() {
+        // A non-generic type conforming at a concrete argument: the substituted signature
+        // next(self) -> String must be matched exactly.
+        let ctx = analyze_src(
+            "protocol Producer[T]:\n    def next(self) -> T\n\ntype Words(Producer[String]):\n    w: String\n\n    def next(self) -> String:\n        return self.w\n",
+        );
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
+        );
+        assert!(ctx.protocols().conforms("Words", "Producer"));
     }
 
     #[test]

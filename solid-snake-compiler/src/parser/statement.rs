@@ -1,6 +1,6 @@
 use crate::ast::{
-    ASTNode, ASTNodeContainer, Decorator, DecoratorArg, EnumVariant, Expr, ExprKind, IfGroup,
-    IntermediateType, MatchArm,
+    ASTNode, ASTNodeContainer, ConformanceRef, Decorator, DecoratorArg, EnumVariant, Expr,
+    ExprKind, IfGroup, IntermediateType, MatchArm,
     MatchArmBody, MatchPattern, MethodSig, Param, Span, StructField, TypeParam, VarName,
 };
 use crate::error_reporting::CompileErrorList;
@@ -663,18 +663,30 @@ fn start_span_of(stream: &TokenStream<'_>) -> Span {
 /// list when there is no parenthesis. Used by both `type` headers and `extend` headers.
 fn parse_conformance_list(
     stream: &mut TokenStream<'_>,
-    _ctx: &mut ParseContext,
-) -> ParseResult<Vec<String>> {
-    let mut names = Vec::new();
+    ctx: &mut ParseContext,
+) -> ParseResult<Vec<ConformanceRef>> {
+    let mut refs = Vec::new();
     if consume_if(stream, &Token::LParen).is_none() {
-        return Ok(names);
+        return Ok(refs);
     }
     if consume_if(stream, &Token::RParen).is_some() {
-        return Ok(names);
+        return Ok(refs);
     }
     loop {
-        let (name, _) = expect_identifier(stream, "protocol name")?;
-        names.push(name);
+        let (name, span) = expect_identifier(stream, "protocol name")?;
+        // Optional type arguments on the reference: `Iterator[Int]`, or `Iterator[T]` where `T`
+        // is one of the conforming type's own parameters.
+        let mut args = Vec::new();
+        if consume_if(stream, &Token::LBracket).is_some() {
+            loop {
+                args.push(parse_type(stream, ctx));
+                if consume_if(stream, &Token::Comma).is_none() {
+                    break;
+                }
+            }
+            stream.expect(&Token::RBracket)?;
+        }
+        refs.push(ConformanceRef { name, args, span });
         if consume_if(stream, &Token::Comma).is_none() {
             break;
         }
@@ -683,7 +695,7 @@ fn parse_conformance_list(
         }
     }
     stream.expect(&Token::RParen)?;
-    Ok(names)
+    Ok(refs)
 }
 
 /// Parse `protocol Name:` followed by an indented block of method signatures (`fn` lines with no
@@ -1137,7 +1149,28 @@ mod tests {
             })
             .expect("Wrap type not found");
         assert_eq!(params.0[0].bounds, vec!["Show".to_string()]);
-        assert_eq!(params.1, vec!["Show".to_string()]);
+        assert_eq!(params.1.len(), 1);
+        assert_eq!(params.1[0].name, "Show");
+        assert!(params.1[0].args.is_empty());
+    }
+
+    #[test]
+    fn parses_conformance_reference_with_type_arguments() {
+        let nodes = parse_src("type Nums(Iterator[Int]):
+    n: Int
+");
+        let refs = nodes
+            .iter()
+            .find_map(|n| match &n.node {
+                ASTNode::StructDef { name, conformances, .. } if name == "Nums" => {
+                    Some(conformances.clone())
+                }
+                _ => None,
+            })
+            .expect("Nums type not found");
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].name, "Iterator");
+        assert_eq!(refs[0].args.len(), 1);
     }
 
     #[test]

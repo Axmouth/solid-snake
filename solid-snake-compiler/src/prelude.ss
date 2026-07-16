@@ -99,13 +99,14 @@ def __op_result_str(op: Int) -> String:
 def __op_result_int(op: Int) -> Int:
     ...
 
-# An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
-# loops on `has_next`/`next`. The element type is Int for now, pending generic protocols.
-protocol Iterator:
+# An iterator yields a sequence of values of its element type. `for x in e` calls `e.iter()` for a
+# fresh iterator, then loops on `has_next`/`next`. A conforming type names its element in the
+# reference: `type Range(Iterator[Int])`, `type ArrayIter[T](Iterator[T])`.
+protocol Iterator[T]:
     def has_next(self) -> Bool
-    def next(self) -> Int
+    def next(self) -> T
 
-type Range(Iterator):
+type Range(Iterator[Int]):
     cur: Int
     stop: Int
 
@@ -151,7 +152,7 @@ def str[T: Display](x: T) -> String:
 # Iterators over the built-in collections, parameterized by element type. `for x in arr` and
 # `for x in xs` construct these, then loop on has_next/next like any other iterator, so iteration
 # over arrays and lists goes through the same protocol as user iterators.
-type ArrayIter[T]:
+type ArrayIter[T](Iterator[T]):
     seq: Array[T]
     idx: Int
 
@@ -163,7 +164,7 @@ type ArrayIter[T]:
         self.idx = self.idx + 1
         return value
 
-type ListIter[T]:
+type ListIter[T](Iterator[T]):
     seq: List[T]
     idx: Int
 

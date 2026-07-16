@@ -131,8 +131,17 @@ pub struct ProtocolMethod {
 /// during analysis and consulted for generic bound checks and the `Delete` finalizer.
 #[derive(Debug, Clone, Default)]
 pub struct ProtocolRegistry {
-    protocol_table: HashMap<String, Vec<ProtocolMethod>>,
+    protocol_table: HashMap<String, ProtocolDecl>,
     conformances: HashMap<String, HashSet<String>>,
+}
+
+/// A registered protocol: its type parameters (empty for a monomorphic protocol) and its required
+/// methods, whose signatures may reference the parameters. Conformance checks substitute a
+/// reference's type arguments into the signatures before matching.
+#[derive(Debug, Clone)]
+pub struct ProtocolDecl {
+    pub type_params: Vec<TypeParam>,
+    pub methods: Vec<ProtocolMethod>,
 }
 
 impl ProtocolRegistry {
@@ -141,12 +150,15 @@ impl ProtocolRegistry {
         let mut protocol_table = HashMap::new();
         protocol_table.insert(
             DELETE_PROTOCOL.to_string(),
-            vec![ProtocolMethod {
-                name: "delete".to_string(),
-                params: Vec::new(),
-                ret: None,
-                span: Span::default(),
-            }],
+            ProtocolDecl {
+                type_params: Vec::new(),
+                methods: vec![ProtocolMethod {
+                    name: "delete".to_string(),
+                    params: Vec::new(),
+                    ret: None,
+                    span: Span::default(),
+                }],
+            },
         );
         Self {
             protocol_table,
@@ -158,16 +170,23 @@ impl ProtocolRegistry {
         self.protocol_table.contains_key(name)
     }
 
-    /// Register a protocol's required methods. Returns false if the name is already taken.
-    pub fn register_protocol(&mut self, name: String, methods: Vec<ProtocolMethod>) -> bool {
+    /// Register a protocol's type parameters and required methods. Returns false if the name is
+    /// already taken.
+    pub fn register_protocol(
+        &mut self,
+        name: String,
+        type_params: Vec<TypeParam>,
+        methods: Vec<ProtocolMethod>,
+    ) -> bool {
         if self.protocol_table.contains_key(&name) {
             return false;
         }
-        self.protocol_table.insert(name, methods);
+        self.protocol_table
+            .insert(name, ProtocolDecl { type_params, methods });
         true
     }
 
-    pub fn protocol_methods(&self, name: &str) -> Option<&Vec<ProtocolMethod>> {
+    pub fn protocol_decl(&self, name: &str) -> Option<&ProtocolDecl> {
         self.protocol_table.get(name)
     }
 

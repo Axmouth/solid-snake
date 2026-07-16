@@ -2137,6 +2137,26 @@ mod codegen_tests {
     }
 
     #[test]
+    fn for_over_string_list_binds_string_elements() {
+        // The visible payoff of Iterator[T]: iterating a List[String] binds String elements whose
+        // methods and operators dispatch as strings, through ListIter[String](Iterator[String]).
+        let (_, out) = run_src(
+            "let parts = split(\"a,b,c\", \",\")\nlet joined = \"\"\nfor p in parts:\n    joined = joined + p + \"!\"\nprint(joined)\nprint(len(parts))\n",
+        );
+        assert_eq!(out, "a!b!c!\n3\n");
+    }
+
+    #[test]
+    fn user_generic_iterator_conforms_and_runs() {
+        // A user type conforming to the parameterized prelude protocol at a concrete element,
+        // driven by the same for desugar as the built-in iterators.
+        let (_, out) = run_src(
+            "type Twice(Iterator[Int]):\n    left: Int\n    value: Int\n\n    def iter(self) -> Twice:\n        return Twice(2, self.value)\n\n    def has_next(self) -> Bool:\n        return self.left > 0\n\n    def next(self) -> Int:\n        self.left = self.left - 1\n        return self.value\n\nlet t = Twice(2, 7)\nfor x in t:\n    print(x)\n",
+        );
+        assert_eq!(out, "7\n7\n");
+    }
+
+    #[test]
     fn loop_condition_written_in_match_arm_terminates() {
         // A variable read by a loop condition and assigned inside a match arm within the loop must
         // register as a loop write. Dropping that fact let constant folding treat the condition as

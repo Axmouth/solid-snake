@@ -635,7 +635,7 @@ pub enum ASTNode {
         fields: Vec<StructField>,
         /// Protocols listed in the header, `type Circle(Shape, Drawable):`. Conformance is nominal
         /// and checked during analysis.
-        conformances: Vec<String>,
+        conformances: Vec<ConformanceRef>,
         /// Methods written in the type body, each a `FunctionDef` with an explicit `self` first
         /// parameter. They are hoisted to mangled top-level functions during analysis.
         methods: Vec<ASTNodeContainer>,
@@ -648,7 +648,7 @@ pub enum ASTNode {
         type_params: Vec<TypeParam>,
         variants: Vec<EnumVariant>,
         /// Protocols listed in the header, `enum Color(Display):`.
-        conformances: Vec<String>,
+        conformances: Vec<ConformanceRef>,
         /// Methods written in the enum body, hoisted like struct methods.
         methods: Vec<ASTNodeContainer>,
     },
@@ -663,7 +663,7 @@ pub enum ASTNode {
     /// conformance. `extend Type:` adds inherent methods; `extend Type(Protocol):` also conforms.
     ExtendDef {
         type_name: String,
-        conformances: Vec<String>,
+        conformances: Vec<ConformanceRef>,
         methods: Vec<ASTNodeContainer>,
     },
     FunctionDef {
@@ -693,6 +693,33 @@ pub struct StructField {
     pub name: String,
     pub ty: IntermediateType,
     pub span: Span,
+}
+
+/// A protocol reference in a type header, with optional type arguments: `Display`,
+/// `Iterator[Int]`, or `Iterator[T]` inside a generic type's own header. Conformance is checked
+/// against the protocol's method signatures with these arguments substituted in.
+#[derive(Debug, Clone)]
+pub struct ConformanceRef {
+    pub name: String,
+    pub args: Vec<IntermediateType>,
+    pub span: Span,
+}
+
+impl ConformanceRef {
+    /// The reference as written: `Display`, or `Iterator[Int]` with arguments.
+    pub fn pretty(&self) -> String {
+        if self.args.is_empty() {
+            self.name.clone()
+        } else {
+            let args = self
+                .args
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{}[{}]", self.name, args)
+        }
+    }
 }
 
 /// A metadata decorator line above a declaration: `@name` or `@name(args)`, with a dotted name for
@@ -942,7 +969,8 @@ impl ASTNode {
                 }
                 let mut header = format!("{}{}", name, pretty_print_type_params(type_params));
                 if !conformances.is_empty() {
-                    header = format!("{}({})", header, conformances.join(", "));
+                    let refs = conformances.iter().map(|c| c.pretty()).collect::<Vec<_>>();
+                    header = format!("{}({})", header, refs.join(", "));
                 }
                 format!("{}type {}:\n{}", indentation, header, body)
             }
@@ -970,7 +998,8 @@ impl ASTNode {
                 }
                 let mut header = format!("{}{}", name, pretty_print_type_params(type_params));
                 if !conformances.is_empty() {
-                    header = format!("{}({})", header, conformances.join(", "));
+                    let refs = conformances.iter().map(|c| c.pretty()).collect::<Vec<_>>();
+                    header = format!("{}({})", header, refs.join(", "));
                 }
                 format!("{}enum {}:\n{}", indentation, header, body)
             }
@@ -1008,7 +1037,11 @@ impl ASTNode {
                 let header = if conformances.is_empty() {
                     type_name.clone()
                 } else {
-                    format!("{}({})", type_name, conformances.join(", "))
+                    format!(
+                        "{}({})",
+                        type_name,
+                        conformances.iter().map(|c| c.pretty()).collect::<Vec<_>>().join(", ")
+                    )
                 };
                 format!("{}extend {}:\n{}", indentation, header, body)
             }

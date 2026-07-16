@@ -12,7 +12,7 @@ print("sum 0..9:", total)
 
 # A user-defined iterator: `for` works on it exactly like a range, because it implements the same
 # protocol. No compiler changes needed.
-type Countdown(Iterator):
+type Countdown(Iterator[Int]):
     n: Int
 
     def iter(self) -> Countdown:

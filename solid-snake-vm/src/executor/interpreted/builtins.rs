@@ -39,6 +39,12 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
         Some(BuiltinFn::ParseInt) => builtin_parse_int(executor),
         Some(BuiltinFn::Status) => builtin_status(executor),
+        Some(BuiltinFn::FileOpen) => builtin_file_open(executor),
+        Some(BuiltinFn::FileRead) => builtin_file_read(executor),
+        Some(BuiltinFn::FileWrite) => builtin_file_write(executor),
+        Some(BuiltinFn::FileClose) => builtin_file_close(executor),
+        Some(BuiltinFn::FileExists) => builtin_file_exists(executor),
+        Some(BuiltinFn::Poll) => builtin_poll(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -579,6 +585,149 @@ fn builtin_parse_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
 /// `status`: return the recoverable status set by the last fallible builtin in R0 (0 = ok).
 fn builtin_status(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     executor.registers_mut().raw[0] = executor.last_status as u64;
+    Ok(())
+}
+
+/// The string a register's section holds, as an owned UTF-8 lossy copy. Shared by the file
+/// builtins for path and content arguments.
+fn owned_string_arg(
+    executor: &VmInterpretedExecutor,
+    register: usize,
+) -> Result<String, VmExecutionError> {
+    let section = executor.registers().raw[register] as usize;
+    Ok(String::from_utf8_lossy(&string_bytes(executor, section)?).into_owned())
+}
+
+/// `file_open`: open the file named by the string in R1 with the mode in R2, yielding a handle in
+/// R0. Fallible via the status convention, never traps.
+fn builtin_file_open(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let path = owned_string_arg(executor, 1)?;
+    let mode = executor.registers().raw[2] as i64;
+    let (filesystem, handles) = executor.io_parts();
+    let (handle, status) = match filesystem.open(&path, mode) {
+        Ok(resource) => (handles.insert(HandleKind::File, resource), IO_STATUS_OK),
+        Err(code) => (0, code),
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = handle as u64;
+    Ok(())
+}
+
+/// `file_read`: read up to R2 bytes from the file handle in R1 into a fresh string in R0. An empty
+/// string with status 0 is end of file. The v1 backend always completes inline, so Pending is never
+/// reported yet, but the contract permits it and callers must not assume Ready.
+fn builtin_file_read(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let handle = executor.registers().raw[1] as i64;
+    let max = executor.registers().raw[2] as usize;
+    let (_, handles) = executor.io_parts();
+    let (bytes, status) = match handles.get_mut(handle, HandleKind::File) {
+        Ok(resource) => match resource.read(max) {
+            Ok(bytes) => (bytes, IO_STATUS_OK),
+            Err(code) => (Vec::new(), code),
+        },
+        Err(code) => (Vec::new(), code),
+    };
+    let section = alloc_rc_string(executor, &bytes)?;
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = section as u64;
+    Ok(())
+}
+
+/// `file_write`: write the string in R2 to the file handle in R1, byte count written in R0.
+fn builtin_file_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let handle = executor.registers().raw[1] as i64;
+    let contents_section = executor.registers().raw[2] as usize;
+    let contents = string_bytes(executor, contents_section)?;
+    let (_, handles) = executor.io_parts();
+    let (written, status) = match handles.get_mut(handle, HandleKind::File) {
+        Ok(resource) => match resource.write(&contents) {
+            Ok(n) => (n as u64, IO_STATUS_OK),
+            Err(code) => (0, code),
+        },
+        Err(code) => (0, code),
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = written;
+    Ok(())
+}
+
+/// `file_close`: close the file handle in R1, killing the handle value forever. A virtual write
+/// commits its buffer here. Closing a stale handle is a recoverable error, not a trap.
+fn builtin_file_close(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let handle = executor.registers().raw[1] as i64;
+    let (filesystem, handles) = executor.io_parts();
+    let status = match handles.remove(handle, HandleKind::File) {
+        Ok(resource) => {
+            filesystem.close(resource);
+            IO_STATUS_OK
+        }
+        Err(code) => code,
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = 0;
+    Ok(())
+}
+
+/// `file_exists`: whether the file named by the string in R1 exists, as 0/1 in R0. Total, so it
+/// leaves the recoverable status alone.
+fn builtin_file_exists(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let path = owned_string_arg(executor, 1)?;
+    let (filesystem, _) = executor.io_parts();
+    let exists = filesystem.exists(&path);
+    executor.registers_mut().raw[0] = exists as u64;
+    Ok(())
+}
+
+/// `poll`: wait until one of the handles in the Int array in R1 is ready, or the timeout in R2
+/// elapses, returning the ready index in R0. Level-triggered. The v1 resources are always ready,
+/// so this returns the first live handle immediately: the real waiting arrives with sockets and
+/// mio, behind the same contract. A stale handle in the set or an empty set is a recoverable
+/// error. Timeout sets status 1 (Pending), matching the convention.
+fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET};
+    use super::handles::{HandleKind, IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let array_section = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, array_section, ARRAY_LENGTH_OFFSET)? as usize;
+    let mut handles_in = Vec::with_capacity(len);
+    for i in 0..len {
+        let value =
+            read_header_u64(executor, array_section, ARRAY_DATA_OFFSET + i * 8)? as i64;
+        handles_in.push(value);
+    }
+
+    let mut result: i64 = -1;
+    let mut status = IO_STATUS_OTHER;
+    if !handles_in.is_empty() {
+        for (index, &handle) in handles_in.iter().enumerate() {
+            if !executor.handles().is_live(handle) {
+                result = -1;
+                status = IO_STATUS_OTHER;
+                break;
+            }
+            let (_, table) = executor.io_parts();
+            let ready = table
+                .get_mut(handle, HandleKind::File)
+                .map(|resource| resource.is_ready())
+                .unwrap_or(false);
+            if ready {
+                result = index as i64;
+                status = IO_STATUS_OK;
+                break;
+            }
+        }
+    }
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = result as u64;
     Ok(())
 }
 

@@ -10,7 +10,9 @@ order the missing pieces are best built in. It is meant to be read cold.
 - HTTP request parsing (method, path, version, headers): string processing. **Missing** (this arc).
 - Headers and config as key to value: string-keyed maps. **Done.**
 - Building responses (status line, headers, body): string concatenation and `str`. **Done.**
-- Reading a file to serve it, and reading a config file: file I/O. **Missing.**
+- Reading a file to serve it, and reading a config file: file I/O. **Done** (`plans/FILE_IO.md`:
+  handle-based streaming primitives under the Ready/Pending contract, `read_file`/`write_file` in
+  the prelude, `file_exists`).
 - Listening, accepting a connection, reading the request, writing the response: TCP networking.
   **Missing.**
 - Failing gracefully (404 for a missing file, 400 for a bad request) rather than trapping the VM:

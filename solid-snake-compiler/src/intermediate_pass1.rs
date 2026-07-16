@@ -220,6 +220,15 @@ pub enum Builtin {
     /// setting a nonzero status when `s` is not a valid integer.
     ParseInt,
     Status,
+    /// File primitives over the host handle table and filesystem capability, and the one waiting
+    /// primitive `poll` (see `plans/FILE_IO.md` and `plans/IO_DESIGN.md`). Open, read, and write
+    /// are fallible via the status convention. Read and write follow the Ready/Pending contract.
+    FileOpen,
+    FileRead,
+    FileWrite,
+    FileClose,
+    FileExists,
+    Poll,
 }
 
 impl Builtin {
@@ -256,6 +265,12 @@ impl Builtin {
             "substring" => Some(Builtin::Substring),
             "parse_int" => Some(Builtin::ParseInt),
             "status" => Some(Builtin::Status),
+            "file_open" => Some(Builtin::FileOpen),
+            "file_read" => Some(Builtin::FileRead),
+            "file_write" => Some(Builtin::FileWrite),
+            "file_close" => Some(Builtin::FileClose),
+            "file_exists" => Some(Builtin::FileExists),
+            "poll" => Some(Builtin::Poll),
             _ => None,
         }
     }
@@ -285,6 +300,12 @@ impl Builtin {
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
             Builtin::Status => "__status",
+            Builtin::FileOpen => "__file_open",
+            Builtin::FileRead => "__file_read",
+            Builtin::FileWrite => "__file_write",
+            Builtin::FileClose => "__file_close",
+            Builtin::FileExists => "file_exists",
+            Builtin::Poll => "__poll",
         }
     }
 
@@ -309,6 +330,12 @@ impl Builtin {
             Builtin::Substring => Some(3),
             Builtin::ParseInt => Some(1),
             Builtin::Status => Some(0),
+            Builtin::FileOpen => Some(2),
+            Builtin::FileRead => Some(2),
+            Builtin::FileWrite => Some(2),
+            Builtin::FileClose => Some(1),
+            Builtin::FileExists => Some(1),
+            Builtin::Poll => Some(2),
         }
     }
 
@@ -335,6 +362,10 @@ impl Builtin {
             Builtin::ByteAt => Some(IntermediateType::Int),
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
+            Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
+            Builtin::FileRead => Some(IntermediateType::String),
+            Builtin::FileClose => None,
+            Builtin::FileExists => Some(IntermediateType::Boolean),
         }
     }
 }
@@ -1289,6 +1320,12 @@ pub struct AnalysisContext {
     /// link name to call from the argument types. A non-overloaded name has a single entry whose
     /// link name is the name itself.
     overloads: HashMap<String, Vec<OverloadEntry>>,
+    /// The statement id of the innermost enclosing loop during scope mapping, mirrored from the
+    /// `repeated` parameter of `create_scopes_map_ast` so lowering paths that cannot receive that
+    /// parameter (match arms reached through expression flattening) still see it. An assignment
+    /// inside a loop must register as a loop write wherever it syntactically sits, or constant
+    /// folding treats the loop condition as fixed and can fold an infinite loop.
+    current_repeat: Option<usize>,
     /// Prelude-declared builtin bindings (`@intrinsic.builtin` on a `...`-stubbed declaration):
     /// the declared surface name maps to the native builtin it lowers to. Consulted before
     /// `Builtin::from_name`, which keeps only the compiler-dispatched intrinsics.
@@ -1396,6 +1433,7 @@ impl AnalysisContext {
             current_fn_is_finalizer: false,
             protocols: ProtocolRegistry::new(),
             overloads: HashMap::new(),
+            current_repeat: None,
             intrinsic_bindings: HashMap::new(),
             generic_templates: HashMap::new(),
             generic_type_templates: HashMap::new(),
@@ -4463,7 +4501,7 @@ fn lower_try(
     if let Some(e) = err_binding {
         instrs.push(IRInstruction::drop(e, span, statement_id, ctx.current_scope));
     }
-    instrs.extend(return_param_drops(ctx, Some(propagated.id()), span));
+    instrs.extend(return_param_drops(ctx, Some(propagated.id()), span, statement_id));
     instrs.push(IRInstruction {
         kind: IRStmt::Return { value: Some(propagated) },
         span,
@@ -4753,7 +4791,9 @@ fn lower_match(
                 let body_scope = create_new_scope(ctx, false);
                 ctx.current_scope = body_scope;
                 let start = ctx.ir_output.len();
-                create_scopes_map_ast(stmts, ctx, None);
+                // Inherit the enclosing loop context: an assignment in this arm inside a loop is
+                // a loop write, and dropping that fact folds loop conditions into constants.
+                create_scopes_map_ast(stmts, ctx, ctx.current_repeat);
                 let block_instrs = ctx.ir_output.split_off(start);
                 instrs.extend(block_instrs);
                 ctx.current_scope = arm_scope;
@@ -4943,23 +4983,34 @@ fn emit_assign_var(
     instrs
 }
 
-/// Release the current function's reference-typed parameters before a `return`. The scope-end drops
-/// are emitted after the function body and so land textually after the return, where they never run,
-/// so each return path must release the parameters itself. The value being returned is skipped, since
-/// returning transfers its ownership to the caller. This is the parameter slice of the full
-/// drop-on-all-exits story (locals on early-return paths still wait on the CFG-based pass).
-fn emit_return_param_drops(ctx: &mut AnalysisContext, returned_id: Option<usize>, span: Span) {
-    let drops = return_param_drops(ctx, returned_id, span);
+/// Release the current function's live reference-typed variables before a `return`: the parameters
+/// (in the function scope) and every initialized local on the scope chain from the return's scope
+/// up to the function scope. The scope-end drops are emitted after each block and so land textually
+/// after the return, where they never run, so each return path must do its own releasing. The value
+/// being returned is skipped, since returning transfers its ownership to the caller.
+fn emit_return_param_drops(
+    ctx: &mut AnalysisContext,
+    returned_id: Option<usize>,
+    span: Span,
+    return_stmt: usize,
+) {
+    let drops = return_param_drops(ctx, returned_id, span, return_stmt);
     ctx.ir_output.extend(drops);
 }
 
-/// The reference-parameter drops a `return` must emit (see `emit_return_param_drops`), as a list so
-/// they can be spliced into an instruction stream being built (the `?` early-return path) rather than
-/// pushed straight to `ir_output`.
+/// The drops a `return` must emit (see `emit_return_param_drops`), as a list so they can be spliced
+/// into an instruction stream being built (the `?` early-return path) rather than pushed straight
+/// to `ir_output`.
+///
+/// A local is released only when its declaration precedes the return (`declared_at` is in statement
+/// order): a variable declared textually after the return is not initialized on this path, or in a
+/// loop body was already released when the scope last closed, and releasing it would corrupt the
+/// count. Parameters are always initialized and always released.
 fn return_param_drops(
     ctx: &AnalysisContext,
     returned_id: Option<usize>,
     span: Span,
+    return_stmt: usize,
 ) -> Vec<IRInstruction> {
     // A finalizer borrows its dying object: the runtime invokes it without a retain, so releasing
     // `self` here would underflow the count and re-enter collection.
@@ -4970,21 +5021,33 @@ fn return_param_drops(
         return Vec::new();
     };
     let mut drops = Vec::new();
-    for v in ctx.scopes.scopes[fn_scope]
-        .vars
-        .values()
-        .filter(|v| !v.moved && Some(v.id) != returned_id)
-    {
-        let typ = ctx.get_type(v.id);
-        if matches!(typ, IntermediateType::Custom { .. }
-                | IntermediateType::String
-                | IntermediateType::Array { .. }
-                | IntermediateType::List { .. }
-                | IntermediateType::Map { .. }) {
-            let var = IRVar::Var {
-                metadata: v.metadata(typ, span),
-            };
-            drops.push(IRInstruction::drop(var, span, usize::MAX, fn_scope));
+    let mut scope = ctx.current_scope;
+    loop {
+        let is_fn_scope = scope == fn_scope;
+        for v in ctx.scopes.scopes[scope].vars.values().filter(|v| {
+            !v.moved
+                && Some(v.id) != returned_id
+                && (is_fn_scope || v.declared_at < return_stmt)
+        }) {
+            let typ = ctx.get_type(v.id);
+            if matches!(typ, IntermediateType::Custom { .. }
+                    | IntermediateType::String
+                    | IntermediateType::Array { .. }
+                    | IntermediateType::List { .. }
+                    | IntermediateType::Map { .. }) {
+                let var = IRVar::Var {
+                    metadata: v.metadata(typ, span),
+                };
+                drops.push(IRInstruction::drop(var, span, usize::MAX, scope));
+            }
+        }
+        if is_fn_scope {
+            break;
+        }
+        match ctx.scopes.scopes[scope].parent_index {
+            Some(parent) => scope = parent,
+            // The return sits outside the function scope chain (top level): nothing to release.
+            None => break,
         }
     }
     drops
@@ -5346,6 +5409,8 @@ pub fn create_scopes_map_ast(
     ctx: &mut AnalysisContext,
     repeated: Option<usize>,
 ) {
+    let saved_repeat = ctx.current_repeat;
+    ctx.current_repeat = repeated;
     for node_c in ast {
         match &node_c.node {
             ASTNode::FunctionDef {
@@ -5383,7 +5448,7 @@ pub fn create_scopes_map_ast(
                     ) {
                         Ok((ret_var, mut instrs)) => {
                             ctx.ir_output.append(&mut instrs);
-                            emit_return_param_drops(ctx, Some(ret_var.id()), node_c.span);
+                            emit_return_param_drops(ctx, Some(ret_var.id()), node_c.span, node_c.statement_id);
                             ctx.ir_output.push(IRInstruction {
                                 kind: IRStmt::Return {
                                     value: Some(ret_var),
@@ -5397,7 +5462,7 @@ pub fn create_scopes_map_ast(
                     }
                 }
                 None => {
-                    emit_return_param_drops(ctx, None, node_c.span);
+                    emit_return_param_drops(ctx, None, node_c.span, node_c.statement_id);
                     ctx.ir_output.push(IRInstruction {
                         kind: IRStmt::Return { value: None },
                         span: node_c.span,
@@ -5423,11 +5488,23 @@ pub fn create_scopes_map_ast(
                     }
                     (ExprKind::Call { .. }, None) => {
                         // A user-function call evaluated for effect: lower it and discard the
-                        // result into a throwaway temporary.
+                        // result into a throwaway temporary. A call to a function that returns
+                        // nothing leaves the temporary's type unresolved, so it is pinned to Int
+                        // afterwards: the destination register receives whatever the call
+                        // convention left there, nothing reads it, and an Int emits no release.
                         let (temp, _) = fresh_temp_var(expr, ctx, None);
                         ctx.set_scope_id(temp.id(), ctx.current_scope);
+                        let temp_id = temp.id();
                         match flatten_expr_to_var(expr, ctx, temp, None, node_c.statement_id) {
-                            Ok((_, mut instrs)) => ctx.ir_output.append(&mut instrs),
+                            Ok((_, mut instrs)) => {
+                                ctx.ir_output.append(&mut instrs);
+                                if matches!(
+                                    ctx.get_type(temp_id),
+                                    IntermediateType::Indeterminate
+                                ) {
+                                    ctx.set_type(temp_id, IntermediateType::Int, node_c.span);
+                                }
+                            }
                             Err(e) => ctx.errors.push_error(e),
                         }
                     }
@@ -6037,6 +6114,7 @@ pub fn create_scopes_map_ast(
 
         ctx.ir_output.extend_from_slice(&drop_instructions);
     }
+    ctx.current_repeat = saved_repeat;
 }
 
 pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_id: usize) {

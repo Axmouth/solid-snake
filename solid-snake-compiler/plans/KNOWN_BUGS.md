@@ -3,6 +3,39 @@
 Correctness bugs in the compiler's reference counting and lowering, all now fixed. Each has a
 regression test in `bytecode_gen.rs`.
 
+## Bug 5 (FIXED): assignments in match arms inside loops were invisible to constant folding
+
+A variable read by a loop condition and assigned inside a match arm within that loop never
+registered as a loop write, so constant folding treated the condition as its initial constant and
+compiled an infinite loop. `while not done:` with `done = true` inside a `case` arm hung forever
+under folding and behaved correctly under `--no-opt`, which is what exposed it.
+
+Root cause: the loop context (`repeated`) threads through `create_scopes_map_ast` as a parameter,
+but match arms are lowered through expression flattening, which cannot receive it, and the arm
+lowering hardcoded `None`. Fix: the context now mirrors the innermost loop id
+(`current_repeat`, saved and restored around each scope walk), and arm lowering inherits it.
+Regression test `loop_condition_written_in_match_arm_terminates`.
+
+## Bug 6 (FIXED): reference-typed locals leaked on every `return`
+
+Return paths released reference-typed *parameters* but never locals: the scope-end drops land
+textually after the `return` and never run, and the return-path releasing only walked the function
+scope, where just the parameters live. Any function holding a reference local at a `return` leaked
+it once per call. Exposed by `File.read` returning `Ok(data)` while holding the chunk string, at
+two leaks per `read_file` call.
+
+Fix: `return_param_drops` walks the scope chain from the return's scope up to the function scope,
+releasing initialized reference locals along the way. A local declared textually after the return
+is skipped (`declared_at` in statement order): it is not initialized on this path, or in a loop was
+already released when the scope last closed, and releasing it would corrupt the count. The returned
+value stays skipped, since returning transfers ownership. Regression coverage rides
+`repeated_file_reads_do_not_leak` plus the existing early-return tests.
+
+Related, found in the same build: statement calls to functions that return nothing (`f.close()`,
+`wait_ready(h)`) left an unresolved throwaway destination and failed to compile. The destination is
+now pinned to Int, which nothing reads and which emits no release. Test
+`void_function_call_as_statement`.
+
 ## Bug 3 (FIXED): reassigning a string (or collection) from itself corrupted it, and leaked
 
 `s = s + "x"` produced a string of the right length whose old bytes were NUL, and the old string was

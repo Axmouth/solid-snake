@@ -1,3 +1,4 @@
+use super::handles::{FileSystem, HandleTable};
 use super::opcode_decoder::RegisterValue;
 use crate::executor::ext::{VmExecutionError, VmExecutorExt};
 use crate::opcodes::{DecodedInstruction, OpCode};
@@ -475,6 +476,11 @@ pub struct VmInterpretedExecutor {
     descriptors: Vec<Descriptor>,
     output: OutputSink,
     input: InputSource,
+    /// The filesystem capability behind the file builtins. Denied by default: an embedder opts in.
+    filesystem: FileSystem,
+    /// The host-side handle table: what each I/O handle denotes and whether it is still valid.
+    /// See `handles.rs` for why validity lives beneath everything a program can reach.
+    handles: HandleTable,
     /// The decoded program, indexed by program counter. Held on the executor so a function can be
     /// run re-entrantly from inside an opcode handler (a `Delete` finalizer during `DecRef`), where
     /// the bytecode is otherwise out of reach.
@@ -499,6 +505,8 @@ impl VmInterpretedExecutor {
             descriptors: Vec::new(),
             output: OutputSink::Stdout,
             input: InputSource::Empty,
+            filesystem: FileSystem::Denied,
+            handles: HandleTable::default(),
             program: Vec::new(),
         }
     }
@@ -526,6 +534,22 @@ impl VmInterpretedExecutor {
     /// Read the next line of input through the configured source. Used by the read builtins.
     pub fn read_input_line(&mut self) -> Option<Vec<u8>> {
         self.input.read_line()
+    }
+
+    /// Choose which filesystem the file builtins reach. Defaults to `Denied`, so an embedder must
+    /// opt in before a program touches any files.
+    pub fn set_filesystem(&mut self, filesystem: FileSystem) {
+        self.filesystem = filesystem;
+    }
+
+    /// The filesystem capability and the handle table together, split-borrowed so a builtin can
+    /// open through the capability and insert into the table in one call.
+    pub fn io_parts(&mut self) -> (&mut FileSystem, &mut HandleTable) {
+        (&mut self.filesystem, &mut self.handles)
+    }
+
+    pub fn handles(&self) -> &HandleTable {
+        &self.handles
     }
 
     /// Run a function to completion from inside another instruction, used to invoke a `Delete`

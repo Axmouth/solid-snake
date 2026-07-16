@@ -868,7 +868,13 @@ fn lower_body(
                 | Builtin::ByteAt
                 | Builtin::Substring
                 | Builtin::ParseInt
-                | Builtin::Status => {
+                | Builtin::Status
+                | Builtin::FileOpen
+                | Builtin::FileRead
+                | Builtin::FileWrite
+                | Builtin::FileClose
+                | Builtin::FileExists
+                | Builtin::Poll => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -899,6 +905,12 @@ fn lower_body(
                         Builtin::Substring => BuiltinFn::StrSubstring,
                         Builtin::ParseInt => BuiltinFn::ParseInt,
                         Builtin::Status => BuiltinFn::Status,
+                        Builtin::FileOpen => BuiltinFn::FileOpen,
+                        Builtin::FileRead => BuiltinFn::FileRead,
+                        Builtin::FileWrite => BuiltinFn::FileWrite,
+                        Builtin::FileClose => BuiltinFn::FileClose,
+                        Builtin::FileExists => BuiltinFn::FileExists,
+                        Builtin::Poll => BuiltinFn::Poll,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1418,6 +1430,7 @@ mod codegen_tests {
     use crate::parser::statement::parse_program;
     use crate::preprocessor::preprocess_indentation;
     use solid_snake_vm::executor::ext::VmExecutorExt;
+    use solid_snake_vm::executor::interpreted::handles::FileSystem;
     use solid_snake_vm::executor::interpreted::implimentation::{
         InputSource, OutputSink, VmInterpretedExecutor,
     };
@@ -1472,10 +1485,50 @@ mod codegen_tests {
         result.expect("folded run produced a result")
     }
 
+    /// Like `run_src`, but with a virtual filesystem seeded from `files`, so file builtins are
+    /// exercised without touching the host. Runs both fold modes and asserts they agree.
+    fn run_src_with_files(src: &str, files: &[(&str, &str)]) -> (VmInterpretedExecutor, String) {
+        let modes = [
+            AnalysisOptions {
+                fold_constants: true,
+            },
+            AnalysisOptions {
+                fold_constants: false,
+            },
+        ];
+        let (mut result, mut baseline_out) = (None, None);
+        for opts in modes {
+            let (vm, out) = run_src_opts_fs(src, "", opts, files);
+            match &baseline_out {
+                None => baseline_out = Some(out.clone()),
+                Some(baseline) => assert_eq!(
+                    &out, baseline,
+                    "output differs between config modes (fold_constants={})",
+                    opts.fold_constants
+                ),
+            }
+            if opts.fold_constants {
+                result = Some((vm, out));
+            }
+        }
+        result.expect("folded run produced a result")
+    }
+
     fn run_src_opts(
         src: &str,
         input: &str,
         opts: AnalysisOptions,
+    ) -> (VmInterpretedExecutor, String) {
+        run_src_opts_fs(src, input, opts, &[])
+    }
+
+    /// The full pipeline with an explicit filesystem seed. An empty seed keeps the denied default,
+    /// so ordinary tests cannot reach any filesystem.
+    fn run_src_opts_fs(
+        src: &str,
+        input: &str,
+        opts: AnalysisOptions,
+        files: &[(&str, &str)],
     ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
@@ -1504,6 +1557,13 @@ mod codegen_tests {
             data: input.as_bytes().to_vec(),
             pos: 0,
         });
+        if !files.is_empty() {
+            let seeded = files
+                .iter()
+                .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
+                .collect();
+            vm.set_filesystem(FileSystem::Virtual(seeded));
+        }
         vm.set_constants(constants);
         vm.set_functions(metas);
         vm.set_descriptors(ctx.descriptors());
@@ -2053,6 +2113,94 @@ mod codegen_tests {
             "expected concatenated strings freed, heap grew to {} sections",
             vm.heap_section_count()
         );
+    }
+
+    #[test]
+    fn loop_condition_written_in_match_arm_terminates() {
+        // A variable read by a loop condition and assigned inside a match arm within the loop must
+        // register as a loop write. Dropping that fact let constant folding treat the condition as
+        // fixed and fold an infinite loop.
+        let (_, out) = run_src(
+            "type Ctr:\n    n: Int\n\n    def step(self) -> Result[Int, Error]:\n        self.n = self.n + 1\n        return Ok(self.n)\n\nlet c = Ctr(0)\nlet done = false\nwhile not done:\n    match c.step():\n        case Ok(v):\n            if v > 2:\n                done = true\n        case Err(e):\n            done = true\nprint(c.n)\n",
+        );
+        assert_eq!(out, "3\n");
+    }
+
+    #[test]
+    fn void_function_call_as_statement() {
+        // A function with no return type called for effect. The discarded destination is pinned to
+        // Int so nothing downstream sees an unresolved type.
+        let (_, out) = run_src(
+            "def shout(x: Int):\n    print(x * 2)\n\nshout(3)\nshout(4)\n",
+        );
+        assert_eq!(out, "6\n8\n");
+    }
+
+    #[test]
+    fn read_file_returns_contents_or_error() {
+        let (_, out) = run_src_with_files(
+            "def show(r: Result[String, Error]) -> String:\n    return match r:\n        case Ok(c): \"ok \" + c\n        case Err(e): match e:\n            case NotFound: \"missing\"\n            case PermissionDenied: \"denied\"\n            case Invalid(p): \"invalid \" + p\n\nprint(show(read_file(\"config.txt\")))\nprint(show(read_file(\"absent.txt\")))\n",
+            &[("config.txt", "port=8080")],
+        );
+        assert_eq!(out, "ok port=8080\nmissing\n");
+    }
+
+    #[test]
+    fn write_file_round_trips_and_reports_count() {
+        let (vm, out) = run_src_with_files(
+            "match write_file(\"out.txt\", \"hello\"):\n    case Ok(n):\n        print(\"wrote\", n)\n    case Err(e):\n        print(\"failed\")\nprint(read_file(\"out.txt\").unwrap_or(\"?\"))\nprint(file_exists(\"out.txt\"))\nprint(file_exists(\"other.txt\"))\n",
+            &[("seed.txt", "")],
+        );
+        assert_eq!(out, "wrote 5\nhello\ntrue\nfalse\n");
+        assert_eq!(vm.handles().live_count(), 0, "all file handles closed");
+    }
+
+    #[test]
+    fn denied_filesystem_maps_to_permission_error() {
+        // Without a seeded filesystem the denied default refuses everything, and the wrapper turns
+        // that into PermissionDenied rather than a trap.
+        let (_, out) = run_src(
+            "def show(e: Error) -> String:\n    return match e:\n        case PermissionDenied: \"denied\"\n        case NotFound: \"missing\"\n        case Invalid(p): \"invalid\"\n\nmatch read_file(\"anything.txt\"):\n    case Ok(c):\n        print(\"ok\")\n    case Err(e):\n        print(show(e))\nprint(file_exists(\"anything.txt\"))\n",
+        );
+        assert_eq!(out, "denied\nfalse\n");
+    }
+
+    #[test]
+    fn stale_handle_after_close_is_recoverable() {
+        // Reading through a closed File fails as an error value through the generation check,
+        // never as a trap, and the handle table ends the program empty.
+        let (vm, out) = run_src_with_files(
+            "match open_file(\"f.txt\"):\n    case Ok(f):\n        f.close()\n        print(f.read(4).is_err())\n    case Err(e):\n        print(\"open failed\")\n",
+            &[("f.txt", "data")],
+        );
+        assert_eq!(out, "true\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn poll_reports_ready_file_handle() {
+        // The one waiting primitive: a live file handle is always ready in the v1 backend, so poll
+        // returns its index immediately. A forged handle in the set is a recoverable error.
+        let (_, out) = run_src_with_files(
+            "let h = __file_open(\"f.txt\", 0)\nlet hs = [h]\nprint(__poll(hs, 0 - 1))\nlet bad = [123456]\nprint(__poll(bad, 0))\nprint(__status())\n__file_close(h)\n",
+            &[("f.txt", "x")],
+        );
+        assert_eq!(out, "0\n-1\n4\n");
+    }
+
+    #[test]
+    fn repeated_file_reads_do_not_leak() {
+        // Every iteration opens, reads, and closes. The heap stays bounded and no handles survive.
+        let (vm, _) = run_src_with_files(
+            "let i = 0\nwhile i < 50:\n    let r = read_file(\"f.txt\")\n    i = i + 1\nprint(\"done\")\n",
+            &[("f.txt", "abc")],
+        );
+        assert!(
+            vm.heap_section_count() <= 10,
+            "expected read results freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+        assert_eq!(vm.handles().live_count(), 0);
     }
 
     #[test]
@@ -2615,10 +2763,11 @@ mod codegen_tests {
 
     #[test]
     fn delete_finalizer_runs_on_free() {
-        // Each File is dropped at the loop body's scope end; conforming to Delete runs `delete` as
-        // the finalizer before the object is reclaimed, and the heap still returns to baseline.
+        // Each resource is dropped at the loop body's scope end. Conforming to Delete runs
+        // `delete` as the finalizer before the object is reclaimed, and the heap still returns to
+        // baseline.
         let (vm, out) = run_src(
-            "type File(Delete):\n    id: Int\n\n    def delete(self):\n        print(\"closing\")\n\nlet i = 0\nwhile i < 3:\n    let f = File(i)\n    i = i + 1\n",
+            "type Res(Delete):\n    id: Int\n\n    def delete(self):\n        print(\"closing\")\n\nlet i = 0\nwhile i < 3:\n    let f = Res(i)\n    i = i + 1\n",
         );
         assert_eq!(out, "closing\nclosing\nclosing\n");
         assert!(

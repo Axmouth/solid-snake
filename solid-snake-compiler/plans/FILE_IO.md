@@ -1,14 +1,26 @@
 # File I/O
 
-**Status: reverted and redesigned.** A first version shipped whole-file `__file_read`/`__file_write`
-builtins that completed synchronously inside one builtin call. That contract was wrong by this
-project's own design: a builtin is one instruction, so a blocking builtin stalls the whole VM, not
-the calling task, and no future runtime could ever fix that from outside because the contract itself
-forecloses it. It also made whole-file convenience a *primitive*, violating the thin-primitives rule
-(a read-everything loop is expressible in the language). The version was reverted rather than kept,
-so nothing accretes on the wrong contract. What survives from it: the `FileSystem` capability split
-(`Real`/`Virtual`/`Denied`, denied by default), the status codes (2 not found, 3 permission denied,
-4 other), the `io_error` mapping idea, and `file_exists` as a total operation.
+**Status: BUILT on the corrected contract.** The generation-tagged handle table lives on the
+executor (`handles.rs`), the primitives are handle-based `__file_open`/`__file_read`/`__file_write`/
+`__file_close` plus the shared `__poll` and the total `file_exists`, all declared in the prelude via
+`@intrinsic.builtin`. Read and write follow the Ready/Pending contract; the v1 backends complete
+inline and never emit Pending, which the contract permits. The prelude holds `File` with the
+`wait_ready` retry loop, `open_file`/`create_file`, and `read_file`/`write_file` as ordinary language
+code over the streaming primitives. Stale and forged handles fail as recoverable errors through the
+generation check, verified by tests, and tests assert the handle table ends programs empty.
+
+Building this surfaced and fixed two latent compiler bugs (`plans/KNOWN_BUGS.md`): assignments
+inside match arms within loops did not register as loop writes, so constant folding folded loop
+conditions into constants and compiled infinite loops, and reference-typed locals were never
+released on `return` paths (only parameters were), leaking once any function held a reference local
+at a return. Statement calls to functions returning nothing also lowered incorrectly and now work.
+
+History: a first version shipped whole-file `__file_read`/`__file_write` builtins that completed
+synchronously inside one builtin call. That contract was wrong by this project's own design: a
+builtin is one instruction, so a blocking builtin stalls the whole VM, not the calling task, and no
+future runtime could fix that from outside. It also made whole-file convenience a primitive,
+violating the thin-primitives rule. It was reverted rather than kept, and the corrected design below
+was built instead.
 
 ## The corrected contract
 

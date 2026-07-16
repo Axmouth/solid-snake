@@ -104,6 +104,29 @@ pub enum BuiltinFn {
     /// Return the recoverable status set by the last fallible builtin in R0 (0 = ok). Reading it does
     /// not clear it.
     Status = 26,
+    /// Open the file named by the string in R1 with the mode in R2 (0 read, 1 write/truncate),
+    /// returning a handle in R0 through the executor's filesystem capability and handle table.
+    /// Fallible: sets the recoverable status (0 ok, 2 not found, 3 permission denied, 4 other).
+    FileOpen = 27,
+    /// Read up to R2 bytes from the file handle in R1 into a fresh string in R0. An empty string
+    /// with status 0 is end of file. Returns Ready or Pending per the I/O contract (the v1 backend
+    /// always completes inline and never reports Pending). Fallible, including on a stale handle.
+    FileRead = 28,
+    /// Write the string in R2 to the file handle in R1, returning the byte count written in R0.
+    /// Same contract as FileRead.
+    FileWrite = 29,
+    /// Close the file handle in R1, bumping its generation so the handle value is dead forever.
+    /// Fallible on a stale handle. R0 is 0.
+    FileClose = 30,
+    /// Whether the file named by the string in R1 exists, as 0/1 in R0. Total: does not touch the
+    /// recoverable status, and a denied filesystem simply has no files.
+    FileExists = 31,
+    /// Wait until one of the handles in the Int array in R1 is ready, or the timeout in R2 (in
+    /// milliseconds, negative = forever) elapses. Returns the index of a ready handle in R0 with
+    /// status 0, or sets status 1 on timeout. Readiness is level-triggered: a ready handle stays
+    /// ready until its operation consumes it, so draining is repolling with timeout 0. Fallible on
+    /// a stale handle in the set. The one primitive that ever waits.
+    Poll = 32,
 }
 
 impl BuiltinFn {

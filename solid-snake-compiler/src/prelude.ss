@@ -53,6 +53,37 @@ def __parse_int(s: String) -> Int:
 def __status() -> Int:
     ...
 
+# File primitives over the host handle table, following the Ready/Pending contract: read and write
+# may report Pending (status 1) and be retried after waiting, though the current backend always
+# completes inline. Open modes: 0 read, 1 write (create or truncate). A stale or closed handle is a
+# recoverable error, never a trap. Whole-file convenience lives below as ordinary language code.
+@intrinsic.builtin("file_open")
+def __file_open(path: String, mode: Int) -> Int:
+    ...
+
+@intrinsic.builtin("file_read")
+def __file_read(handle: Int, max: Int) -> String:
+    ...
+
+@intrinsic.builtin("file_write")
+def __file_write(handle: Int, data: String) -> Int:
+    ...
+
+@intrinsic.builtin("file_close")
+def __file_close(handle: Int):
+    ...
+
+# Total, so it binds directly under its public name with no wrapper.
+@intrinsic.builtin("file_exists")
+def file_exists(path: String) -> Bool:
+    ...
+
+# The one primitive that ever waits: park until a handle in the array is ready or the timeout (in
+# milliseconds, negative = forever) passes, returning the ready index. Level-triggered.
+@intrinsic.builtin("poll")
+def __poll(handles: Array[Int], timeout: Int) -> Int:
+    ...
+
 # An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
 # loops on `has_next`/`next`. The element type is Int for now, pending generic protocols.
 protocol Iterator:
@@ -246,3 +277,96 @@ def parse_int(s: String) -> Result[Int, Error]:
     if __status() == 0:
         return Ok(value)
     return Err(Invalid(s))
+
+# The status an I/O primitive just set, as an Error. Shared by the file wrappers and by the network
+# wrappers to come, so the code-to-variant mapping lives in one place.
+def io_error(context: String) -> Error:
+    let s = __status()
+    if s == 2:
+        return NotFound
+    if s == 3:
+        return PermissionDenied
+    return Invalid(context)
+
+# The runtime seam: what Pending means. Today it kernel-parks on this one handle (poll-one). A
+# scheduler later replaces this reaction with yield-to-scheduler, and nothing above it changes.
+def wait_ready(handle: Int):
+    let ready = __poll([handle], 0 - 1)
+
+# An open file. Methods follow the retry-on-Pending loop of the I/O design: the operation reports
+# Ready or Pending, and on Pending the seam waits and the operation is re-issued. The current
+# backend never reports Pending, but no caller may assume that.
+type File:
+    handle: Int
+
+    # Up to `max` bytes from the current position. Ok("") is end of file.
+    def read(self, max: Int) -> Result[String, Error]:
+        while true:
+            let data = __file_read(self.handle, max)
+            let s = __status()
+            if s == 0:
+                return Ok(data)
+            if s == 1:
+                wait_ready(self.handle)
+            else:
+                return Err(io_error("read"))
+        return Err(Invalid("read"))
+
+    def write(self, data: String) -> Result[Int, Error]:
+        while true:
+            let n = __file_write(self.handle, data)
+            let s = __status()
+            if s == 0:
+                return Ok(n)
+            if s == 1:
+                wait_ready(self.handle)
+            else:
+                return Err(io_error("write"))
+        return Err(Invalid("write"))
+
+    def close(self):
+        __file_close(self.handle)
+
+# Open a file for reading.
+def open_file(path: String) -> Result[File, Error]:
+    let h = __file_open(path, 0)
+    if __status() == 0:
+        return Ok(File(h))
+    return Err(io_error(path))
+
+# Open a file for writing, creating it or truncating existing contents.
+def create_file(path: String) -> Result[File, Error]:
+    let h = __file_open(path, 1)
+    if __status() == 0:
+        return Ok(File(h))
+    return Err(io_error(path))
+
+# Read a whole file into a string. Ordinary language code over the streaming primitives.
+def read_file(path: String) -> Result[String, Error]:
+    let f = open_file(path)?
+    let acc = ""
+    let failure = Invalid(path)
+    let failed = false
+    let done = false
+    while not done:
+        match f.read(4096):
+            case Ok(chunk):
+                if len(chunk) == 0:
+                    done = true
+                else:
+                    acc = acc + chunk
+            case Err(e):
+                failure = e
+                failed = true
+                done = true
+    f.close()
+    if failed:
+        return Err(failure)
+    return Ok(acc)
+
+# Replace a file's contents, returning the byte count written.
+def write_file(path: String, contents: String) -> Result[Int, Error]:
+    let f = create_file(path)?
+    let result = f.write(contents)
+    f.close()
+    return result

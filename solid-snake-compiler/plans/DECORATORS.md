@@ -7,7 +7,7 @@ fixed-signature builtin, and `from_name` shrunk to the compiler-dispatched intri
 declaration collection, so drift is a compile error. These are metadata decorators only: they carry
 information to the compiler and have no runtime behavior. Full Python-style runtime decorators
 (`f = decorator(f)`) would need first-class function values and are a separate future feature that
-can reuse this surface syntax; the reserved `@intrinsic.*` namespace will not conflict with it.
+can reuse this surface syntax. The reserved `@intrinsic.*` namespace will not conflict with it.
 
 A decorator syntax that hands metadata to the compiler rather than doing anything at runtime. The first
 and driving use is binding a prelude function to a native builtin, replacing the hardcoded

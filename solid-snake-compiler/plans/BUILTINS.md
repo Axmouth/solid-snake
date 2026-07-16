@@ -99,4 +99,4 @@ builtins to come:
   ```
 
 Unrecoverable failures (index out of range, null dereference) keep trapping through
-`VmExecutionError`; only expected failures use the status convention.
+`VmExecutionError`. Only expected failures use the status convention.

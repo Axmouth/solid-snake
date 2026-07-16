@@ -59,7 +59,7 @@ The prerequisite for formatting and most of the standard library.
   and is the prerequisite for trusting everything below. Thread it from the CLI and the test harness
   into the folding decision in the mega-pass. Small.
 - **A2. Runtime string concatenation and string parameters.** `emit_string_concat` already allocates
-  the headered `[descriptor][refcount][len][bytes]` layout; make it reachable with non-constant
+  the headered `[descriptor][refcount][len][bytes]` layout. Make it reachable with non-constant
   operands (behind A1) and tested, and fix the string-parameter type gap so functions can take and
   return `String` and pass strings through calls. Medium.
 - **A3. Number-to-string builtins.** `IntToStr`, `FloatToStr`, `BoolToStr` as native builtins that
@@ -73,7 +73,7 @@ The prerequisite for formatting and most of the standard library.
     String` (identity). This reuses the overload table, so `str(anything scalar)` resolves by type.
   - A `Display` (or `Show`) protocol, `def str(self) -> String`, so user types participate in the same
     surface by implementing `str(self)`. The scalar `str` overloads are the built-in conformances
-    that call the builtins; a struct's `str(customValue)` resolves to its method. This is the
+    that call the builtins. A struct's `str(customValue)` resolves to its method. This is the
     "shared protocol that calls builtins" shape: the protocol is the extensible face, the builtins
     are what the scalar conformances call underneath.
   - With `str` in place, simple formatting (`print`, string interpolation later) is expressible over
@@ -101,7 +101,7 @@ With runtime strings and generic types in place, the library becomes worth assem
     a construction hint). `let xs: List[Int] = list()` builds an empty list whose element type comes
     from the annotation, as an empty backing array wrapped in a zero-length list, then grown by push.
     Ordinary inference still applies wherever the type is determinable from the initializer
-    (`let xs = list([1, 2, 3])` needs no annotation); only a list with no element anywhere in its
+    (`let xs = list([1, 2, 3])` needs no annotation). Only a list with no element anywhere in its
     initializer needs one. Inferring an empty container's element type from downstream uses (a first
     `push`, say) is deliberately not done by an ad-hoc scan: doing it properly, unifying across all
     uses rather than guessing from one, belongs to the dedicated inference pass tracked in
@@ -110,7 +110,7 @@ With runtime strings and generic types in place, the library becomes worth assem
     a `Map` keyword). `map()` builds an empty map (key and value types from the annotation), `set`
     inserts or updates, `m[k]` reads, `has` tests membership, `len` counts. Keys and values are
     reference counted: `set` retains the key and (for reference values) the value, releasing a
-    replaced one; a universal map descriptor with an `is_map` flag drives release, tracing every
+    replaced one. A universal map descriptor with an `is_map` flag drives release, tracing every
     entry's key and its value when values are references. Whether values are references is stored in
     the map object, so one descriptor serves all maps. Non-string keys (`Int`, arbitrary `K`) need a
     hash and equality mechanism (a `Hash`/`Eq` protocol) and are a noted extension. Iterating a map
@@ -146,25 +146,25 @@ std-lib work, so it can land whenever convenient.
 Parameterized protocol references in `type`/`extend` headers (`type Range(Iterator[Int])`), checked
 by substituting the protocol's type parameters against the conformance arguments before matching
 methods. Folds into the `ProtocolRegistry`. Deferred from the generics work because method dispatch
-is structural by name, so it was not required for unified iteration; it is type-checking polish.
+is structural by name, so it was not required for unified iteration. It is type-checking polish.
 
 ## Recommended order
 
 1. Phase A: A1 (no-fold flag), then A2 (runtime concat + string params), then A3 (number-to-string),
    then A4 (the unified `str` surface, overloaded scalars plus the `Display` protocol).
 2. Phase B: B1, B2, B3.
-3. Phases C (generic protocol conformance) and D (overloaded constructors) wherever convenient; both
+3. Phases C (generic protocol conformance) and D (overloaded constructors) wherever convenient. Both
    are independent of the string and std-lib work. D pairs naturally with A4, since the `Display`
    protocol and the constructor overloads both lean on the same overload table.
 
 ## Deferred on purpose
 
-- **Modules and imports.** The standard library is not blocked on a module mechanism; the
+- **Modules and imports.** The standard library is not blocked on a module mechanism. The
   prelude-prepend approach is the correct two-layer shape and scales past one file. Modules become
   worth building when the prelude grows large enough to want namespacing, or when user programs span
   multiple files. Pulling them forward now unblocks nothing.
 - **The scope/lowering split** that would make type resolution a literal pre-lowering pass. Large, no
-  user-facing value now; do it when good diagnostics become a priority (`GENERIC_TYPES.md`).
+  user-facing value now. Do it when good diagnostics become a priority (`GENERIC_TYPES.md`).
 - **Early-return drops for non-parameter locals** need CFG-based drop insertion. Reference parameters
   are already released on every return path, so functions taking reference arguments do not leak.
 - **Reference cycles** leak until a cycle collector exists.

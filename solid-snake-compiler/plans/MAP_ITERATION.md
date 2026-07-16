@@ -37,12 +37,12 @@ the key string section (reference counted, retained on yield).
 ## Steps
 
 1. VM: add `__map_iter_start`/`__map_iter_valid`/`__map_iter_key`/`__map_iter_value`/`__map_iter_next`
-   builtins over the entries table, skipping `MAP_EMPTY_KEY` slots. A cursor is a slot index; "valid"
+   builtins over the entries table, skipping `MAP_EMPTY_KEY` slots. A cursor is a slot index. "Valid"
    is "cursor < cap and points at (or has advanced to) an occupied slot". Regenerate opcode docs.
 2. Compiler: register the builtins (`Builtin` variants, `from_name`/`name`/arg-count/return-type,
    codegen dispatch), following the map-builtin precedent.
 3. Prelude: `type MapIter[K, V]` holding the map and a cursor, conforming to `Iterator[K]` (yielding
-   keys). Depends on `GENERIC_PROTOCOLS.md` for `Iterator[K]`; until then, key type can be pinned to
+   keys). Depends on `GENERIC_PROTOCOLS.md` for `Iterator[K]`. Until then, key type can be pinned to
    `String`.
 4. `for` over a map: make `for k in m` construct a `MapIter` (like arrays/lists get `ArrayIter`), so
    the loop yields keys. Add `keys(m) -> List[K]` and `values(m) -> List[V]` prelude helpers built on
@@ -50,13 +50,13 @@ the key string section (reference counted, retained on yield).
 5. RC: a yielded key is a borrowed reference into the map, so retain it on `next` (like `ArrayGet`),
    and the iterator holds a reference to the map (retained at `iter`, released when the iterator drops)
    so the map is not freed mid-iteration.
-6. Tests: build a map, iterate keys, collect into a list, assert the set (order is unspecified;
-   compare as a set or sort); iterate an empty map yields nothing; iterating while the only other
-   reference is dropped does not free the backing early; both fold modes.
+6. Tests: build a map, iterate keys, collect into a list, assert the set (order is unspecified,
+   compare as a set or sort). Iterate an empty map yields nothing. Iterating while the only other
+   reference is dropped does not free the backing early. Both fold modes.
 
 ## Notes
 
-- Iteration order is unspecified (open-addressing slot order); document it and have tests be
+- Iteration order is unspecified (open-addressing slot order). Document it and have tests be
   order-insensitive.
-- Mutating a map during iteration (growing it) invalidates cursors; document as undefined for now, as
+- Mutating a map during iteration (growing it) invalidates cursors. Document as undefined for now, as
   most languages do, rather than adding modification-detection.

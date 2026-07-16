@@ -38,7 +38,7 @@ the existing call parser:
 let p = Point(1, 2)
 ```
 
-A call whose callee names a type is construction; a call whose callee names a function is an
+A call whose callee names a type is construction. A call whose callee names a function is an
 ordinary call. Lowering tells them apart by looking the name up in the type table versus the
 function table, so no new parser rule is needed for positional construction. Keyword arguments
 (`Point(x=1, y=2)`) are a later, more pythonic addition that requires named-argument parsing.
@@ -109,7 +109,7 @@ into a typed object header:
 
 - The descriptor id identifies the type and indexes a type-descriptor table (see Descriptors).
 - The refcount supports RC. A non-reference-counted or static object can use a sentinel.
-- Fields are laid out at fixed offsets known from the descriptor. Scalar fields inline; reference
+- Fields are laid out at fixed offsets known from the descriptor. Scalar fields inline. Reference
   fields hold a heap section index (the same representation a struct handle uses).
 
 Construction lowers to: allocate the section, write the header, store each field. Field access
@@ -196,7 +196,7 @@ just another `Iterable`.
   with the field map, plus a descriptor id). The lenient form keeps `Custom { name }` until
   resolution binds it to the concrete layout, consistent with the `Ir<IntermediateType>` then
   `Ir<ProcessedType>` flow.
-- Field access type-checks against the declared field types; method calls against the interface
+- Field access type-checks against the declared field types. Method calls against the interface
   signatures. Errors are produced at the lenient level (see LOWERING.md), so the strict IR codegen
   consumes cannot hold an ill-typed field access.
 - Forward references (a type used before its declaration, mutually recursive types) need a
@@ -226,7 +226,7 @@ For us that becomes a later optimization pass, not a v1 feature and not user-vis
 analysis proves a reference does not escape and is not aliased, elide the RC traffic and possibly
 stack-allocate. Also worth borrowing is shape-stability as a safety property (a reference stays
 valid under mutations elsewhere), which suits reference objects with fixed layouts. None of this
-changes the surface language; it only makes the invisible default cheaper. The explicit opt-in
+changes the surface language. It only makes the invisible default cheaper. The explicit opt-in
 controls the principle allows (`using`/`with`, `defer`) remain the user-facing escape hatches when
 someone does want to be deliberate.
 
@@ -234,7 +234,7 @@ someone does want to be deliberate.
 
 - Allocation by descriptor: a way to allocate an object of a given descriptor and write its
   header. Field load/store reuse the existing offset instructions.
-- Methods reuse functions and `CallFn`; `self` is the first argument. Dynamic dispatch later adds
+- Methods reuse functions and `CallFn`. `self` is the first argument. Dynamic dispatch later adds
   a vtable indirection.
 - RC needs increment/decrement operations on reference values and a release path that consults the
   descriptor. The cycle collector is a larger runtime piece (its own plan under `plans/memory/`).
@@ -268,7 +268,7 @@ Each step is shippable and testable on its own.
 - Value versus reference structs: start reference-only (recommended), or allow value structs from
   the start. Affects the whole model.
 - Keyword-argument construction `Point(x=1, y=2)` as a later addition (needs named-argument
-  parsing); positional `Point(1, 2)` is the starting point.
+  parsing). Positional `Point(1, 2)` is the starting point.
 - Interface dispatch default and when dynamic dispatch is worth its representation cost.
 - How much of generics to take on, and monomorphization versus dictionary passing.
 - Descriptor format and whether the refcount lives in the header or a side table.

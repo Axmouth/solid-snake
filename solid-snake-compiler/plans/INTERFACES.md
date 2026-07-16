@@ -68,7 +68,7 @@ extend Circle(Drawable):
 ```
 
 This is Swift's extension model (a type's body plus extension blocks), with Rust's coherence rule
-on top. Inherent methods in the body remain the common, pythonic case; `extend` covers the rest.
+on top. Inherent methods in the body remain the common, pythonic case. `extend` covers the rest.
 
 ## Coherence and module-qualified identity
 
@@ -76,7 +76,7 @@ Retroactive conformance raises the orphan problem: two places adding the same pr
 type would conflict. The rule: you may add a conformance only if you own the type or the protocol.
 
 Protocols and types are identified by their fully-qualified path, so `module1.Protocol1` and
-`module2.Protocol1` are distinct; the bare name is a local alias resolved by imports. Conformance
+`module2.Protocol1` are distinct. The bare name is a local alias resolved by imports. Conformance
 lookup and the orphan rule use the qualified identity, so same-simple-name clashes across modules
 are fine.
 
@@ -138,7 +138,7 @@ and the separation between automatic field release and custom cleanup.
 
 Decided: the keyword is `extend` (over `impl` or `extension`). Generics use monomorphization for now
 (uniform representation plus witnesses remains the documented long-term option, mainly for separate
-compilation of generics across modules; it is not required for whole-program compilation).
+compilation of generics across modules. It is not required for whole-program compilation).
 
 ## Generics (monomorphization)
 
@@ -150,7 +150,7 @@ A worklist drains instances after the main pass, so an instance body that calls 
 pulls in their instances too. Because each instance has concrete types, reference counting, method
 resolution, and bounds all resolve statically with the existing machinery, and there is no runtime
 witness or representation change. Type parameters appear in the AST as `Custom { name }` whose name
-is a parameter; substitution swaps those for the concrete type. Explicit type arguments at the call
+is a parameter. Substitution swaps those for the concrete type. Explicit type arguments at the call
 site and type parameters in nested positions (containers) are not parsed yet.
 
 Implementation notes for what is done: a method is hoisted to a top-level function named

@@ -30,7 +30,7 @@ order the missing pieces are best built in. It is meant to be read cold.
 3. **File I/O. Done.** `read_file`/`write_file`/`file_exists` over the `FileSystem` capability,
    fallible via the status convention. Detailed plan in `plans/FILE_IO.md`.
 4. **Networking.** Native TCP builtins over a non-blocking + `poll` substrate, with a blocking-looking
-   language API. Single-connection to start; async-ready by construction. Detailed plan in
+   language API. Single-connection to start. Async-ready by construction. Detailed plan in
    `plans/TCP_NETWORKING.md`.
 
 The overall I/O architecture and the concurrency-model decision (thin primitives, swappable capability
@@ -42,5 +42,5 @@ backend, colorless blocking-looking surface, `async`/`await` rejected for its co
 - Bytes are held in strings for now (a string is a length-prefixed byte block). A dedicated bytes or
   buffer type may come later if binary handling needs it, but text plus raw byte access covers HTTP.
 - Async, threads, and concurrent connections are explicitly out of scope for the first target.
-- The native builtin layer stays thin (syscalls: I/O bytes, filesystem, sockets); everything
+- The native builtin layer stays thin (syscalls: I/O bytes, filesystem, sockets). Everything
   expressible in the language lives in the prelude or standard library.

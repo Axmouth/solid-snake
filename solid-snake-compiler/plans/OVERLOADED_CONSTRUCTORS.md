@@ -11,11 +11,11 @@ argument types like any overloaded call.
 All paths `solid-snake-compiler/src/`.
 
 - Overload table: `overloads: HashMap<String, Vec<OverloadEntry>>` (`intermediate_pass1.rs:1259`),
-  `OverloadEntry { params, link }` (`:1274`), populated in `collect_function_decls` (`:2099`); first
+  `OverloadEntry { params, link }` (`:1274`), populated in `collect_function_decls` (`:2099`). First
   occurrence keeps the plain name as link, later ones use `mangle_overload` (`type_system.rs:199`).
   Call sites match `params == arg_types` (free function `~3236`, method `~2695`).
 - Struct construction: struct-call detection + `StructNew` emit in the `ExprKind::Call` arm
-  (`~3058-3104`); arity checked against `struct_layout(name).fields`.
+  (`~3058-3104`). Arity checked against `struct_layout(name).fields`.
 - Method hoisting: `hoist_methods` (`~1803`) turns a type's methods into `Type.method` overloads.
 - `FuncSig`/`function_table` (`~1237`) map an overload link to its id/params/ret.
 
@@ -34,7 +34,7 @@ Chosen surface (pick at implementation, kept consistent): user constructors are 
 in the type body, `def init(x: Int): ...` with no explicit `self` result, desugared to a function
 returning the type that allocates via the all-fields path and runs the body's field assignments.
 Simpler alternative to start: user constructors are ordinary free functions returning the type,
-registered as overloads of the type name; no new syntax, just allow a function named like a type.
+registered as overloads of the type name. No new syntax, just allow a function named like a type.
 
 ## Steps
 
@@ -49,14 +49,14 @@ registered as overloads of the type name; no new syntax, just allow a function n
 3. User constructors: allow a function/method whose name is a declared type and whose return type is
    that type to register as an overload of the type name. Validate the return type. If using an `init`
    method form, desugar it (hoist like a method, synthesize the allocate + return).
-4. Ambiguity/overlap: reuse the existing exact-match overload resolution (no conversions); a user
+4. Ambiguity/overlap: reuse the existing exact-match overload resolution (no conversions). A user
    constructor whose params equal the all-fields signature is a conflict, reported clearly.
 5. Inference: `infer_call_type`/`infer_expr_type` (`~3914`/`~3859`) already infer a struct-construction
-   call's type as the type; ensure they consult the overload set so a user-constructor call also
+   call's type as the type. Ensure they consult the overload set so a user-constructor call also
    infers the type.
 6. Tests: a type with the implicit constructor plus a user `Point()` (zero-arg) and a
-   `Point(Float, Float)` polar constructor; dispatch by argument types; a reference-field constructor
-   is reference counted; a conflicting overload errors; both fold modes.
+   `Point(Float, Float)` polar constructor. Dispatch by argument types. A reference-field constructor
+   is reference counted. A conflicting overload errors. Both fold modes.
 
 ## Notes
 

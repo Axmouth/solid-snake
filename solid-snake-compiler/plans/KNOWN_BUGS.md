@@ -79,13 +79,13 @@ changed, so a variable's location cannot differ between paths:
 
 - If a function has more distinct variables than register-resident capacity (usable registers minus a
   small working set), the least-accessed variables (a use-count victim policy) become
-  memory-resident, each with a fixed spill-table slot; the rest stay register-resident with the
+  memory-resident, each with a fixed spill-table slot. The rest stay register-resident with the
   existing dynamic allocation and last-drop reuse.
 - A register-resident variable uses its register directly. A memory-resident variable is loaded into a
   working register before each use and stored back after each def, always to the same slot. Between
   statements every memory-resident variable rests in its slot, so all paths agree on where it lives.
 - Working registers are the top few of the usable range, taken transiently within one statement
-  (which is branch-free, the IR being flattened) and returned at the statement boundary; element
+  (which is branch-free, the IR being flattened) and returned at the statement boundary. Element
   loops release per iteration so wide literals do not exhaust them.
 - The spill table is freed on every return path (above), sized to the memory-resident count.
 
@@ -101,8 +101,8 @@ resists spilling, avoiding a load/store every iteration. Test `loop_weighting_ke
 Remaining tradeoff: spilling functions give up dynamic register reuse among the memory-resident set,
 and victim selection is still a static heuristic rather than true live-range analysis. Both only
 affect functions with more than ~109 distinct variables. A single statement needing more simultaneous
-working registers than exist reports "statement needs more working registers than are available";
-only a hand-written literal with many memory-resident operands at once could reach it.
+working registers than exist reports "statement needs more working registers than are available".
+Only a hand-written literal with many memory-resident operands at once could reach it.
 
 Original Bug 2 description follows.
 
@@ -134,7 +134,7 @@ while n < 30:
 ```
 
 Characterized:
-- A trivial body (`return 0`) does not trigger it; a simple single loop without nested conditionals
+- A trivial body (`return 0`) does not trigger it. A simple single loop without nested conditionals
   or a loop-local declaration does not either. The combination does.
 - The function need not be called, so this is compile-time cross-contamination: lowering the complex
   function mutates state that changes another function's reference-counting code. The suspects are the
@@ -145,5 +145,5 @@ Characterized:
 
 - Error messages need a dedicated quality pass so they are maximally helpful (specific, well-spanned,
   actionable). Some internal-compiler-error messages are terse. Tracked separately.
-- `and`/`or`, `>=`, `<=`, and `!=` were missing from codegen and have been wired up; they were found
+- `and`/`or`, `>=`, `<=`, and `!=` were missing from codegen and have been wired up. They were found
   the same way. Worth auditing the operator matrix for any remaining gaps.

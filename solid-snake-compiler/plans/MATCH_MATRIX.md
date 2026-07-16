@@ -1,6 +1,6 @@
 # `match` capability matrix
 
-What pattern matching supports today versus what is planned. `match` is a large surface; this tracks
+What pattern matching supports today versus what is planned. `match` is a large surface. This tracks
 it so the gaps are explicit. Status: **done**, **partial**, **planned**. Companion to
 `ERROR_HANDLING.md` (Phase 3 built the base).
 
@@ -11,7 +11,7 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 | Statement `match e:` with block arms | done | Runs arms for effect. |
 | `let x = match e:` (value) with inline-expression arms | done | `case Ok(v): v`. Arms unify to the result type. |
 | `return match e:` | done | Value position inside a return. |
-| Value arm that is a block yielding a value | planned | A block arm in value position does not produce a value yet; use an inline expression. |
+| Value arm that is a block yielding a value | planned | A block arm in value position does not produce a value yet. Use an inline expression. |
 | `match` nested in a larger expression (`print(match ...)`, `f(match ...)`, `a + match ...`) | planned | The multi-line match is only an atom in `let`/`return`/statement position today. |
 
 ## Scrutinee
@@ -22,7 +22,7 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 | Generic enum instance (`Option[Int]`) | done | The scrutinee must resolve to a concrete instance. |
 | Generic-enum function parameter (`def f(o: Option[Int])`) | done | Signature generics are now monomorphized. |
 | Returning a generic enum (`-> Option[Int]`, including `return None`) | done | |
-| Literal switch on `Int` / `String` / `Bool` (match on a non-enum) | planned | Only enums today; a non-enum scrutinee errors. |
+| Literal switch on `Int` / `String` / `Bool` (match on a non-enum) | planned | Only enums today. A non-enum scrutinee errors. |
 
 ## Patterns
 
@@ -62,7 +62,7 @@ it so the gaps are explicit. Status: **done**, **partial**, **planned**. Compani
 
 ## Cross-cutting blockers (not match-specific, but they gate it)
 
-- **Generic types in function signatures — FIXED.** `resolve_declared_type` now runs over function
+- **Generic types in function signatures (FIXED).** `resolve_declared_type` now runs over function
   parameter and return types (in `collect_function_decls`, `lower_function_unit`, and `def_link_name`
   via a read-only `mangle_declared_type`), so `def f(o: Option[Int]) -> Result[Int, E]` monomorphizes
   its signature. Matching on a generic-enum parameter and returning a generic enum (including a bare

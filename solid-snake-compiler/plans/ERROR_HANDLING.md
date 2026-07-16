@@ -21,7 +21,7 @@ rejected as less reliable and a heavier runtime feature.
 
 An enum value is a heap object laid out exactly like a struct: `[descriptor id][refcount][payload]`.
 Each variant is registered as its own struct-like layout with its own descriptor id, and that
-descriptor id doubles as the tag. `Ok(5)` allocates an `Ok$Int$String` object; `Err(e)` allocates an
+descriptor id doubles as the tag. `Ok(5)` allocates an `Ok$Int$String` object. `Err(e)` allocates an
 `Err$Int$String` object. A variable of the enum type holds a pointer to whichever variant object.
 
 Consequences:
@@ -35,7 +35,7 @@ Consequences:
   `Ok$Int$String` and `Err$Int$String` variant layouts, each via `alloc_descriptor_id`.
 
 The enum type itself (`Result$Int$String`) is a compile-time record listing its variant descriptor
-ids and names; it is never a descriptor of its own. Values are statically typed as the enum but point
+ids and names. It is never a descriptor of its own. Values are statically typed as the enum but point
 to a variant object at runtime.
 
 There is dormant scaffolding to connect, not invent: `IntermediateType::Enum`,
@@ -44,7 +44,7 @@ and `parse_enum_body` (parses `A | B(Int) | C{x: Int}`) already exist, wired to 
 
 ## Syntax
 
-Declaration (indentation block, one variant per line; payloads are tuple-style or unit):
+Declaration (indentation block, one variant per line, payloads tuple-style or unit):
 
 ```
 enum Option[T]:
@@ -106,18 +106,18 @@ Unrecoverable builtin errors keep using the existing trap path.
 ## Codebase map (touch points)
 
 All paths are `solid-snake-compiler/src/` unless noted. Line numbers are approximate anchors from the
-map made at planning time; confirm by symbol name, since edits will shift them.
+map made at planning time. Confirm by symbol name, since edits will shift them.
 
 - Pipeline driver: `analyze_ast_with_opts` (`intermediate_pass1.rs:~1998`). Order: `prelude_ast()`
   prepend → `hoist_methods` (`~1803`) → `collect_struct_decls` (`~2042`) → `layout.seed_dynamic_ids`
   (`layout.rs:~98`) → `collect_protocol_decls` → `collect_function_decls` (`~2099`) →
-  `check_conformances` → `create_scopes_map_ast` (main lowering, `~2020` calls; body handlers
+  `check_conformances` → `create_scopes_map_ast` (main lowering, `~2020` calls. Body handlers
   throughout) → drain `pending_instances` worklist (`~2024`) → `resolve_types` (`~2035`).
 - Lenient vs typed IR: everything lowers as `IrStmt<IntermediateType>` then converts to
   `IrStmt<ProcessedType>` via `try_to_typed_ir_stmt` (`~508`). Codegen consumes only the typed form.
 - Lexer: `logos_token.rs` (add `#[token("enum")]`, `#[token("match")]`, `#[token("case")]`),
   `token.rs` (`Token` variants + `err_display`). Note a capitalized `Token::Enum` already lexes the
-  word `"Enum"` as a type token; add distinct lowercase declaration/keyword tokens.
+  word `"Enum"` as a type token. Add distinct lowercase declaration/keyword tokens.
 - Parser: `parse_statement` (`parser/statement.rs:~41`), `parse_typedef_stmt` (`~353`),
   `parse_type_body` (`~405`), `parse_type_params` (`~681`), `parse_conformance_list` (`~452`),
   `parse_fn_def`, `parse_params` (`~712`). Enum-body variant parser already exists:
@@ -152,15 +152,15 @@ map made at planning time; confirm by symbol name, since edits will shift them.
   `release_cascade` (`executor/interpreted/opcode_impl/memory.rs:~166`), `DESCRIPTOR_OFFSET=0`,
   `REFCOUNT_OFFSET=8`. No VM change is expected for enums (variant-as-struct reuses the struct path).
 
-## Phase 1: `enum` declaration and layout — DONE
+## Phase 1: `enum` declaration and layout: DONE
 
 Goal: `enum Name[params]:` with tuple/unit variants parses, and each variant registers as a
 struct-like layout with its own descriptor id. No construction or match yet. Non-generic first.
 
-Landed: lowercase `enum` (plus `match`/`case`) keywords; `ASTNode::EnumDef` + `EnumVariant`;
-`parse_enum_def`/`parse_enum_body`; `collect_enum_decls` registering each variant as a
+Landed: lowercase `enum` (plus `match`/`case`) keywords. `ASTNode::EnumDef` + `EnumVariant`.
+`parse_enum_def`/`parse_enum_body`. `collect_enum_decls` registering each variant as a
 `StructLayout` keyed `Enum.Variant` (positional fields `_0`, `_1`) with a dense descriptor id, plus an
-`EnumLayout` (`layout.rs`) and a bare-variant-name index; generic enums stored as `EnumTemplate`.
+`EnumLayout` (`layout.rs`) and a bare-variant-name index. Generic enums stored as `EnumTemplate`.
 Reference payloads get traced descriptors for free via the struct path. Test
 `enum_declaration_registers_variant_layouts`. Enum-body methods are parsed but not yet hoisted (Phase
 4).
@@ -186,17 +186,17 @@ Reference payloads get traced descriptors for free via the struct path. Test
    `IntermediateType::Enum { variants }` for the enum where the type system needs the variant set
    (exhaustiveness, inference). Wire the `try_to_processed` enum arm (already present) and remove the
    `bytecode_gen.rs:~58 ProcessedType::Enum => todo!()` (an enum-typed value is represented by a
-   variant struct pointer at runtime, so the enum type itself never needs a size at codegen; make the
+   variant struct pointer at runtime, so the enum type itself never needs a size at codegen. Make the
    arm return the pointer/handle representation like `Custom`).
-6. Tests: an `enum` declaration parses (AST snapshot / no error); a program declaring an enum but not
+6. Tests: an `enum` declaration parses (AST snapshot / no error). A program declaring an enum but not
    using it compiles clean. No runtime behavior yet.
 
-## Phase 2: variant construction — DONE
+## Phase 2: variant construction: DONE
 
 Goal: `Ok(5)`, `None`, `Invalid("x")` build variant objects.
 
 Landed: non-generic tuple variants (`Circle(1.5)`) and unit variants (`Red`) lower to `StructNew` of
-the variant, typed as the enum; generic variants (`Ok(5)`, `None`) instantiate the concrete enum
+the variant, typed as the enum. Generic variants (`Ok(5)`, `None`) instantiate the concrete enum
 (`instantiate_generic_enum`) and build it, completing type parameters the payload does not fix from a
 `let x: Result[Int, Error] = ...` annotation (`enum_bindings_from_args_and_hint`). A general fix along
 the way: `resolve_declared_type` collapses a generic annotation (`Box[Int]`, `Result[Int, E]`) to its
@@ -214,7 +214,7 @@ the struct path. Tests `variant_construction_reference_counts`, `generic_variant
    `E`). Use `unify_type_params` (`type_system.rs:~268`) over the payload to bind what it can, then
    complete the rest from the call-site type hint (the `Option<&IntermediateType>` already threaded
    into `flatten_expr_to_var`) or a `let x: Result[Int, Error] = ...` annotation. If params remain
-   unbound and there is no hint, error with a clear "cannot infer type arguments for `Ok`; annotate
+   unbound and there is no hint, error with a clear "cannot infer type arguments for `Ok`. Annotate
    the binding" message. On full binding, instantiate the enum (Phase 1's generic path) so the
    concrete variant layouts exist, then emit against the concrete variant descriptor id.
 3. Generic enums: add an enum analog of `instantiate_generic_type` (`~2257`) that, given
@@ -223,10 +223,10 @@ the struct path. Tests `variant_construction_reference_counts`, `generic_variant
    queues any nested `PendingInstance`s. Register an `EnumTemplate` beside `GenericTypeTemplate`.
 4. `infer_expr_type`/`infer_call_type` (`~3859`): a variant constructor call infers the enum type
    (using the same hint completion) so `let`/argument inference works without lowering.
-5. Tests: construct each variant; a reference payload (`Ok("hi")`) is reference counted (build in a
-   loop, heap stays flat); both fold modes.
+5. Tests: construct each variant. A reference payload (`Ok("hi")`) is reference counted (build in a
+   loop, heap stays flat). Both fold modes.
 
-## Phase 3: `match` (expression and statement) — DONE
+## Phase 3: `match` (expression and statement): DONE
 
 Goal: `match e: case Ok(v): ...; case Err(e): ...` dispatches on the variant and binds the payload,
 both as a statement and as a value.
@@ -234,10 +234,10 @@ both as a statement and as a value.
 Landed: `match`/`case` parse to `ExprKind::Match` (a statement match is an expression statement).
 `lower_match` reads the scrutinee's descriptor id (the tag) at offset 0, compares it to each variant's
 descriptor id, jumps to the matching arm, binds payload slots via `FieldGet`, and runs the arm. An
-inline-expression arm (`case Ok(v): v`) writes its value into the match target (value position); a
-block arm runs for effect. Exhaustiveness is checked (every variant covered once; unknown variant,
+inline-expression arm (`case Ok(v): v`) writes its value into the match target (value position). A
+block arm runs for effect. Exhaustiveness is checked (every variant covered once. Unknown variant,
 wrong binding arity, and duplicate arms error clearly). Each binding is released at the arm's end,
-balancing the FieldGet retain; an escaping binding is safe because the arm value gets its own reference
+balancing the FieldGet retain. An escaping binding is safe because the arm value gets its own reference
 when assigned into the target. Tests: `statement_match_dispatches_and_binds`,
 `expression_match_yields_a_value`, `match_binds_reference_payload_without_leaking`,
 `match_in_loop_does_not_leak`. Deferred: block arms in value position (use an inline expression there),
@@ -246,60 +246,60 @@ a wildcard `case _`, and nested/literal patterns.
 1. Lexer/AST/parser: add `match`/`case` keywords. `ASTNode::MatchStmt { scrutinee: Expr, arms:
    Vec<MatchArm> }` and an `ExprKind::Match { scrutinee, arms }` for value position. `MatchArm {
    pattern: Pattern, body: Block, span }`, `Pattern { variant: String, bindings: Vec<String> }`
-   (tuple bindings; unit = empty). Parse `match EXPR:` then an indented block of `case Variant(a, b):`
+   (tuple bindings, unit = empty). Parse `match EXPR:` then an indented block of `case Variant(a, b):`
    blocks.
 2. Statement lowering (`create_scopes_map_ast`, mirror the `IfStmt` arm `~4363`): flatten the
-   scrutinee to a var `s`; emit `FieldGet { dest: tag, base: s, offset: DESCRIPTOR_OFFSET(0) }` to
-   read the variant descriptor id; for each arm, emit `tag == variant_k_descriptor_id` (an
-   `IrExpr::Binary`), `JumpIf arm_k_label`; a final `Jump` to a trap/unreachable if not exhaustive
-   (should not happen after the check); each arm label binds payloads via `FieldGet { base: s, offset:
+   scrutinee to a var `s`. Emit `FieldGet { dest: tag, base: s, offset: DESCRIPTOR_OFFSET(0) }` to
+   read the variant descriptor id. For each arm, emit `tag == variant_k_descriptor_id` (an
+   `IrExpr::Binary`), `JumpIf arm_k_label`. A final `Jump` to a trap/unreachable if not exhaustive
+   (should not happen after the check). Each arm label binds payloads via `FieldGet { base: s, offset:
    OBJECT_HEADER_SIZE + i*8 }` into the pattern's binding vars (retain reference bindings), lowers the
-   body, then `Jump exit`; `exit` label after. Reuse `LabelAllocator` and `lower_conditional_branch`
+   body, then `Jump exit`. `exit` label after. Reuse `LabelAllocator` and `lower_conditional_branch`
    patterns.
-3. Exhaustiveness: from the scrutinee's enum type, require every variant covered; error listing the
+3. Exhaustiveness: from the scrutinee's enum type, require every variant covered. Error listing the
    missing variants otherwise. (Wildcard `case _:` is a later extension.)
 4. Expression form: `ExprKind::Match` in `flatten_expr_to_var` lowers like the statement but each arm
    writes its value into a shared result temp `r`, and the match expression yields `r`. All arm value
-   types must unify (compute the common type via `infer_expr_type` over each arm's value); this is the
+   types must unify (compute the common type via `infer_expr_type` over each arm's value). This is the
    result temp's type. `let x = match ...` and `match` nested in a larger expression both fall out of
    flattening to `r`.
 5. `infer_expr_type` `Match` arm: the match's type is the unified arm type.
 6. RC of the scrutinee: the matched value is dropped once at the end of the match (all arms share the
-   drop), consistent with existing scope-drop handling; ensure a payload binding that escapes (is
+   drop), consistent with existing scope-drop handling. Ensure a payload binding that escapes (is
    returned/stored) is retained.
-7. Tests: statement and expression match over `Option`/`Result`; payload binding; a reference payload
-   matched and used; exhaustiveness error on a missing arm; both fold modes.
+7. Tests: statement and expression match over `Option`/`Result`. Payload binding. A reference payload
+   matched and used. Exhaustiveness error on a missing arm. Both fold modes.
 
-## Phase 4: prelude `Option`, `Result`, `Error` — DONE
+## Phase 4: prelude `Option`, `Result`, `Error`: DONE
 
 Landed: `prelude.ss` defines `enum Option[T]` (Some/None), `enum Result[T, E]` (Ok/Err), and a
 non-generic `enum Error` (NotFound/PermissionDenied/Invalid(String)), with methods `is_some`/`is_none`/
 `unwrap_or` on Option and `is_ok`/`is_err`/`unwrap_or` on Result (each over `match self`). Generic-enum
 methods are hoisted per instance (already built in `instantiate_generic_enum`). A function-id
 collision fixed here: a function returning a generic enum with a method got the method's id, because
-the id was assigned before the return type was resolved (which registers the method) — the return type
+the id was assigned before the return type was resolved (which registers the method). The return type
 is now resolved first. Tests `prelude_option_result_methods`,
 `enum_method_does_not_collide_with_returning_function`. Deferred: `unwrap`/`expect` (need a
 trap-with-message), `map`/`and_then` (need generic method return-type inference), non-generic enum
-methods (Error has none yet; `hoist_methods` has no `EnumDef` arm).
+methods (Error has none yet. `hoist_methods` has no `EnumDef` arm).
 
 Original notes follow.
 
 1. In `prelude.ss` (already supports generic types): declare `enum Option[T]: Some(T); None`,
    `enum Result[T, E]: Ok(T); Err(E)`, and `enum Error: NotFound; PermissionDenied; Invalid(String)`.
-2. Methods (hoisted like struct/generic-type methods; ensure Phase 1 hoists enum methods and Phase 2's
+2. Methods (hoisted like struct/generic-type methods. Ensure Phase 1 hoists enum methods and Phase 2's
    enum-instance path hoists per instance): `is_ok`/`is_err`/`is_some`/`is_none` (bool via match),
    `unwrap_or(self, default: T) -> T`, and `map`-style helpers as generics grow. Keep them
    single-return where the early-return bug workaround still matters (now fixed, so early returns are
    fine).
-3. Tests: `unwrap_or` on both variants; `is_ok`; both fold modes.
+3. Tests: `unwrap_or` on both variants. `is_ok`. Both fold modes.
 
-## Phase 5: `?` operator — DONE
+## Phase 5: `?` operator: DONE
 
 Goal: `let x = f()?` propagates errors.
 
-Landed: a postfix `?` token, `ExprKind::Try`, and `lower_try`. `e?` reads the scrutinee's tag; on
-Ok/Some it yields the payload (the `?` expression's value); on Err/None it rebuilds the error with the
+Landed: a postfix `?` token, `ExprKind::Try`, and `lower_try`. `e?` reads the scrutinee's tag. On
+Ok/Some it yields the payload (the `?` expression's value). On Err/None it rebuilds the error with the
 *enclosing* function's descriptor and returns it early. Reference counting is explicit (not a `match`
 desugar, whose post-arm drops a `return` would skip): the error path releases the scrutinee and the
 extracted payload before returning, and the success path releases the scrutinee after taking the
@@ -312,22 +312,22 @@ parameters. Tests `try_operator_propagates_result`, `try_operator_propagates_opt
 
 Enums, `match`, `Result`/`Option`/`Error`, and `?` are all in. Errors are values, handled ergonomically
 or propagated with `?`, and a program recovers instead of trapping. This unblocks the fallible file
-I/O and networking builtins (`plans/FILE_IO.md`, `plans/TCP_NETWORKING.md`); Phase 6 (the fallible
+I/O and networking builtins (`plans/FILE_IO.md`, `plans/TCP_NETWORKING.md`). Phase 6 (the fallible
 builtin convention) is the bridge to those.
 
 1. Lexer/parser: postfix `?` on an expression → `ExprKind::Try { inner }`.
-2. Lowering (`flatten_expr_to_var`): flatten `inner` to a temp `t`; require the enclosing function's
+2. Lowering (`flatten_expr_to_var`): flatten `inner` to a temp `t`. Require the enclosing function's
    return type is `Result[_, E]` (for a `Result` `t`) or `Option[_]` (for an `Option` `t`), else a
    clear error. Emit the tag read + compare: on the error/none variant, construct the propagated value
-   (`Err(payload)` / `None`) and `Return` it; on success, the `Try` expression yields the payload
+   (`Err(payload)` / `None`) and `Return` it. On success, the `Try` expression yields the payload
    binding. Reuse Phase 3's match lowering with two arms (success binds and continues, failure
    returns).
-3. The enclosing function's return type is available during lowering (function context); thread it in
+3. The enclosing function's return type is available during lowering (function context). Thread it in
    if not already.
-4. Tests: a function chaining `?` over `Result` returns early on `Err`, yields on `Ok`; the `Option`
-   analog; a `?` in a non-`Result` function is a clear compile error; both fold modes.
+4. Tests: a function chaining `?` over `Result` returns early on `Err`, yields on `Ok`. The `Option`
+   analog. A `?` in a non-`Result` function is a clear compile error. Both fold modes.
 
-## Phase 6: fallible-builtin convention — DONE
+## Phase 6: fallible-builtin convention: DONE
 
 Goal: a builtin can fail without trapping, surfaced as a `Result`.
 
@@ -348,7 +348,7 @@ Original notes follow.
    reads the flag, and returns `Ok(value)` or `Err(Error.NotFound)` (mapping flag/code to an `Error`
    variant). This keeps the flag hidden and the surface `Result`.
 4. First real consumer is file I/O (see `plans/FILE_IO.md`).
-5. Tests: a wrapped fallible builtin returns `Ok`/`Err` without trapping; both fold modes.
+5. Tests: a wrapped fallible builtin returns `Ok`/`Err` without trapping. Both fold modes.
 
 Each phase is verifiable on its own and lands with source-based tests run under both fold modes
 (`run_src`, which asserts identical output folded and `--no-opt`).

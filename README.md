@@ -102,15 +102,15 @@ cargo run --bin docgen
 
 ## Workspace layout
 
-- `solid-snake-vm` — the register-based bytecode VM: instruction set, encoding, execution, heap with
+- `solid-snake-vm`: the register-based bytecode VM: instruction set, encoding, execution, heap with
   reference counting, and the builtin functions.
-- `solid-snake-compiler` — the language front end and code generator: lexer, parser, type checking,
+- `solid-snake-compiler`: the language front end and code generator: lexer, parser, type checking,
   monomorphization, IR, and bytecode generation. The prelude and the examples live here and at the repo
   root.
-- `solid-snake-vm-macros` — the declarative macros that generate opcode bindings, encoding, and dispatch
+- `solid-snake-vm-macros`: the declarative macros that generate opcode bindings, encoding, and dispatch
   from instruction definitions.
-- `solid-snake-bytecode-file-format` — the on-disk bytecode format.
-- `solid-snake-wasm` — a wasm build of the VM for running in the browser, sandboxed away from the real
+- `solid-snake-bytecode-file-format`: the on-disk bytecode format.
+- `solid-snake-wasm`: a wasm build of the VM for running in the browser, sandboxed away from the real
   system.
 
 ## The VM underneath
@@ -126,13 +126,13 @@ keeps a future native or C compilation target on the table.
 Design work happens in docs before code. `solid-snake-compiler/plans/` holds the detailed plans and the
 reasoning behind them, each written to be read cold:
 
-- `IO_DESIGN.md` — the I/O and concurrency model (readiness-based, colorless, thin primitives).
-- `WEB_SERVER_TARGET.md` — the medium-term north star, a small synchronous web server, and the pieces it
+- `IO_DESIGN.md`: the I/O and concurrency model (readiness-based, colorless, thin primitives).
+- `WEB_SERVER_TARGET.md`: the medium-term north star, a small synchronous web server, and the pieces it
   needs.
-- `FILE_IO.md`, `TCP_NETWORKING.md` — the file and network builtins toward that target.
-- `DECORATORS.md` — compiler decorators and intrinsic builtin bindings.
-- `ERROR_HANDLING.md`, `MATCH_MATRIX.md` — the error-handling arc and match coverage.
-- `ASSESSMENTS.md` — the queue of larger design questions not yet acted on (AOT and C transpilation,
+- `FILE_IO.md`, `TCP_NETWORKING.md`: the file and network builtins toward that target.
+- `DECORATORS.md`: compiler decorators and intrinsic builtin bindings.
+- `ERROR_HANDLING.md`, `MATCH_MATRIX.md`: the error-handling arc and match coverage.
+- `ASSESSMENTS.md`: the queue of larger design questions not yet acted on (AOT and C transpilation,
   a module system, refined types, inlining and tail calls).
 
 ## Status

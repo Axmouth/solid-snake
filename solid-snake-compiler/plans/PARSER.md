@@ -1,24 +1,24 @@
 # Parser Refactor Plan
 
 **Status:** design spec for refactoring the compiler's parser. This is a **refactor, not a
-restart** — most of the foundation already exists and the 153 passing parser tests are the
+restart**. Most of the foundation already exists and the 153 passing parser tests are the
 safety net. Companion to the VM plans under `../../solid-snake-vm/plans/`.
 
 ## Goals
 
-1. **Modularity via composable combinators** — small reusable helpers (`delimited`, `sep_by`,
+1. **Modularity via composable combinators**: small reusable helpers (`delimited`, `sep_by`,
    `many`, `optional`, `alt`) that build up parsers like `parse_type`, `parse_block`, etc.
-2. **Iterative expression parsing** — replace the per-precedence function chain with one
-   Pratt/shunting-yard loop driven by a precedence table; recursion-free (overflow-safe) for
+2. **Iterative expression parsing**: replace the per-precedence function chain with one
+   Pratt/shunting-yard loop driven by a precedence table. Recursion-free (overflow-safe) for
    the deepest-nesting part of real code.
-3. **One error-handling convention** — `PResult<T>` + `?` everywhere; recovery at statement
+3. **One error-handling convention**: `PResult<T>` + `?` everywhere. Recovery at statement
    boundaries via `ctx`.
-4. **Keep the good parts** — `TokenStream`, `Spanned<Token>`, lexer/offside handling, spans,
+4. **Keep the good parts**: `TokenStream`, `Spanned<Token>`, lexer/offside handling, spans,
    ariadne diagnostics. Do not regress diagnostics quality.
 
 ## Guiding principle: non-self, non-instance functions
 
-Combinators are **free functions** — **non-`self`, non-instance**, called directly — *not* methods
+Combinators are **free functions**: **non-`self`, non-instance**, called directly, *not* methods
 on structs and *not* structs carrying fields. They are not "pure" (they advance the cursor and
 record errors), but they hold **no per-combinator state**: all state lives in the
 `&mut TokenStream` and `&mut ParseContext` passed in. A combinator is data-in / result-out over
@@ -31,7 +31,7 @@ pub type ParseResult<T> = Result<T, ParseError>;
 // fn(&mut TokenStream, &mut ParseContext) -> ParseResult<T>
 ```
 
-**Implemented:** combinators take sub-parsers as plain `impl Fn`/`FnMut` bounds — *no
+**Implemented:** combinators take sub-parsers as plain `impl Fn`/`FnMut` bounds, with *no
 `Parser` trait at all*. A blanket-impl trait was considered and rejected (YAGNI): nothing
 consumes a `dyn Parser`, and `impl Fn` bounds already make functions first-class without
 the lifetime/type machinery. The old, unused, ctx-less `Parse` trait was deleted.
@@ -39,19 +39,19 @@ the lifetime/type machinery. The old, unused, ctx-less `Parse` trait was deleted
 **Why free functions over structs** (decided):
 
 - No boxing, no return-position `impl Trait` lifetime fights, no struct boilerplate.
-- Recursion is trivial: pass `parse_expr` (a `fn`) directly as an argument — no `Box<dyn>`.
-- The blanket impl makes functions first-class; structs remain possible but unnecessary.
-- Note: the dynamic-dispatch cost that mattered in the VM hot loop is **irrelevant here** —
+- Recursion is trivial: pass `parse_expr` (a `fn`) directly as an argument, no `Box<dyn>`.
+- The blanket impl makes functions first-class. Structs remain possible but unnecessary.
+- Note: the dynamic-dispatch cost that mattered in the VM hot loop is **irrelevant here**:
   the parser runs once at compile time. We optimize for readability, not per-call speed.
 
 **The one ergonomic cost:** a sub-parser that needs fixed params is wrapped in a closure at the
 call site, e.g. `sep_by(|s, ctx| delimited(LBracket, parse_expr, RBracket, s, ctx), Comma)`.
-Closures pass as generic `impl Fn` — still no boxing. Minor, and localized.
+Closures pass as generic `impl Fn`, still no boxing. Minor, and localized.
 
-Eager evaluation: combinators take `(stream, ctx)` and run immediately; composition is nested
+Eager evaluation: combinators take `(stream, ctx)` and run immediately. Composition is nested
 function calls, not building a deferred grammar value.
 
-## Current state — reuse vs. build
+## Current state: reuse vs. build
 
 | Piece | Status | Action |
 |---|---|---|
@@ -81,7 +81,7 @@ fn optional<'a, T>(p: impl Fn(...) -> PResult<T>, s, ctx) -> PResult<Option<T>>;
 fn alt<'a, T>(branches: &[&dyn Fn(...) -> PResult<T>], s, ctx) -> PResult<T>;      // first that matches
 ```
 
-`parse_binary_chain` (already in `expression.rs`) is the existing proof this pattern works;
+`parse_binary_chain` (already in `expression.rs`) is the existing proof this pattern works.
 generalize it into this set. Structural rules (params, blocks, type args, enum bodies) are
 expressed by composing these.
 
@@ -113,19 +113,19 @@ loop {
 // fold(): pop op + 2 operands -> Expr::bin_op(...)
 ```
 
-- Precedence/associativity live in the table — adding an operator is a table row, not a function.
-- Parens: `(` pushes a marker; `)` folds until the marker — no recursion.
-- Unary handled in the prefix step; postfix in step 3 (tighter than prefix).
-- **Keep this as a dedicated hand-written loop, not a combinator** — precedence is the one thing
+- Precedence/associativity live in the table, so adding an operator is a table row, not a function.
+- Parens: `(` pushes a marker. `)` folds until the marker, no recursion.
+- Unary handled in the prefix step. Postfix in step 3 (tighter than prefix).
+- **Keep this as a dedicated hand-written loop, not a combinator**: precedence is the one thing
   combinator libraries handle awkwardly.
 
 ## Structural grammar: recursive + a documented nesting limit (do NOT rewrite iteratively)
 
-Statements/blocks/types stay recursive — clean and good for spans/diagnostics. Converting them to
+Statements/blocks/types stay recursive, which is clean and good for spans/diagnostics. Converting them to
 an explicit pushdown automaton is the "mega hard," low-value part and would hurt error messages.
 
-Instead, ship a **documented, enforced nesting limit** — generous, but set well *before* the OS
-stack limit — so deep input fails as a clean compile error instead of a process crash. This is a
+Instead, ship a **documented, enforced nesting limit**: generous, but set well *before* the OS
+stack limit, so deep input fails as a clean compile error instead of a process crash. This is a
 deliberate, **spec'd language limit**, not just an implementation detail: it's part of the
 parser's contract, so it's predictable and the same on every platform (the OS stack limit is not).
 
@@ -147,75 +147,75 @@ if ctx.depth > MAX_NESTING_DEPTH {
 ```
 
 Notes:
-- **Apply it at every recursive entry point**, not just one rule — the guarantee is only as
+- **Apply it at every recursive entry point**, not just one rule. The guarantee is only as
   strong as the least-guarded path. A small RAII guard helper (decrement on drop) avoids missing
   a `depth -= 1` on early returns.
 - **Pick the constant well below the real ceiling.** The OS stack admits *tens of thousands* of
-  frames depending on frame size; 1024 leaves a large safety margin while being far more than any
+  frames depending on frame size. 1024 leaves a large safety margin while being far more than any
   human-written code needs. Generous but bounded.
-- **Expressions are exempt** — they parse iteratively (heap stacks, see above), so they can't
+- **Expressions are exempt**: they parse iteratively (heap stacks, see above), so they can't
   overflow the OS stack. If desired, cap the operand/op stack sizes too as a *resource* limit
-  (graceful, not a crash) — ties to the "resource exhaustion" failure mode in the VM design notes.
+  (graceful, not a crash), tying to the "resource exhaustion" failure mode in the VM design notes.
 - This converts a *crash* into a clean *diagnostic* for a handful of lines, which is the actual
   robustness goal. Convert a specific construct to a true explicit stack later only if fuzzing
   shows a real need.
 
 > Note: making the parser iterative does **not** reliably improve speed (an explicit `Vec` work
 > stack can be as slow as native call frames). The benefit is bounded stack usage / overflow
-> safety — which expressions get via the loop above, and structural rules get via the guard.
+> safety, which expressions get via the loop above, and structural rules get via the guard.
 
 ## Error handling
 
-- One convention: every rule returns `PResult<T>`; use `?`.
+- One convention: every rule returns `PResult<T>`. Use `?`.
 - **Migrate `typing.rs`** off `passret!`/`passcont!`/`IntermediateType::Indeterminate` onto
   `PResult` + `?`.
 - Recovery happens at **statement boundaries**: `parse_program` catches a rule `Err`, records it
-  via `ctx.record`, skips to the next statement (resync on Newline/Dedent), and continues — so one
+  via `ctx.record`, skips to the next statement (resync on Newline/Dedent), and continues, so one
   bad statement doesn't abort the file. Keep recovery out of individual sub-rules.
 - Delete the old ctx-less `Parser` trait once the blanket-impl alias is in.
 
 ## Migration plan / status (tests green at every step)
 
-1. **DONE** — `BinaryOp::precedence()` + iterative two-stack `parse_expr` behind the existing
+1. **DONE**: `BinaryOp::precedence()` + iterative two-stack `parse_expr` behind the existing
    entry point. All parser tests green.
-2. **DONE** — combinator toolkit (`parser/combinator.rs`); `statement.rs` refactored onto
+2. **DONE**: combinator toolkit (`parser/combinator.rs`). `statement.rs` refactored onto
    `consume_if`/`expect_identifier` + a local `parse_colon_block`.
-3. **DEFERRED** — migrating `typing.rs` to `ParseResult` + `?`. Its error model is
+3. **DEFERRED**: migrating `typing.rs` to `ParseResult` + `?`. Its error model is
    **record-and-recover** (returns `IntermediateType`, often `Indeterminate`, while recording
    into `ctx`), and the tests pin that contract (`parse_type_from_str` reads both the type and
    `ctx.errors`). `?`-propagation would change recovery to abort-on-error and break tests, and
    would arguably worsen diagnostics. Also `parse_enum_body` is `todo!()`-wired (not used by
    real parsing yet). Revisit deliberately when enum bodies get wired in and a recovery model
-   is chosen — not a safe mechanical refactor.
-4. **DONE** — nesting guard: `MAX_NESTING_DEPTH` + `ParseContext::nested(span, body)` (restores
+   is chosen, not a safe mechanical refactor.
+4. **DONE**: nesting guard: `MAX_NESTING_DEPTH` + `ParseContext::nested(span, body)` (restores
    depth even on early `?`), applied at `parse_block` and grouped expressions. Dead `Parse`
-   trait deleted; `ParseContext::new()` added. Guard verified by a test (run on a large-stack
-   thread, since recursion still *reaches* the limit before erroring — see note below).
+   trait deleted. `ParseContext::new()` added. Guard verified by a test (run on a large-stack
+   thread, since recursion still *reaches* the limit before erroring, see the note below).
 5. **Split:**
-   - **DONE — marker-based iterative parens.** `parse_expr` is now fully recursion-free:
+   - **DONE: marker-based iterative parens.** `parse_expr` is now fully recursion-free:
      grouping uses an `LParen` marker on the operator stack (prefix unaries are operators that
      bind tighter than binaries and fold right-to-left). Expressions parse in O(1) native
-     stack regardless of depth — verified by a 50,000-deep balanced-paren test that runs on
+     stack regardless of depth, verified by a 50,000-deep balanced-paren test that runs on
      the *default* (small) test thread. No expression depth guard needed anymore.
-   - **DEFERRED — postfix (call/index/member).** Not a parser-only change: needs new AST
+   - **DEFERRED: postfix (call/index/member).** Not a parser-only change: needs new AST
      variants + type-checking + IR lowering + bytecode-gen (whole-pipeline `TODO.md` feature).
      Do it with the pipeline, not here.
 
 > **Guard reality (blocks/types only now):** expressions are iterative, so the only remaining
-> recursion is structural — `parse_block` (and the still-recursive `parse_type_inner`). The
+> recursion is structural: `parse_block` (and the still-recursive `parse_type_inner`). The
 > `MAX_NESTING_DEPTH` guard on `parse_block` still *descends* to the limit before erroring
 > (each level costs several frames), so on a given stack the safe limit is bounded by
 > `stack_size / per_level_frame_cost`. 1024 is safe on a typical ~8 MB main thread and caps
 > arbitrarily deep block nesting there. Stack-size-independent safety for *blocks/types* would
-> need the "mega hard" explicit-stack rewrite (intentionally not done — the guard is the
+> need the "mega hard" explicit-stack rewrite (intentionally not done, since the guard is the
 > chosen trade-off).
 
 ## Open questions
 
 - Associativity: any right-assoc operators (e.g. `**`, assignment-as-expression)? The fold
-  condition differs (`>` vs `>=`) — decide per-operator in the table.
+  condition differs (`>` vs `>=`), decided per-operator in the table.
 - Should `optional`/`alt` use `save`/`restore` (backtracking) or strict single-token lookahead?
-  Prefer lookahead where possible; reserve backtracking for genuinely ambiguous prefixes.
+  Prefer lookahead where possible. Reserve backtracking for genuinely ambiguous prefixes.
 - Does `parse_type` need full combinator treatment or just the error-style migration? (It's
-  already a clean standalone function — migration may be enough.)
+  already a clean standalone function, so migration may be enough.)
 ```

@@ -34,11 +34,11 @@ Done on this thread, in order:
   with the scheduler as userland prelude code. Also settled: the host side is a poller not a runtime
   (mio decided, for Windows), fuel-based preemption with compiler-inserted costed checks, and the
   minimal VM footprint (two context builtins, everything else userland).
-- **Function keyword migrated to `def`** (was `fn`; clean slate, no alias). Cosmetic backlog lives
+- **Function keyword migrated to `def`** (was `fn`, clean slate, no alias). Cosmetic backlog lives
   in `plans/SYNTAX_POLISH.md`.
 - **Metadata decorators built** (`plans/DECORATORS.md`): `@intrinsic.builtin("symbol")` with a
   required `...` stub body binds a prelude declaration to a native builtin through
-  `Builtin::from_symbol`; the declared signature is validated against the intrinsic so drift is a
+  `Builtin::from_symbol`. The declared signature is validated against the intrinsic so drift is a
   compile error. Every fixed-signature builtin is now declared in the prelude, and
   `Builtin::from_name` keeps only the compiler-dispatched intrinsics (`print`, `len`, `push`,
   `pop`, `set`). Runtime (Python-style) decorators are a separate future feature needing
@@ -65,7 +65,7 @@ variable-overwrite release). Detailed milestone sections are below.
 
 Methods, protocols, and extend (`solid-snake-compiler/plans/INTERFACES.md`): a method is hoisted to
 a top-level function `Type.method` with `self` typed as the owning type, reusing the whole function
-pipeline; `receiver.method(args)` resolves statically. Conformance is checked by matching name,
+pipeline. `receiver.method(args)` resolves statically. Conformance is checked by matching name,
 explicit parameter types, and return type. The ownership gate is trivial in a single program (the
 extend target must be a known type) and is fully enforced once modules land.
 
@@ -102,7 +102,7 @@ and reference counting including reference elements (the VM `Descriptor` gained 
 
 `for` over anything is unified through the iterator protocol (`solid-snake-compiler/plans/GENERIC_TYPES.md`).
 `for x in seq:` desugars to `let it = <iter>; while it.has_next(): let x = it.next(); body`, one path
-for every iterable. A user iterable supplies `iter()`; arrays and lists get prelude generic iterators
+for every iterable. A user iterable supplies `iter()`. Arrays and lists get prelude generic iterators
 `ArrayIter[T]` / `ListIter[T]` (built on `len` and indexing), constructed at the loop since the
 built-in collections are not method receivers. So iterating an array or list of any element type,
 including user structs, types the loop variable correctly and dispatches its methods (verified: an
@@ -126,10 +126,10 @@ specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
 
 Runtime strings and formatting are done (Phase A of `plans/ROADMAP_GENERICS_STDLIB.md`). A `--no-opt`
 flag (`AnalysisOptions { fold_constants }`, threaded through `compile_with_opts`/`analyze_ast_with_opts`)
-disables constant folding so runtime string paths run instead of being folded away; source-based
+disables constant folding so runtime string paths run instead of being folded away. Source-based
 tests now run under both fold modes and assert identical output, catching mode divergences. Runtime
 string concat, string parameters, and string returns work. Number-to-string is `IntToStr`/`FloatToStr`/
-`BoolToStr` builtins, exposed as `int_to_str`/`float_to_str`/`bool_to_str` intrinsics; the user-facing
+`BoolToStr` builtins, exposed as `int_to_str`/`float_to_str`/`bool_to_str` intrinsics. The user-facing
 surface is a single `str(x)` in the prelude (scalar overloads over the builtins, plus a `Display`
 protocol and a generic bridge `str[T: Display]` routing user types to `x.str()`). Two real bugs the
 no-fold flag surfaced were fixed: string `==`/`!=` compared heap identity not content (now a `StrEq`
@@ -139,14 +139,14 @@ concat) so it now leaves string-literal operands in source order.
 Growable lists are done: `list(array)` builds a `List` (a small `{len, cap, backing-array}` object
 reusing `StructNew` and one universal list descriptor whose backing field is traced), `push(xs, x)`
 appends with amortized doubling, `xs[i]` and `len` work, and freeing releases the backing and its
-elements. Arrays back the list storage; the backing's length field tracks valid elements so RC
+elements. Arrays back the list storage. The backing's length field tracks valid elements so RC
 tracing is correct. `pop(xs)` (transfers ownership), `set(xs, i, x)` (releases old, retains new), and
 empty `list()` (element type from a `let xs: List[T] = list()` annotation) are also done.
 
 String-keyed `Map[K, V]` is done: a native, hashed, open-addressing map (`IntermediateType::Map`, a
 `Map` keyword). `map()` builds an empty map (types from the annotation), `set(m, k, v)` inserts or
 updates, `m[k]` reads, `has(m, k)`, `len(m)`. Keys and values are reference counted via a universal
-map descriptor with an `is_map` flag; `release_cascade` traces each entry's key and (when values are
+map descriptor with an `is_map` flag. `release_cascade` traces each entry's key and (when values are
 references, a flag stored in the map object) its value, then frees the entries table. `set`/`len`
 dispatch to the map builtins when the receiver is a Map (`builtin_for_call`). Non-string keys and map
 iteration are not built yet.
@@ -165,8 +165,8 @@ Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` 
 3. Phase D: overloaded constructors, reusing the overload table (register the implicit all-fields
    constructor as an overload, allow user constructor overloads).
 4. The type-checker carve-out's remaining core (a literal pre-lowering typing pass) is deferred and
-   scoped in `plans/GENERIC_TYPES.md`; the inference engine and module extractions are done.
-5. Dynamic dispatch (vtables); list polish already noted above.
+   scoped in `plans/GENERIC_TYPES.md`. The inference engine and module extractions are done.
+5. Dynamic dispatch (vtables). List polish already noted above.
 
 Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
 parameter types, resolved by exact match (no conversions), with a concrete overload specializing a
@@ -208,24 +208,24 @@ uses a recursive `fib`, a `while` loop, and `print`. Pieces that landed for it:
   `plans/BUILTINS.md`.
 - Output sink (`4fcc08e`): `OutputSink` on the executor, an enum `Stdout` / `Buffer` /
   `Forward(Box<dyn FnMut(&[u8])>)`. The print opcodes write through `executor.write_output*`.
-  Chosen over a channel because the WASM target is single-threaded; the `Forward` callback is the
+  Chosen over a channel because the WASM target is single-threaded. The `Forward` callback is the
   streaming hook for JS. The CLI uses `Stdout` (live), tests use `Buffer` and assert the text.
 
 ### String heap layout (unified, `36d5d83`)
 
 Strings are `[byte length: u64][bytes]` on the heap, whatever their origin. The compiler no
-longer adds its own length prefix to string constants; `StoreConstantArray`'s byte-length header
+longer adds its own length prefix to string constants. `StoreConstantArray`'s byte-length header
 is the single prefix, matching what `emit_string_concat` already produces. `PrintStr` reads
 length at offset 0 and bytes at offset 8. This also fixed concatenation of string literals,
 which previously misread the old double prefix (test `prints_concatenated_string`). The stored
-length is byte length; char-count semantics are a separate higher-level concern for later. When
+length is byte length. Char-count semantics are a separate higher-level concern for later. When
 heap objects get real descriptors, this header becomes part of that scheme.
 
-## Web demo (WASM) — working (`1ae794d`)
+## Web demo (WASM): working (`1ae794d`)
 
 `solid-snake-wasm` is a `wasm-bindgen` cdylib exposing `run(src) -> String`, calling the shared
 `solid_snake_compiler::runner` (factored out in `87c44b2` so the CLI and wasm share one compile
-path). The CRT-themed page is `solid-snake-wasm/web/index.html`; `build.sh` compiles for
+path). The CRT-themed page is `solid-snake-wasm/web/index.html`. `build.sh` compiles for
 `wasm32-unknown-unknown` and runs `wasm-bindgen --target web` into `web/pkg/` (gitignored).
 Verified end to end in Node (fib 1..15 prints correctly), so the browser path works too.
 
@@ -251,7 +251,7 @@ freed, so deep recursion (e.g. high `fib`) leaked heap until wasm memory ran out
 
 Convention: no `unwrap`/`expect`/`panic` in non-test code, because a panic traps and poisons the
 wasm instance. The run path (`runner`, `solid-snake-wasm`, the CLI
-VM run) was cleaned up; pre-existing unwraps remain in `bytecode_gen` register allocation and VM
+VM run) was cleaned up. Pre-existing unwraps remain in `bytecode_gen` register allocation and VM
 opcode handlers, to clean up opportunistically.
 
 ## Consolidation pass (done)
@@ -287,8 +287,8 @@ braces), interfaces, and nested/heap field types beyond scalars.
 
 Reference counting baseline works for structs (`14bcd31`, `5d0b7dc`). The object header is
 `[descriptor id: u64][refcount: u64][fields]` (`OBJECT_HEADER_SIZE` 16, `REFCOUNT_OFFSET` 8,
-matched by the VM). `IncRef`/`DecRef` opcodes adjust the count; `DecRef` frees the section at
-zero. Construction seeds the count at 1; codegen emits retain at share points (alias assign,
+matched by the VM). `IncRef`/`DecRef` opcodes adjust the count. `DecRef` frees the section at
+zero. Construction seeds the count at 1. Codegen emits retain at share points (alias assign,
 struct arg pass, field read, field store) and release at `Drop`, via type-directed
 `emit_retain`/`emit_release` glue (drop-glue / value-witness style, so call sites never repeat the
 reference-vs-scalar decision). Verified reclaiming: a 50-iteration construct+drop loop keeps the
@@ -309,10 +309,10 @@ dead temp's `Drop`, which is now a `DecRef`, so it must keep reference-typed dro
 Field overwrite (`666f2a2`) and variable reassignment (`8916f69`) now release the old value:
 reassigning a reference field or variable frees what it held. Reassignment lowers a reference
 target as evaluate-into-temp, release old, move temp in (so the right side can still read the old
-value); scalars keep the direct path.
+value). Scalars keep the direct path.
 
 RC gaps (all safe leaks, not unsafety): only structs are RC'd (strings/arrays use a headerless
-heap layout and still leak); early `return` skips drops of still-live reference locals; reference
+heap layout and still leak). Early `return` skips drops of still-live reference locals. Reference
 cycles leak (needs the cycle collector). Finalizers (`Delete` interface -> `descriptor.finalizer`)
 are wired in the descriptor but `finalizer` is `None` until interfaces exist.
 
@@ -320,17 +320,17 @@ Early-return drops are deferred on purpose: doing them safely needs flow-sensiti
 that drops live reference locals on the exit path without dropping the value being returned (that
 would be a use-after-free, worse than the current leak), which is the CFG-based drop-insertion pass
 in LOWERING.md. An ad-hoc version in the current mega-pass risks double-free and use-after-free.
-The leak is niche (a function with reference locals and an early return; scalar early returns like
+The leak is niche (a function with reference locals and an early return. Scalar early returns like
 fib's do not leak).
 
 Strings under RC are done (`plans/memory/DESCRIPTOR_TABLE.md`). Strings now carry the object header
 `[descriptor][refcount][byte length][bytes]` (length at 16, bytes at 24), created with refcount 1 by
-`StoreConstantArray` and read by `PrintStr`; `emit_string_concat` allocates the same headered layout
+`StoreConstantArray` and read by `PrintStr`. `emit_string_concat` allocates the same headered layout
 (unreachable for now since constant concat folds, correct once non-constant strings exist).
 `String` joined the `is_rc` set, so strings are retained, released, and freed, and a struct releases
 its string fields recursively. The work surfaced a DCE bug (a dead reference temp's `Drop` was kept
 while its assign was elided, giving a `DecRef` on an uninitialized register once strings were
-reference counted); DCE now computes liveness up front so a drop and its definition share a fate.
+reference counted). DCE now computes liveness up front so a drop and its definition share a fate.
 Arrays remain the only leaky type, and they do not exist yet.
 
 Escape-analysis elision (drop instead of RC for non-escaping single-owner objects) is the planned
@@ -341,9 +341,9 @@ Codegen gotcha worth remembering: `StoreIndirectWithOffsetU64` operand order is
 section operand is a `PtrRegisterType` (the in-progress pointer-register separation), but the
 handlers still read it from the raw bank via `get_value`, so the bank is type-level only for now.
 
-Other open follow-ups: unify string char-length vs byte-length semantics; real REPL state
-persistence; the function-call ABI (widen the in-register arg region past 3, with a descriptive
-error past the cap, rather than heap arg-spilling); deeper F4 (variable-width frames). See
+Other open follow-ups: unify string char-length vs byte-length semantics. Real REPL state
+persistence. The function-call ABI (widen the in-register arg region past 3, with a descriptive
+error past the cap, rather than heap arg-spilling). Deeper F4 (variable-width frames). See
 `plans/NATIVE_BACKEND.md` for the native seam.
 
 ## What is done in this work stream
@@ -373,7 +373,7 @@ error past the cap, rather than heap arg-spilling); deeper F4 (variable-width fr
 - `intermediate_pass1.rs`: `create_scopes_map_ast` has `ASTNode::FunctionDef` as a no-op and
   `ASTNode::Return` as scope-map only (no IR). `flatten_expr_to_var` returns an error for
   `ExprKind::Call`. These are the codegen slices not yet done.
-- Legacy address-based `CallFunction` still exists alongside `CallFn`; retire once codegen uses
+- Legacy address-based `CallFunction` still exists alongside `CallFn`. Retire once codegen uses
   the registry.
 - `typing.rs` still uses the `passret!`/`passcont!` record-and-recover style (PARSER.md step 3
   deferred, it is entangled with test-pinned recovery).

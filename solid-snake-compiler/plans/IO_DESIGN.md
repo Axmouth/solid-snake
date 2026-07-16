@@ -5,7 +5,7 @@ network builtins, because the choice is hard to change later and quietly dictate
 can grow an async story without rewriting every caller. Meant to be read cold.
 
 The reframe that makes the rest fall out: **"async" is not about `async`/`await`. It is about doing
-I/O concurrently — serving many connections without a thread per connection.** `async`/`await` is one
+I/O concurrently, serving many connections without a thread per connection.** `async`/`await` is one
 *surface* for that, not the problem. So the design has two layers decided almost independently: the
 **readiness substrate** (the primitive way the VM waits for I/O) and the **concurrency surface** (how
 the language expresses "run these I/O tasks together").
@@ -14,8 +14,8 @@ the language expresses "run these I/O tasks together").
 
 Every I/O operation resolves to one of two outcomes:
 
-- **Ready(value)** — it completed now.
-- **Pending** — it would block; it is not ready yet.
+- **Ready(value)**: it completed now.
+- **Pending**: it would block. It is not ready yet.
 
 And there is exactly one primitive that ever *waits*: **`poll(handles, timeout)`**, which sleeps until
 one of the given handles is ready (or the timeout elapses). Everything else is non-blocking and
@@ -23,33 +23,33 @@ returns immediately as Ready or Pending. In this VM the two outcomes are carried
 builtin status convention (`plans/BUILTINS.md`): `__status()` returns `0` for Ready, `1` for Pending,
 `2+` for a real error.
 
-The whole point: **`poll` is the one thing a runtime is built around, and the runtime — not the I/O
-op — decides what "Pending" means.** The op's contract (Ready/Pending, plus a handle you can poll) is
-identical in every runtime; only the reaction to Pending differs:
+The whole point: **`poll` is the one thing a runtime is built around, and the runtime, not the I/O
+op, decides what "Pending" means.** The op's contract (Ready/Pending, plus a handle you can poll) is
+identical in every runtime. Only the reaction to Pending differs:
 
 - **Synchronous runtime:** on Pending, call `poll([this_handle], forever)` to wait for just this one,
   then retry. One task at a time, the thread parked in the kernel.
 - **Asynchronous runtime:** on Pending, register the handle with a central poller and **yield the
-  task**; the scheduler calls `poll([all parked handles], timeout)` once and resumes whichever tasks
+  task**. The scheduler calls `poll([all parked handles], timeout)` once and resumes whichever tasks
   became ready. Many tasks, one parked thread.
 
-Same Ready/Pending contract, same `poll` primitive; the only difference is wait-for-one versus
+Same Ready/Pending contract, same `poll` primitive. The only difference is wait-for-one versus
 yield-to-scheduler. That single seam is where sync becomes async, and nothing above it changes.
 
 ## How blocking I/O actually works (so the substrate is grounded)
 
-A blocking `read` on a socket is **not** a busy-wait. It is a `recv()` syscall; if no data is ready,
+A blocking `read` on a socket is **not** a busy-wait. It is a `recv()` syscall. If no data is ready,
 the kernel **deschedules the thread** (marks it waiting on that socket, off the run queue) and it uses
-**zero CPU**; when a packet arrives the kernel wakes it. Blocking I/O is efficient *per operation* —
-its only cost is that it ties up a whole thread per waiting op, which is why thread-per-connection
-does not scale, and why async exists (not because blocking wastes CPU — it does not).
+**zero CPU**. When a packet arrives the kernel wakes it. Blocking I/O is efficient *per operation*.
+Its only cost is that it ties up a whole thread per waiting op, which is why thread-per-connection
+does not scale, and why async exists (not because blocking wastes CPU, which it does not).
 
-`poll(2)`/`epoll_wait(2)` is the *same kind of wait* — it parks the thread — but on a *set* of fds,
-returning when any is ready. So one parked thread waits on thousands of sockets; then you do
+`poll(2)`/`epoll_wait(2)` is the *same kind of wait* (it parks the thread) but on a *set* of fds,
+returning when any is ready. So one parked thread waits on thousands of sockets. Then you do
 non-blocking reads on the ready ones. That is the reactor, and it is why async scales.
 
 Consequence for us: the "blocking" prelude loop below is **not busy-waiting**. `__poll` is
-`epoll_wait`/`poll(2)` — it kernel-parks exactly like a blocking `recv` would, so the single-connection
+`epoll_wait`/`poll(2)`. It kernel-parks exactly like a blocking `recv` would, so the single-connection
 server is as efficient as plain blocking sockets, already in the async-ready shape.
 
 ```
@@ -75,16 +75,16 @@ Two principles hold regardless of the concurrency surface:
 
 - **Thin primitives.** Builtins are the syscall boundary and nothing above it. If HTTP needs a new
   builtin, the primitive set was too high-level. For a web server the builtin surface is TCP + a byte
-  buffer; HTTP is a library.
+  buffer. HTTP is a library.
 - **The language API is behind types, not raw handles.** User and library code talks to `Connection`,
   `Listener`, `File`, `Bytes` with methods, never a raw handle or `poll`. That boundary is what lets
   the runtime seam swap without touching callers.
 
 ## The substrate: non-blocking + poll (decided)
 
-Sockets are non-blocking; `accept`/`recv`/`send` return Ready or Pending; one `poll(handles, timeout)`
+Sockets are non-blocking. `accept`/`recv`/`send` return Ready or Pending. One `poll(handles, timeout)`
 reports readiness. Files are the **deliberate exception**: genuinely async file I/O needs io_uring
-(Linux-only), so no one does it portably — even mature runtimes run file ops on a blocking thread
+(Linux-only), so no one does it portably. Even mature runtimes run file ops on a blocking thread
 pool. File primitives are therefore plain blocking `open`/`read`/`write`/`close`, and the async-file
 story is thread-pool offload, a runtime concern, not a primitive concern. We do not over-build files.
 
@@ -94,44 +94,44 @@ the same primitives.
 
 ## The surface: colorless, with a swappable backend
 
-This is the open decision; all candidates sit on the same readiness substrate and differ only in
+This is the open decision. All candidates sit on the same readiness substrate and differ only in
 whether adding async **colors** functions (forces existing callers to change).
 
-- **A. `async`/`await`** (Rust, JS) — colored, stackless. Cheap tasks and explicit suspension points,
+- **A. `async`/`await`** (Rust, JS): colored, stackless. Cheap tasks and explicit suspension points,
   but `async` infects the whole call graph: shipping blocking `conn.read()` now and adding async later
   rewrites every caller and the HTTP library (`conn.read()` -> `await conn.read()`). The trap this doc
   exists to avoid.
-- **B. Green threads** (Go, Erlang) — colorless, implicit, stackful. Blocking-looking code *is* the
+- **B. Green threads** (Go, Erlang): colorless, implicit, stackful. Blocking-looking code *is* the
   concurrent code (the runtime parks a task at its `poll` point and resumes it), so nothing is
-  rewritten; the most invisible, python-like surface. Costs a scheduler plus stackful coroutines in
-  the runtime (save/restore the VM frame stack per task); on a single-threaded VM the scheduling is
+  rewritten. The most invisible, python-like surface. Costs a scheduler plus stackful coroutines in
+  the runtime (save/restore the VM frame stack per task). On a single-threaded VM the scheduling is
   only cooperative (park at I/O points), which is simpler.
-- **C. I/O as a capability** (Zig's evolving direction) — colorless, explicit. I/O goes through an
-  `Io` value passed in; concurrency (`spawn`/`await`) are methods on it; the same function works with
+- **C. I/O as a capability** (Zig's evolving direction): colorless, explicit. I/O goes through an
+  `Io` value passed in. Concurrency (`spawn`/`await`) are methods on it. The same function works with
   any backend (blocking, thread-pool, event-loop) chosen by whoever supplies the `Io`. Lean runtime,
   excellent for tests and the wasm/native split, but threads an `io` parameter through I/O code.
-- **D. Effects** (OCaml 5, Koka) — colorless and general (the scheduler is a handler), but a large,
+- **D. Effects** (OCaml 5, Koka): colorless and general (the scheduler is a handler), but a large,
   research-adjacent language feature far beyond the current type system. Noted, not proposed.
-- **E. Thread-per-connection** — does not scale and wasm is single-threaded; rejected as the model
+- **E. Thread-per-connection**: does not scale and wasm is single-threaded. Rejected as the model
   (a native build may still use a small thread pool *under* the capability for file offload).
 
 Constraints that prune the space: the VM is single-threaded and wasm has no threads or sockets, so
 concurrency must degrade to cooperative single-thread scheduling and the browser must run through a
-different backend — which favors a swappable backend regardless of surface. And "reliable python,
+different backend, which favors a swappable backend regardless of surface. And "reliable python,
 invisible plumbing, avoid coloring if we can be happy" pushes away from A and toward B/C.
 
 **Recommendation: a B-style *surface* (invisible, blocking-looking, with a `spawn`) over a C-style
 *swappable backend* at the VM boundary. Reject `async`/`await` for its coloring cost.** In practice
 this means: Solid Snake code never sees an `io` value (B, ambient), while the swap points are the VM
 `Network`/`FileSystem` capability (for real/test/wasm syscalls) and the `poll`/`spawn` runtime seam
-(for sync-vs-async) — both invisible to language code. We can still expose an explicit handle later
+(for sync-vs-async), both invisible to language code. We can still expose an explicit handle later
 (pass a scheduler to run a subtree under a different backend, for testing), but the default surface is
-invisible. The concurrency *implementation* (the scheduler + coroutines) is deferred; the blocking
+invisible. The concurrency *implementation* (the scheduler + coroutines) is deferred. The blocking
 implementation built now is byte-for-byte forward-compatible.
 
 ## What it looks like in practice
 
-### Builtins (Rust, in the VM) — thin, non-blocking, one syscall each
+### Builtins (Rust, in the VM): thin, non-blocking, one syscall each
 
 ```
 __tcp_listen(port) -> handle        # non-blocking listening socket, handle into a socket table
@@ -155,7 +155,7 @@ match executor.network.recv_nb(conn, max) {          // Real / Virtual / Denied
 }
 ```
 
-### Prelude types (Solid Snake) — where blocking is synthesized (the seam)
+### Prelude types (Solid Snake): where blocking is synthesized (the seam)
 
 ```
 type Connection:
@@ -195,7 +195,7 @@ def listen(port: Int) -> Result[Listener, Error]:
     return Err(PermissionDenied)
 ```
 
-### User code (a sample program, all language) — blocking-looking
+### User code (a sample program, all language): blocking-looking
 
 ```
 def handle(conn: Connection) -> Result[Int, Error]:
@@ -215,7 +215,7 @@ def main():
         case Err(e): print("cannot bind")
 ```
 
-HTTP parsing, `Request`/`Response`, and `Bytes` are ordinary types over `read`/`write` — no HTTP
+HTTP parsing, `Request`/`Response`, and `Bytes` are ordinary types over `read`/`write`, with no HTTP
 builtins.
 
 ### What changes when async arrives
@@ -224,7 +224,7 @@ The builtins do not change. The `Connection`/`Listener` API does not change. `ha
 change. Only two things move, both invisible to user code:
 
 1. **The `__poll` seam** inside the prelude methods. Today `__poll` kernel-parks the whole VM. With a
-   green-thread scheduler it becomes "yield *this* task; the scheduler polls *all* parked tasks'
+   green-thread scheduler it becomes "yield *this* task. The scheduler polls *all* parked tasks'
    handles at once and resumes the ready one." Same call site, the C-style swap now at the scheduling
    level.
 2. **One `spawn`,** and the server loop gains exactly one word:
@@ -233,7 +233,7 @@ change. Only two things move, both invisible to user code:
                     case Ok(conn): spawn handle(conn)   # the only delta to go concurrent
 ```
 
-`spawn` starts a green thread; `handle` runs unchanged, its `read`/`write` transparently parking on
+`spawn` starts a green thread. `handle` runs unchanged, its `read`/`write` transparently parking on
 I/O. That is the colorless win: `handle` was never rewritten, no function was colored, no `await` was
 added.
 
@@ -323,7 +323,7 @@ queue, and is what creates the other work that makes poll-all pay off.
 
 Pushing "the VM stays neutral" to its floor: the only thing that cannot live above the VM is the
 context swap itself. The interpreter runs one `(frame_stack, stack_top, pc)` and something must change
-which one it runs; language code cannot, and the compiler-level alternative is the state-machine
+which one it runs. Language code cannot, and the compiler-level alternative is the state-machine
 transform, which is the colored `async` rewrite this doc rejects. So the irreducible engine capability
 is: the executor holds N contexts instead of one, plus a switch. That floor carries no notion of task,
 scheduler, fairness, or I/O.
@@ -332,8 +332,8 @@ The switch does not even need to be an instruction. Builtins already mutate exec
 (`last_status`), and a builtin can swap the live context and set the pc, after which dispatch simply
 continues in the resumed context. The plausible entire VM surface is therefore two builtins:
 
-- `__ctx_new(f) -> id` — allocate a context entering the function `f`, in a context table on the executor.
-- `__ctx_switch(id)` — save the current context, continue the target. Symmetric: no resume/yield
+- `__ctx_new(f) -> id`: allocate a context entering the function `f`, in a context table on the executor.
+- `__ctx_switch(id)`: save the current context, continue the target. Symmetric: no resume/yield
   pair, no parent links. "Yield" is just switching to the scheduler's context, whose id the userland
   scheduler tracks itself.
 
@@ -345,14 +345,14 @@ Everything that looks like it needs engine support has a userland home:
   change, so neutrality and performance decouple cleanly.
 - **Completion** is a userland shim: `spawn` wraps the task body in a prelude function that runs it,
   notifies the scheduler, and switches away forever. A context returning off its root frame is
-  compiler-guaranteed unreachable; the VM at most traps on it as a bug.
+  compiler-guaranteed unreachable. The VM at most traps on it as a bug.
 - **Values across switches** ride the existing calling convention and the status register.
 
 The one genuine wrinkle is **abandoned contexts**: a parked context's frames hold reference-counted
 values, registers are untyped, and the VM cannot release a dead context's references without
 compiler-emitted ref maps (GC-map machinery to avoid). The neutral answer is cooperative cancellation
 at the language level: cancelling a task means resuming it with a "cancelled" status so it unwinds
-through its own returns and drops — errors-as-values applied to cancellation, and the same conclusion
+through its own returns and drops. That is errors-as-values applied to cancellation, and the same conclusion
 Go and tokio converged on. V1 needs none of it: the scheduler never abandons a parked task, and
 program exit frees the heap wholesale.
 
@@ -362,11 +362,11 @@ map directly onto a fiber library's create/swap, so the minimal surface is also 
 
 ## Architecture versus surface, stated once
 
-Everything in this doc below the surface section — capabilities, handles, the poll seam, the poller,
-the eventual reactor and scheduler — is the *architecture*: how the runtime waits, tracked per
+Everything in this doc below the surface section (capabilities, handles, the poll seam, the poller,
+the eventual reactor and scheduler) is the *architecture*: how the runtime waits, tracked per
 handle, swappable per backend. `async`/`await` is one possible *surface* over such an architecture,
 and the one this design rejects for its coloring cost. The proof the two are separate: nothing in the
-handle table, the Pending seam, or the backends cares what surface sits above them; the identical
+handle table, the Pending seam, or the backends cares what surface sits above them. The identical
 substrate would serve an `async`/`await` language unchanged. So "the language has no async/await" and
 "the runtime has an async-capable architecture" are both true, permanently, and neither constrains
 the other.
@@ -377,11 +377,11 @@ An I/O handle in language code is an opaque `Int` (always wrapped in a type such
 never handled raw by user code). It packs a **slot index plus a generation counter** into a handle
 table owned by the capability layer, slotmap-style. Closing a slot bumps its generation, so a stale
 handle kept after close fails cleanly as a recoverable error instead of hitting whatever object was
-allocated into the reused slot — the classic fd-reuse ABA bug, designed out rather than debugged
-later. Entries carry a kind (listener, connection, later pipe, child process, file stream); the
+allocated into the reused slot. That is the classic fd-reuse ABA bug, designed out rather than
+debugged later. Entries carry a kind (listener, connection, later pipe, child process, file stream). The
 kind check makes "recv on a listener" a clean error too. Language code never sees an OS fd, which is
 also what frees the backend to be something other than an fd (a virtual test socket, a uring
-buffer). Files in their v1 whole-file form need no handles; a later streaming file API takes slots
+buffer). Files in their v1 whole-file form need no handles. A later streaming file API takes slots
 in the same table.
 
 ## Completion-based backends (io_uring, IOCP) fit under the same contract
@@ -389,14 +389,14 @@ in the same table.
 Ready/Pending plus `poll` is deliberately *semantic*, not epoll-shaped. A readiness backend
 (epoll/kqueue) implements it directly. A completion backend implements it by submitting the
 operation internally on the first call, reporting Pending, waiting on its completion queue inside
-`poll`, and returning the buffered completion when the op is retried — Ready, same as ever. This is
+`poll`, and returning the buffered completion when the op is retried: Ready, same as ever. This is
 precisely how libuv presents readiness-style semantics over IOCP and what mio's AFD bridge does on
 Windows. Consequence: io_uring is a swappable fast path *inside* the `Network` capability, invisible
 to everything above, adoptable later without any language or prelude change. The honest caveat:
 surfacing readiness forgoes a slice of io_uring's peak throughput (full submission batching wants
 the whole runtime completion-shaped), which is the right trade for one contract across all backends
 at this project's scale. The "reactor" as a named component only appears with the scheduler
-(poll-all over the parked set); the blocking v1 uses the same capability-internal poller poll-one,
+(poll-all over the parked set). The blocking v1 uses the same capability-internal poller poll-one,
 so nothing is thrown away when the reactor arrives.
 
 ## The host side: a poller, not a runtime
@@ -411,10 +411,10 @@ along its blocking thread pool. So the decision is: **own runtime, and the "runt
 deliberately just a poller.**
 
 Concretely: std sockets with `set_nonblocking(true)` cover the ops, and the wait goes through `mio`
-(decided — Windows matters). `mio` is acceptable as a dependency *at this altitude only*: a thin
+(decided, since Windows matters). `mio` is acceptable as a dependency *at this altitude only*: a thin
 portable poller (epoll/kqueue/IOCP) with no threads, no executor, and no tasks, which is exactly the
 layer we need and nothing more. It exists precisely to absorb the OS-specific depth we want to avoid,
-including the genuinely nasty part — Windows IOCP is completion-based, not readiness-based, and mio
+including the genuinely nasty part: Windows IOCP is completion-based, not readiness-based, and mio
 internally bridges it (via AFD) to present the same readiness semantics as epoll, so our Ready/Pending
 substrate holds unmodified on Windows. Anything that ships an executor is the wrong shape.
 
@@ -426,26 +426,26 @@ and std::fs, which is already portable) needs a per-OS CI matrix.
 thread plus a reactor, and a thread must never appear implicitly under an innocent-looking call. The one
 sanctioned future exception is the file-offload pool already noted, and it will be explicit and opt-in
 when it exists. Until then the honest consequence must be stated: a blocking file operation stalls every
-green task, because regular files cannot go through `poll` at all — `poll(2)` on a regular file always
+green task, because regular files cannot go through `poll` at all. `poll(2)` on a regular file always
 reports ready, which is *why* every runtime (libuv, tokio) thread-pools file I/O rather than polling it.
 So the unified-handle story has exactly one real exception, and it is files.
 
 **Timers need no kernel handles.** A sleeping or timed-out task is a deadline the scheduler tracks (a
-deadline heap), and `poll`'s timeout argument is set to the nearest deadline — that one argument is the
-entire timer mechanism. `sleep(t)` parks the task with a deadline; when `poll` returns (readiness or
+deadline heap), and `poll`'s timeout argument is set to the nearest deadline. That one argument is the
+entire timer mechanism. `sleep(t)` parks the task with a deadline. When `poll` returns (readiness or
 timeout), the scheduler wakes whichever deadlines have passed. timerfd and kqueue timers exist as fast
-paths but buy nothing at our scale. So the handle table stays sockets (later pipes, child processes);
-timers unify through the timeout, and files do not unify at all.
+paths but buy nothing at our scale. So the handle table stays sockets (later pipes, child processes).
+Timers unify through the timeout, and files do not unify at all.
 
 **The sync runtime is the async scheduler with one task.** Poll-one on Pending is not a different
-design from poll-all; it is the same seam with a parked set of size one. That is the cleanest statement
+design from poll-all. It is the same seam with a parked set of size one. That is the cleanest statement
 of why nothing written for the blocking runtime is thrown away when the scheduler lands: the scheduler
 generalizes the wait, it does not replace it.
 
 ## Preempting CPU-bound tasks: fuel, not signals
 
 Cooperative scheduling's classic weakness is a compute-heavy task starving the rest (it never reaches
-an I/O point, so it never yields). Native runtimes find preemption genuinely hard — Go needed years and
+an I/O point, so it never yields). Native runtimes find preemption genuinely hard. Go needed years and
 async signals (SIGURG) plus safepoint machinery, because interrupting native code at an arbitrary
 machine instruction leaves state a scheduler cannot safely walk. A bytecode interpreter is in the
 opposite position, the same inversion as stackful coroutines: the dispatch loop owns every instruction
@@ -454,13 +454,13 @@ suspension point**.
 
 Preemption therefore degenerates to **fuel counting** (Erlang's reductions, Wasmtime's fuel): the
 scheduler gives the running task a budget, the interpreter decrements it and, at zero, suspends the
-task exactly as if it had yielded at a Pending I/O — requeue at the back of the ready queue, resume the
+task exactly as if it had yielded at a Pending I/O: requeue at the back of the ready queue, resume the
 next task. Round-robin fairness falls out. Nothing about it is OS-specific: no signals, no timers, no
 threads, identical behavior on Linux, Windows, and wasm (where returning control periodically is not
 just fairness but a hard requirement of the event loop).
 
 Cost and placement: a per-instruction decrement taxes the hot dispatch loop, and the standard fix is to
-check only on **back-edges and function entries** — long-running computation must loop or recurse, so
+check only on **back-edges and function entries**: long-running computation must loop or recurse, so
 checking there bounds any straight-line burst by the longest basic block, and straight-line code pays
 nothing (the same insight as JVM safepoint polls). When no scheduler is active the check still executes
 but can never fire (fuel parked at a sentinel maximum), a predictable never-taken branch, so a
@@ -471,7 +471,7 @@ counter fused into the interpreter's dispatch loop (the Wasmtime shape), or expl
 the compiler emits into the IR at back-edges and function entries. The IR placement wins on every axis
 that matters here:
 
-- **AOT portability.** A dispatch-loop counter is interpreter-only machinery — a C transpile has no
+- **AOT portability.** A dispatch-loop counter is interpreter-only machinery. A C transpile has no
   dispatch loop, so that mechanism evaporates exactly when preemption gets hard, and native code would
   need a second story (historically: signals, the thing this design avoids). An IR-level check lowers
   mechanically in both backends: one cheap opcode in the interpreter (decrement, yield the coroutine at
@@ -484,7 +484,7 @@ that matters here:
   composes: inlining merges check regions, and refined types that bound a trip count could batch a
   loop's checks (every N iterations) or hoist them.
 
-Native-cost honesty: per-back-edge checks in compiled output cost real percentage points — that is why
+Native-cost honesty: per-back-edge checks in compiled output cost real percentage points, which is why
 Go rejected inserted checks and chose async signals (SIGURG) for tight loops. In an interpreter the
 check is noise (dispatch dominates), and for a C transpile a few percent for portable, signal-free
 preemption is the right trade at this scale, with batching as the escape hatch. Go's original
@@ -492,25 +492,25 @@ prologue-only placement is also a warning: checking only at function entries lea
 loops unpreemptible, so back-edge checks are not optional.
 
 Limits, stated honestly: fuel cannot interrupt *inside* one instruction, and a builtin call is one
-instruction — a blocking file read or a large memcpy runs to completion (the file-stall caveat above,
+instruction, so a blocking file read or a large memcpy runs to completion (the file-stall caveat above,
 not a new problem). And this is preemption of *scheduling*, not parallelism: one task runs at a time
 regardless. Erlang calls exactly this model preemptive scheduling, and it is all a single-threaded VM
 needs.
 
 Sequencing: nothing to build now. The only design constraint it places today is one the coroutine
-design already meets — suspension must be legal at any instruction boundary, which owned-data contexts
+design already meets: suspension must be legal at any instruction boundary, which owned-data contexts
 give for free. Fuel lands with the scheduler: the compiler pass that inserts costed checks, one check
 opcode, and a counter on the executor.
 
 ## The wasm wrinkle
 
-On native, `__poll` kernel-parks the thread — efficient. In the browser you **cannot block the main
-thread** (it hangs the page) and there is no epoll — only the JS event loop — so "Pending" there must
+On native, `__poll` kernel-parks the thread, which is efficient. In the browser you **cannot block the main
+thread** (it hangs the page) and there is no epoll, only the JS event loop, so "Pending" there must
 mean "yield to the event loop," never "block." This is the one place a purely-blocking implementation
 genuinely cannot exist, and a real reason the scheduler backend matters *eventually*. It does not
-affect the web server, which is native-only (browsers do not do raw TCP; the wasm build denies
+affect the web server, which is native-only (browsers do not do raw TCP. The wasm build denies
 networking). But it is why the readiness model is the right foundation: the same Solid Snake code can
-target both later — native parks, wasm yields — without the code knowing.
+target both later (native parks, wasm yields) without the code knowing.
 
 ## Build now vs defer
 
@@ -523,19 +523,19 @@ Now (async-ready, no scheduler):
   methods, one connection at a time.
 - An `examples/web_server.ss` on top, single-connection.
 
-Deferred (additive, reuses the substrate; user code unchanged):
+Deferred (additive, reuses the substrate, user code unchanged):
 - The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
-  where B's implicit surface fully lands; nothing built now precludes it.
+  where B's implicit surface fully lands. Nothing built now precludes it.
 - A native thread pool under the capability for file offload.
 - io_uring or platform-specific fast paths.
 
 ## Open questions for a follow-up pass
 
 - The coroutine primitive's exact API: largely answered above (two builtins, `__ctx_new` and a
-  symmetric `__ctx_switch`); still open are the context-id representation (plain Int vs a handle
+  symmetric `__ctx_switch`). Still open are the context-id representation (plain Int vs a handle
   type), whether contexts surface to users as generators too, and whether an explicit scheduler
   handle is exposed for testing subtrees.
-- Preemption of CPU-bound tasks: answered above (fuel counting on back-edges and calls); what remains
+- Preemption of CPU-bound tasks: answered above (fuel counting on back-edges and calls). What remains
   open is only the budget size and whether user code can adjust it.
 - The `poll` handle-set passing shape (a small array of handles), and cancellation/timeouts.
 - The `Bytes`/buffer type's shape (over `Array[Byte]`, or a dedicated growable byte buffer).

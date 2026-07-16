@@ -15,11 +15,11 @@ All paths `solid-snake-compiler/src/`.
   `conformances: HashMap<String, HashSet<String>>`. `register_protocol` (`:162`),
   `protocol_methods` (`:172`), `record_conformance` (`:177`), `conforms` (`:183`). `ProtocolMethod`
   has `name, params, ret, span`. Seeded with `Delete` (`:143`).
-- `collect_protocol_decls` registers protocol method sigs; `check_conformances`
+- `collect_protocol_decls` registers protocol method sigs. `check_conformances`
   (`intermediate_pass1.rs:1910`) matches a type's `Type.method` overloads against a protocol's method
   sigs (exact name + params + ret).
 - Protocol references appear in `type`/`extend`/`enum` headers as `conformances: Vec<String>` (parsed
-  by `parse_conformance_list`, `statement.rs:452`) — currently bare names, no type args.
+  by `parse_conformance_list`, `statement.rs:452`), currently bare names with no type args.
 - Monomorphization tools reused here: `substitute_type` (`type_system.rs:230`), `unify_type_params`
   (`:268`), `mangle_instance` (`:210`). Generic types already carry `type_params`.
 - Prelude iterators `ArrayIter[T]`/`ListIter[T]` and `Range` conform to `Iterator` and rely on the
@@ -60,19 +60,19 @@ concrete `T` must `conforms` to `Display`.
 4. Generic conformers: when `instantiate_generic_type` (`~2257`) creates `ArrayIter$Int`, substitute
    the conformance args too (`Iterator[T]` -> `Iterator[Int]`) and check conformance for the instance.
 5. Bounds: where a generic parameter has bounds (`T: Display`), check each concrete argument
-   `conforms` to the bound at instantiation (partly done for function/type generics; extend to protocol
+   `conforms` to the bound at instantiation (partly done for function/type generics. Extend to protocol
    bounds).
 6. Iterator generalization: change the prelude `Iterator` to `Iterator[T]` with `next(self) -> T`, and
    `ArrayIter[T]`/`ListIter[T]`/`Range` to conform accordingly. Update the `for` desugar so the loop
    variable's type is the iterator's `T` (from the conformance args) rather than assumed `Int`. This
    is the visible payoff: `for x in list_of_strings` types `x` as `String`.
-7. Tests: a user `protocol Container[T]` with a conforming generic type; the `Iterator[T]` change so a
-   `for` over a `List[String]` binds a `String` loop variable and dispatches its methods; a
-   conformance error when a substituted signature does not match; both fold modes.
+7. Tests: a user `protocol Container[T]` with a conforming generic type. The `Iterator[T]` change so a
+   `for` over a `List[String]` binds a `String` loop variable and dispatches its methods. A
+   conformance error when a substituted signature does not match. Both fold modes.
 
 ## Notes
 
 - This composes with the deferred pre-lowering typing pass (`GENERIC_TYPES.md`): protocol conformance
   is a type-level check and belongs in that pass once it exists, but can live in `check_conformances`
   now.
-- Dynamic dispatch (vtables) is separate and still deferred; this phase keeps static dispatch.
+- Dynamic dispatch (vtables) is separate and still deferred. This phase keeps static dispatch.

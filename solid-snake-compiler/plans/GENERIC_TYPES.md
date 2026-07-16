@@ -84,7 +84,7 @@ Each step is independently committable and keeps the tree green.
 
 ### Step 2: type-checker carve-out (in progress, incremental)
 
-The mega-pass (`intermediate_pass1.rs`) started at 4976 lines; after increments 1 through 3 it is
+The mega-pass (`intermediate_pass1.rs`) started at 4976 lines. After increments 1 through 3 it is
 about 4480, with the extracted concerns living in `type_system` and `layout`.
 
 Increment 1 (done): a self-contained `type_system` module holds the per-variable type environment
@@ -126,7 +126,7 @@ The core rewrite, remaining phases (each incremental, tests green throughout):
   protocol registries.
 
 This is the largest and highest-risk part of the plan. `infer_expr_type` mirrors the type decisions
-lowering makes, so the two agree during the migration; the end state is a single source of truth in
+lowering makes, so the two agree during the migration. The end state is a single source of truth in
 the typing pass.
 
 Progress and an architectural finding (increments 6 and 7):
@@ -193,7 +193,7 @@ then 7.
 ### Step 6: unify the `for` desugar
 
 - Desugar `for x in seq:` to the single protocol path `let it = seq.iter(); while it.has_next(): let
-  x = it.next(); body` for every iterable, including arrays and lists.
+  x = it.next(). Body` for every iterable, including arrays and lists.
 - Delete `for_over_indexed` and the array/list branch in the `for` lowering. Keep or retire the
   `resolve_expr_type` probe depending on whether the unified path still needs the iterable's type up
   front.

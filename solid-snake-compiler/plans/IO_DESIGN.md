@@ -319,6 +319,42 @@ Pending I/O. When no task is ready, the scheduler calls `poll(all parked handles
 the woken tasks ready. `spawn(f)` allocates a fresh context entering `f` and pushes it on the ready
 queue, and is what creates the other work that makes poll-all pay off.
 
+## The host side: a poller, not a runtime
+
+What the Rust side must supply is smaller than it first looks, and naming the altitude prevents
+reaching for the wrong dependency. An async runtime like tokio is four things: a reactor (epoll wrapper),
+an executor (task queue), a task representation (futures), and a timer wheel. In this design the
+executor, the tasks, and the timers all live *above* the VM (the userland scheduler plus the coroutine
+primitive), so the host only needs the bottom layer: non-blocking syscalls plus one poll-all. Reusing
+tokio would duplicate our top half, force async-colored Rust through the VM internals, and quietly bring
+along its blocking thread pool. So the decision is: **own runtime, and the "runtime" on the host side is
+deliberately just a poller.**
+
+Concretely: std sockets with `set_nonblocking(true)` cover the ops, and the wait is `poll(2)` via libc
+on unix. If Windows support is wanted, `mio` is acceptable as a dependency *at this altitude only* — it
+is a thin portable poller (epoll/kqueue/IOCP) with no threads, no executor, and no tasks, which is
+exactly the layer we need and nothing more. Anything that ships an executor is the wrong shape.
+
+**No hidden threads** is a standing constraint, not an implementation detail: concurrency here is one
+thread plus a reactor, and a thread must never appear implicitly under an innocent-looking call. The one
+sanctioned future exception is the file-offload pool already noted, and it will be explicit and opt-in
+when it exists. Until then the honest consequence must be stated: a blocking file operation stalls every
+green task, because regular files cannot go through `poll` at all — `poll(2)` on a regular file always
+reports ready, which is *why* every runtime (libuv, tokio) thread-pools file I/O rather than polling it.
+So the unified-handle story has exactly one real exception, and it is files.
+
+**Timers need no kernel handles.** A sleeping or timed-out task is a deadline the scheduler tracks (a
+deadline heap), and `poll`'s timeout argument is set to the nearest deadline — that one argument is the
+entire timer mechanism. `sleep(t)` parks the task with a deadline; when `poll` returns (readiness or
+timeout), the scheduler wakes whichever deadlines have passed. timerfd and kqueue timers exist as fast
+paths but buy nothing at our scale. So the handle table stays sockets (later pipes, child processes);
+timers unify through the timeout, and files do not unify at all.
+
+**The sync runtime is the async scheduler with one task.** Poll-one on Pending is not a different
+design from poll-all; it is the same seam with a parked set of size one. That is the cleanest statement
+of why nothing written for the blocking runtime is thrown away when the scheduler lands: the scheduler
+generalizes the wait, it does not replace it.
+
 ## The wasm wrinkle
 
 On native, `__poll` kernel-parks the thread — efficient. In the browser you **cannot block the main

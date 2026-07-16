@@ -1,8 +1,26 @@
 # Known critical bugs
 
-Two correctness bugs in the compiler's reference counting, both surfaced while writing a string
-library for the web-server target, both now fixed. They were RC bugs tied to control flow. Each has a
+Correctness bugs in the compiler's reference counting and lowering, all now fixed. Each has a
 regression test in `bytecode_gen.rs`.
+
+## Bug 3 (FIXED): reassigning a string (or collection) from itself corrupted it, and leaked
+
+`s = s + "x"` produced a string of the right length whose old bytes were NUL, and the old string was
+never released. Same for the operand on either side (`s = "x" + s`), and for any reassignment of a
+string, array, list, or map variable the old value leaked. Constant folding masked it at top level
+(the whole expression folded away), so it surfaced inside a `while` loop, found by converting the
+oldest sample program in the repo.
+
+Root cause: the assignment lowering's safe path (evaluate the right side into a temp, release the old
+value, move the temp in) was gated on `IntermediateType::Custom`, so it only covered structs and
+enums. Strings and collections fell through to the direct path, which lowers the right side straight
+into the target's register: the concat's `Allocate` clobbered the register still holding its own
+operand, and the copy then read the fresh zeroed section. The missing release was the same gate.
+
+Fix: the gate now uses the shared `layout::is_reference` predicate (struct, enum, string, array,
+list, map), so every reference-typed reassignment goes through the temp-then-release path. Regression
+tests `string_reassign_reads_its_own_old_value`, `string_reassign_accumulates_in_loop`,
+`rc_releases_reassigned_list`.
 
 ## Bug 1 (FIXED): an early `return` with two or more reference parameters corrupts a parameter
 

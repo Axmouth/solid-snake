@@ -5447,11 +5447,14 @@ pub fn create_scopes_map_ast(
                                         }
 
                                         let target_type = ctx.get_type(vinfo.id);
-                                        if matches!(target_type, IntermediateType::Custom { .. }) {
-                                            // Reassigning a reference variable must release its old
-                                            // value. Evaluate the new value into a temp first (so
-                                            // the right side can still read the old value), then
-                                            // release the old, then move the temp in.
+                                        if crate::layout::is_reference(&target_type) {
+                                            // Reassigning a reference variable (struct, enum,
+                                            // string, or collection) must release its old value.
+                                            // Evaluate the new value into a temp first (so the
+                                            // right side can still read the old value: lowering
+                                            // `s = s + t` straight into `s`'s register would let
+                                            // the concat's allocation clobber its own operand),
+                                            // then release the old, then move the temp in.
                                             let (temp, _) =
                                                 fresh_temp_var(assign_expr, ctx, Some(&target_type));
                                             ctx.set_scope_id(temp.id(), ctx.current_scope);

@@ -2056,6 +2056,44 @@ mod codegen_tests {
     }
 
     #[test]
+    fn string_reassign_reads_its_own_old_value() {
+        // `s = s + t` (and `s = t + s`) must copy the old bytes before the fresh allocation lands
+        // in `s`'s register. Lowering the concat straight into the target used to clobber the
+        // aliased operand, printing NUL bytes in place of the old string's content.
+        let (_, out) = run_src("let s = \"ab\" + \"cd\"\ns = s + \"XY\"\ns = \"<\" + s\nprint(s)\n");
+        assert_eq!(out, "<abcdXY\n");
+    }
+
+    #[test]
+    fn string_reassign_accumulates_in_loop() {
+        // Every iteration rebuilds `s` from itself, so each must both read the old value
+        // correctly and release it, keeping the heap bounded.
+        let (vm, out) = run_src(
+            "let s = \"x\"\nlet i = 0\nwhile i < 50:\n    s = s + \"y\"\n    i = i + 1\nprint(len(s))\n",
+        );
+        assert_eq!(out, "51\n");
+        assert!(
+            vm.heap_section_count() <= 6,
+            "expected replaced strings freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
+    fn rc_releases_reassigned_list() {
+        // Reassigning a collection variable must release the previous collection like any other
+        // reference, so the 50 replaced lists are freed rather than leaked.
+        let (vm, _) = run_src(
+            "let xs: List[Int] = list()\nlet i = 0\nwhile i < 50:\n    xs = list()\n    push(xs, i)\n    i = i + 1\n",
+        );
+        assert!(
+            vm.heap_section_count() <= 8,
+            "expected replaced lists freed, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn rc_recursively_frees_nested_structs() {
         // Each iteration builds an Outer holding an Inner, then drops Outer. Recursive release
         // must free the Inner too, so the heap stays small instead of leaking 50 Inners.

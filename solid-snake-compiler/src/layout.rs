@@ -80,8 +80,10 @@ struct ArrayDescriptor {
     elem_ref: bool,
 }
 
-/// Whether a field or element type is a heap reference the runtime must trace and reference count.
-fn is_reference(typ: &IntermediateType) -> bool {
+/// Whether a value of this type is a heap reference the runtime must trace and reference count.
+/// Shared by field/element layout and by assignment lowering, which must release a reference
+/// variable's old value on reassignment.
+pub fn is_reference(typ: &IntermediateType) -> bool {
     matches!(
         typ,
         IntermediateType::Custom { .. }

@@ -624,8 +624,15 @@ Deferred (additive, reuses the substrate, user code unchanged):
   an ordinary language program holding an array of handles, calling `__poll` over all of them, with
   a state struct per connection (the event-loop-without-coroutines model above). It proves
   many-connections-on-one-thread on the real substrate, forces the `__poll` handle-set shape
-  (array in, ready index out) to be decided, and costs no VM changes. Coroutines then arrive purely
-  as ergonomics over an already-proven capability.
+  (array in, ready index out) to be decided, and costs no VM changes. To be exact about what it is:
+  the PoC is not a scheduler behind the seam, it is a program that never uses the seam, calling the
+  raw non-blocking ops directly and holding continuations as data. Without coroutines the seam
+  admits exactly one implementation (poll-one and retry), because reacting to a different handle's
+  readiness means suspending the current computation, which is definitionally what coroutines are.
+  The alternatives are all known-bad: re-entrant dispatch grows the live stack unboundedly, a
+  state-machine transform is the colored path already rejected, and callbacks need first-class
+  functions. So the ladder is: substrate proves the primitives, the PoC proves the reactor half,
+  coroutines prove the seam, and only then does the `Scheduler` protocol name a real choice.
 - The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
   where B's implicit surface fully lands. Nothing built now precludes it.
 - A native thread pool under the capability for file offload.

@@ -75,6 +75,25 @@ language can observe those through some deliberate introspection surface.
 The both-fold-modes discipline carries over: the runner runs each test under folding on and off
 and requires agreement, the same invariant `run_src` enforces today.
 
+## The evolution: @test as library code
+
+Once the language has first-class function values and module-level globals reachable from
+functions, `@test` stops being a compiler feature at all. A decorator evaluates at startup, and a
+registration decorator needs no wrapping semantics: the desugar of a decorated definition becomes
+"define, then call the decorator with the declared name (as a string, handed over mechanically,
+which solves reporting without reflection) and the function value", and `test` is an ordinary
+prelude function appending to a global registry. The runner's core is then a for-loop over the
+registry in the language. This is the same registration mechanism the eventual `@route("/path")`
+needs, so the two features (function values, globals) get two customers the day they land.
+
+What self-hosting cannot fix by itself: surviving a genuinely trapping test. A trap kills the VM
+run, runner included. The options, in increasing ambition: the host keeps supervising isolation
+(fresh executor per test, everything else in the language), assertions stay recorded values so
+only true corruption kills the run, or coroutine contexts gain trap-containment semantics (a trap
+kills the task, not the world, Erlang's let-it-crash), which would make a fully self-hosted runner
+honest. That last option is registered as an open question for the coroutine milestone in
+`plans/IO_DESIGN.md`.
+
 ## Steps, when picked up
 
 1. `__abort(msg)` builtin (prints the message, returns an execution error), prelude `assert`,

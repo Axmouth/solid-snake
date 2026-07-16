@@ -527,18 +527,32 @@ seam is shaped for it. The model is a `Scheduler` protocol (roughly `wait_ready(
    the language does not have, while a compile-time hook (a metadata decorator such as
    `@io_scheduler`, or a set-once resolved statically) monomorphizes the seam against one concrete
    type per program. Zero cost, no vtables needed.
-3. **Scoped override.** Run a subtree under a different scheduler, Kotlin's
-   `withContext(dispatcher)` shape: `with_scheduler(s, f)` executes `f` with the current-scheduler
-   slot set to `s`, and the seam resolves through that slot. This is the testing and
-   subtree-control story. The Zig alternative (thread an `io` parameter through every signature) is
-   rejected as the default surface for the same reason `async`/`await` was: it colors call graphs,
-   only through parameter lists instead of keywords. Python's asyncio spent years deprecating its
-   `loop=` parameters for exactly this reason. Since `Scheduler` is an ordinary protocol, a library
-   that genuinely wants the explicit form can still write `def run[S: Scheduler](s: S, ...)`,
-   monomorphized and free, but nothing forces that shape on callers.
+3. **Type-parameter override.** An optional extra generic defaulting to the ambient type:
+   `def serve[S: Scheduler = Ambient](...)`. This is Rust's allocator API shape exactly
+   (`Vec<T, A: Allocator = Global>`): a type selects the implementation, the default type resolves
+   to whatever the global hook chose, and no instance is ever threaded through signatures. Scheduler
+   state lives in a module-level singleton owned by each implementation, and the type names which
+   singleton the seam consults. Selection is compile-time at every tier, so dynamic dispatch is
+   never needed rather than merely deferred. Costs one contained generics feature the language does
+   not have yet: default type parameters, with the default substituted when the caller does not
+   instantiate. Value-passing alternatives were considered and rejected as the default surface:
+   Zig-style parameter threading colors call graphs through signatures (Python spent years
+   deprecating asyncio's `loop=` parameters for this), and a runtime-chosen instance would need
+   vtables.
 
-The nearest tier wins: scoped override beats global hook beats default, the same resolution as C++
-pmr (per-object memory resource falling back to the global default resource).
+The nearest tier wins: type-parameter override beats global hook beats default, the same resolution
+as C++ pmr (per-object memory resource falling back to the global default resource).
+
+**The one-reactor rule bounds the override tier.** On a single thread, exactly one scheduler can
+park the thread at a time, so freely mixing wait strategies is a liveness footgun: a call that
+overrides to the blocking scheduler inside a green-threaded program parks the whole thread on one
+handle and starves every other task, the same disease the file-contract revert removed, recreated
+at user level. Two poll-all schedulers mixed fragment the parked set the same way. The semantically
+safe forms are the program-level choice, a closed subtree run to completion under another scheduler
+(a nested run loop, coherent but restricted, and asyncio forbids nesting for a reason), and
+library-explicit generics where the author owns the consequences. The type-parameter form at least
+makes an override visible in the signature. The eventual design must enforce this rule or fail
+loudly, not document it quietly.
 
 One boundary stays sharp: the scheduler chooses *how to wait*, never *what may be touched*. The
 syscall capability (Real/Virtual/Denied) is embedder-owned sandboxing beneath all three tiers, and
@@ -572,6 +586,12 @@ Now (async-ready, no scheduler):
 - An `examples/web_server.ss` on top, single-connection.
 
 Deferred (additive, reuses the substrate, user code unchanged):
+- A proof-of-concept poll-all server, immediately after TCP and **before any coroutine work**:
+  an ordinary language program holding an array of handles, calling `__poll` over all of them, with
+  a state struct per connection (the event-loop-without-coroutines model above). It proves
+  many-connections-on-one-thread on the real substrate, forces the `__poll` handle-set shape
+  (array in, ready index out) to be decided, and costs no VM changes. Coroutines then arrive purely
+  as ergonomics over an already-proven capability.
 - The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
   where B's implicit surface fully lands. Nothing built now precludes it.
 - A native thread pool under the capability for file offload.

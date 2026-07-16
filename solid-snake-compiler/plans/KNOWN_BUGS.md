@@ -3,6 +3,24 @@
 Correctness bugs in the compiler's reference counting and lowering, all now fixed. Each has a
 regression test in `bytecode_gen.rs`.
 
+## Bug 7 (FIXED): constant folding carried stale constants across control-flow merges
+
+A constant-initialized variable reassigned inside an `if` and then consumed by a foldable
+expression after the merge folded against the initializer, the untaken path's value.
+`path = parts[1]` inside an if, followed by `"served " + path`, compiled to `"served ?"` under
+folding and worked under `--no-opt`. Found live: the poll server answered every request with
+`served ?`.
+
+Root cause: folding runs during the linear walk over flattened IR with no branch awareness, and
+nothing killed a variable's tracked constant when a branch assigned it a runtime value. Fix, at the
+same altitude rather than a premature flow analysis: a non-constant assignment now clears its
+destination's tracked constant, and every label (a control-flow merge point in the flat IR) clears
+the whole map, since any constant carried across a merge may describe a path not taken.
+Straight-line folding, the case that pays, is untouched. Regression tests
+`conditionally_reassigned_constant_does_not_fold_stale` and
+`if_else_assigned_constant_after_merge_is_sound`. The real fix for folding through branches is the
+flow-sensitive pass the refined-types assessment describes.
+
 ## Bug 5 (FIXED): assignments in match arms inside loops were invisible to constant folding
 
 A variable read by a loop condition and assigned inside a match arm within that loop never

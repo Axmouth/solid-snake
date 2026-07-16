@@ -226,6 +226,18 @@ gains text guarantees, whichever comes first. The swap is contained when it come
 socket reads start returning `Bytes`, and a `read_text_file`/decode step owns the conversion, so
 the wrapper layer localizes the change.
 
+## List views and slices
+
+Whether language code can hold a view of a list's storage (a slice, or "the list as an array").
+Today it cannot, deliberately: list growth frees the old backing unconditionally, so any escaped
+reference to it would dangle, which is why `__poll` walks a list's backing inside one builtin call
+where nothing escapes. The design that would make views safe: make backings honest refcounted
+objects (growth releases instead of frees), and views retain the backing rather than the list.
+That fixes the safety but not the semantics, since a view held across growth sees a frozen
+snapshot of the old storage, which needs to be a documented and deliberate behavior, not an
+accident. Defer until slices are genuinely wanted; the note exists so the growth-frees-backing
+invariant is not broken casually in the meantime.
+
 ## Doc comments
 
 Attach documentation to declarations, later consumed by a doc generator or hover tooling. The

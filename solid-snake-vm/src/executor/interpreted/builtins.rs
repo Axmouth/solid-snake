@@ -761,15 +761,20 @@ fn builtin_file_exists(executor: &mut VmInterpretedExecutor) -> Result<(), VmExe
 /// completed until fetched, so draining is repolling with timeout 0. A stale or non-op handle in
 /// the set, or an empty set, is a recoverable error. Timeout reports status 1.
 fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    use crate::executor::interpreted::opcode_impl::memory::{ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET};
+    use crate::executor::interpreted::opcode_impl::memory::{
+        ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+    };
     use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER, IO_STATUS_PENDING};
 
-    let array_section = executor.registers().raw[1] as usize;
-    let len = read_header_u64(executor, array_section, ARRAY_LENGTH_OFFSET)? as usize;
+    // The op set is a List[Int]: walk its backing array within this one call. The backing is a
+    // real array section whose length tracks the list's, and no reference to it escapes, so list
+    // growth (which frees the old backing) cannot leave anything dangling.
+    let list_section = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, list_section, LIST_LEN_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list_section, LIST_BACKING_OFFSET)? as usize;
     let mut ops = Vec::with_capacity(len);
     for i in 0..len {
-        let value =
-            read_header_u64(executor, array_section, ARRAY_DATA_OFFSET + i * 8)? as i64;
+        let value = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + i * 8)? as i64;
         ops.push(value);
     }
 

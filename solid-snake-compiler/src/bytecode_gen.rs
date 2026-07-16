@@ -2306,6 +2306,100 @@ mod codegen_tests {
     }
 
     #[test]
+    fn poll_all_event_loop_serves_out_of_order() {
+        // The reactor proof, scripted: connection A is accepted first but its request pends three
+        // reads; connection B is ready immediately. A poll-all event loop (a trimmed
+        // examples/poll_server.ss) must finish B before A, shown by the order of the network
+        // capability's sent log. A serial blocking server would deadlock-order this A first.
+        let src = r#"
+def response_for(request: String) -> String:
+    let parts = split(request, " ")
+    let path = "?"
+    if len(parts) >= 2:
+        path = parts[1]
+    return "served " + path
+
+def start_send(conn: Int, resp: String, ops: List[Int], kinds: List[Int], conns: List[Int]) -> Int:
+    let n = __tcp_send(conn, resp)
+    if __status() == 0:
+        __tcp_close(conn)
+        return 1
+    return 0
+
+def start_read(conn: Int, ops: List[Int], kinds: List[Int], conns: List[Int]) -> Int:
+    let data = __tcp_recv(conn, 4096)
+    let s = __status()
+    if s == 0:
+        return start_send(conn, response_for(data), ops, kinds, conns)
+    if s == 1:
+        push(ops, __last_op())
+        push(kinds, 1)
+        push(conns, conn)
+        return 0
+    __tcp_close(conn)
+    return 1
+
+let want = 2
+let listener = __tcp_listen(0)
+let ops: List[Int] = list()
+let kinds: List[Int] = list()
+let conns: List[Int] = list()
+let served = 0
+let accepted = 0
+while served < want:
+    if accepted < want:
+        let c = __tcp_accept(listener)
+        if __status() == 0:
+            accepted = accepted + 1
+            served = served + start_read(c, ops, kinds, conns)
+        continue
+    if len(ops) == 0:
+        served = want
+        continue
+    let idx = __poll(ops, 0 - 1)
+    if __status() != 0:
+        served = want
+    else:
+        let op = ops[idx]
+        let kind = kinds[idx]
+        let who = conns[idx]
+        let last = len(ops) - 1
+        set(ops, idx, ops[last])
+        set(kinds, idx, kinds[last])
+        set(conns, idx, conns[last])
+        pop(ops)
+        pop(kinds)
+        pop(conns)
+        let data = __op_result_str(op)
+        if __status() == 0:
+            served = served + start_send(who, response_for(data), ops, kinds, conns)
+        else:
+            __tcp_close(who)
+            served = served + 1
+__tcp_close(listener)
+print("served", served)
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[("GET /slow HTTP/1.0\r\n\r\n", 3), ("GET /fast HTTP/1.0\r\n\r\n", 0)],
+        );
+        assert_eq!(out, "served 2\n");
+        match vm.network() {
+            Network::Virtual(net) => {
+                assert_eq!(net.sent.len(), 2);
+                let first = String::from_utf8_lossy(&net.sent[0]);
+                let second = String::from_utf8_lossy(&net.sent[1]);
+                assert_eq!(first, "served /fast", "the ready connection finishes first");
+                assert_eq!(second, "served /slow");
+            }
+            other => panic!("unexpected network: {other:?}"),
+        }
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
     fn tcp_denied_network_fails_recoverably() {
         // The default capability refuses to listen, and the wrapper maps that to an error value.
         let (_, out) = run_src(

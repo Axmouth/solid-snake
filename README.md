@@ -76,6 +76,7 @@ cargo run -p solid-snake-compiler -- examples/error_handling.ss
 | `resources.ss` | reference counting and cleanup |
 | `values.ss` | scalars and basic expressions |
 | `web_server.ss` | a single-connection HTTP file server over real sockets |
+| `poll_server.ss` | concurrent connections on one thread, event-loop style over `__poll` |
 
 The examples double as integration tests. Each has a checked-in `.out` snapshot beside it (and an `.in`
 file when it reads input), and a golden test compiles and runs every example under both the folded and

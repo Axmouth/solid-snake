@@ -78,11 +78,12 @@ def __file_close(handle: Int):
 def file_exists(path: String) -> Bool:
     ...
 
-# The one primitive that ever waits: park until one of the op handles in the array completes or
+# The one primitive that ever waits: park until one of the op handles in the list completes or
 # the timeout (in milliseconds, negative = forever) passes, returning the completed index. A
-# completed op stays completed until fetched, so draining is repolling with timeout 0.
+# completed op stays completed until fetched, so draining is repolling with timeout 0. The set is
+# a List so an event loop or scheduler can grow and shrink it in place.
 @intrinsic.builtin("poll")
-def __poll(ops: Array[Int], timeout: Int) -> Int:
+def __poll(ops: List[Int], timeout: Int) -> Int:
     ...
 
 # The op handle materialized by the last I/O call that reported Pending. The sibling of __status,
@@ -331,7 +332,9 @@ def io_error(context: String) -> Error:
 # (poll-one). A scheduler later replaces this reaction with yield-to-scheduler, and nothing above
 # it changes.
 def wait_op(op: Int):
-    let ready = __poll([op], 0 - 1)
+    let ops: List[Int] = list()
+    push(ops, op)
+    let ready = __poll(ops, 0 - 1)
 
 # An open file. Methods follow the completion contract of the I/O design: an operation completes
 # immediately with its value, or reports Pending and hands back an op handle to wait on and fetch.

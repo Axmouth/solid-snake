@@ -638,6 +638,17 @@ Now (async-ready, no scheduler):
 - An `examples/web_server.ss` on top, single-connection.
 
 Deferred (additive, reuses the substrate, user code unchanged):
+- **DONE: the proof-of-concept poll-all server** (`examples/poll_server.ss`, plus the scripted
+  out-of-order test `poll_all_event_loop_serves_out_of_order`). Verified against two real clients:
+  a connection that held its request for 300ms did not delay one that was ready, which was served
+  in under a millisecond. Findings it forced, exactly as intended: `__poll` takes a `List[Int]`
+  rather than an array (an event loop grows and shrinks its pending set, and the builtin walks the
+  list's backing internally so nothing dangles), the reserved register band widened to support
+  calls with up to seven arguments, and real listeners bind with SO_REUSEADDR via mio so restarts
+  do not trip over TIME_WAIT. It also flushed out a live constant-folding bug
+  (`plans/KNOWN_BUGS.md` Bug 7). A convenience layer above `__poll` (a protocol-generic poll over
+  whatever collection) can come with the scheduler API; the builtin keeps one concrete layout.
+  The original description follows.
 - A proof-of-concept poll-all server, immediately after TCP and **before any coroutine work**:
   an ordinary language program holding an array of handles, calling `__poll` over all of them, with
   a state struct per connection (the event-loop-without-coroutines model above). It proves

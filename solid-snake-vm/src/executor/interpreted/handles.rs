@@ -568,12 +568,12 @@ impl Network {
         match self {
             #[cfg(not(target_family = "wasm"))]
             Network::Real(_) => {
-                let std_listener =
-                    std::net::TcpListener::bind(("127.0.0.1", port)).map_err(io_error_status)?;
-                std_listener.set_nonblocking(true).map_err(io_error_status)?;
-                Ok(Resource::RealListener(mio::net::TcpListener::from_std(
-                    std_listener,
-                )))
+                // mio's bind sets SO_REUSEADDR, so a quickly restarted server does not trip over
+                // its predecessor's TIME_WAIT sockets.
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                mio::net::TcpListener::bind(addr)
+                    .map(Resource::RealListener)
+                    .map_err(io_error_status)
             }
             Network::Virtual(net) => Ok(Resource::VirtualListener {
                 pending: std::mem::take(&mut net.connections),
@@ -623,8 +623,10 @@ impl Network {
     }
 
     /// Park until the poller reports any socket event or the timeout passes. Returns whether
-    /// waiting was possible at all: a backend with no poller cannot make outside progress, and the
-    /// caller must report timeout instead of spinning.
+    /// another advance pass can make progress. The real backend parks on its poller. The scripted
+    /// backend has no poller but its pends drain one per advance, so it hands control straight
+    /// back and the caller re-advances (a finite script always terminates). Denied can never make
+    /// progress, and the caller must report timeout instead of spinning.
     pub fn wait(&mut self, timeout: Option<std::time::Duration>) -> bool {
         match self {
             #[cfg(not(target_family = "wasm"))]
@@ -632,7 +634,8 @@ impl Network {
                 let _ = net.poll.poll(&mut net.events, timeout);
                 true
             }
-            _ => false,
+            Network::Virtual(_) => true,
+            Network::Denied => false,
         }
     }
 }

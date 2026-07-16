@@ -2,7 +2,7 @@
 # the requested file from the working directory, respond, close, repeat. Run it with the CLI:
 #
 #   cargo run -p solid-snake-compiler -- examples/web_server.ss
-#   curl http://127.0.0.1:8080/README.md
+#   curl http://127.0.0.1:18080/README.md
 #
 # Sandboxed runs (tests, the golden harness, wasm) have no network capability, so the program
 # reports the denial and exits, deterministically.
@@ -39,9 +39,9 @@ def serve(conn: Connection):
             print("read failed")
     conn.close()
 
-match listen(8080):
+match listen(18080):
     case Ok(server):
-        print("serving on http://127.0.0.1:8080")
+        print("serving on http://127.0.0.1:18080")
         while true:
             match server.accept():
                 case Ok(conn):

@@ -234,6 +234,13 @@ pub enum Builtin {
     LastOp,
     OpResultStr,
     OpResultInt,
+    /// TCP primitives over the network capability, socket siblings of the file set. Accept, recv,
+    /// and send follow the op-completion contract (see `plans/TCP_NETWORKING.md`).
+    TcpListen,
+    TcpAccept,
+    TcpRecv,
+    TcpSend,
+    TcpClose,
 }
 
 impl Builtin {
@@ -279,6 +286,11 @@ impl Builtin {
             "last_op" => Some(Builtin::LastOp),
             "op_result_str" => Some(Builtin::OpResultStr),
             "op_result_int" => Some(Builtin::OpResultInt),
+            "tcp_listen" => Some(Builtin::TcpListen),
+            "tcp_accept" => Some(Builtin::TcpAccept),
+            "tcp_recv" => Some(Builtin::TcpRecv),
+            "tcp_send" => Some(Builtin::TcpSend),
+            "tcp_close" => Some(Builtin::TcpClose),
             _ => None,
         }
     }
@@ -317,6 +329,11 @@ impl Builtin {
             Builtin::LastOp => "__last_op",
             Builtin::OpResultStr => "__op_result_str",
             Builtin::OpResultInt => "__op_result_int",
+            Builtin::TcpListen => "__tcp_listen",
+            Builtin::TcpAccept => "__tcp_accept",
+            Builtin::TcpRecv => "__tcp_recv",
+            Builtin::TcpSend => "__tcp_send",
+            Builtin::TcpClose => "__tcp_close",
         }
     }
 
@@ -350,6 +367,11 @@ impl Builtin {
             Builtin::LastOp => Some(0),
             Builtin::OpResultStr => Some(1),
             Builtin::OpResultInt => Some(1),
+            Builtin::TcpListen => Some(1),
+            Builtin::TcpAccept => Some(1),
+            Builtin::TcpRecv => Some(2),
+            Builtin::TcpSend => Some(2),
+            Builtin::TcpClose => Some(1),
         }
     }
 
@@ -378,8 +400,12 @@ impl Builtin {
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
             Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
             Builtin::LastOp | Builtin::OpResultInt => Some(IntermediateType::Int),
-            Builtin::FileRead => Some(IntermediateType::String),
+            Builtin::TcpListen | Builtin::TcpAccept | Builtin::TcpSend => {
+                Some(IntermediateType::Int)
+            }
+            Builtin::FileRead | Builtin::TcpRecv => Some(IntermediateType::String),
             Builtin::OpResultStr => Some(IntermediateType::String),
+            Builtin::TcpClose => None,
             Builtin::FileClose => None,
             Builtin::FileExists => Some(IntermediateType::Boolean),
         }

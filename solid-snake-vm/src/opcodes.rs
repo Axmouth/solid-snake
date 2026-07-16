@@ -134,8 +134,23 @@ pub enum BuiltinFn {
     /// fetching an incomplete, already-fetched, or wrong-typed op is a recoverable error.
     OpResultStr = 34,
     /// Consume the completed op in R1, returning its count in R0. The Int-typed fetch for
-    /// write-shaped ops, same error contract as OpResultStr.
+    /// write-shaped and accept-shaped ops, same error contract as OpResultStr.
     OpResultInt = 35,
+    /// Bind a non-blocking listening socket on the port in R1, returning its handle in R0 through
+    /// the network capability. Fallible via the status convention.
+    TcpListen = 36,
+    /// Accept one connection from the listener in R1, returning its handle in R0, or Pending with
+    /// an op materialized (fetched with OpResultInt). Fallible.
+    TcpAccept = 37,
+    /// Read up to R2 bytes from the connection in R1 into a fresh string in R0, or Pending with an
+    /// op. An empty string with status 0 is a cleanly closed peer. Fallible.
+    TcpRecv = 38,
+    /// Write the string in R2 to the connection in R1, byte count written in R0, or Pending with
+    /// an op. Fallible.
+    TcpSend = 39,
+    /// Close the listener or connection in R1, deregistering it from the poller and killing the
+    /// handle forever. Fallible on a stale handle. R0 is 0.
+    TcpClose = 40,
 }
 
 impl BuiltinFn {

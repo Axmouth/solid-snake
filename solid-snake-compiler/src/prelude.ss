@@ -99,6 +99,29 @@ def __op_result_str(op: Int) -> String:
 def __op_result_int(op: Int) -> Int:
     ...
 
+# TCP primitives, the socket siblings of the file set: accept, recv, and send complete immediately
+# or report Pending with an op to wait on and fetch. An empty recv with status 0 is a cleanly
+# closed peer. Listening requires the embedder to grant the network capability.
+@intrinsic.builtin("tcp_listen")
+def __tcp_listen(port: Int) -> Int:
+    ...
+
+@intrinsic.builtin("tcp_accept")
+def __tcp_accept(listener: Int) -> Int:
+    ...
+
+@intrinsic.builtin("tcp_recv")
+def __tcp_recv(conn: Int, max: Int) -> String:
+    ...
+
+@intrinsic.builtin("tcp_send")
+def __tcp_send(conn: Int, data: String) -> Int:
+    ...
+
+@intrinsic.builtin("tcp_close")
+def __tcp_close(handle: Int):
+    ...
+
 # An iterator yields a sequence of values of its element type. `for x in e` calls `e.iter()` for a
 # fresh iterator, then loops on `has_next`/`next`. A conforming type names its element in the
 # reference: `type Range(Iterator[Int])`, `type ArrayIter[T](Iterator[T])`.
@@ -391,3 +414,71 @@ def write_file(path: String, contents: String) -> Result[Int, Error]:
     let result = f.write(contents)
     f.close()
     return result
+
+# Networking, module-shaped for the eventual std split: a Listener accepts Connections, and a
+# Connection reads and writes like a File, over the same op-completion seam. Blocking behavior is
+# synthesized here, not in the primitives, so a scheduler later changes what waiting means without
+# touching any of this code's callers.
+
+type Connection:
+    handle: Int
+
+    # Up to `max` bytes from the peer. Ok("") means the peer closed cleanly.
+    def read(self, max: Int) -> Result[String, Error]:
+        let data = __tcp_recv(self.handle, max)
+        let s = __status()
+        if s == 0:
+            return Ok(data)
+        if s == 1:
+            let op = __last_op()
+            wait_op(op)
+            let fetched = __op_result_str(op)
+            if __status() == 0:
+                return Ok(fetched)
+            return Err(io_error("recv"))
+        return Err(io_error("recv"))
+
+    def write(self, data: String) -> Result[Int, Error]:
+        let n = __tcp_send(self.handle, data)
+        let s = __status()
+        if s == 0:
+            return Ok(n)
+        if s == 1:
+            let op = __last_op()
+            wait_op(op)
+            let fetched = __op_result_int(op)
+            if __status() == 0:
+                return Ok(fetched)
+            return Err(io_error("send"))
+        return Err(io_error("send"))
+
+    def close(self):
+        __tcp_close(self.handle)
+
+type Listener:
+    handle: Int
+
+    # The next connection, waiting for one to arrive.
+    def accept(self) -> Result[Connection, Error]:
+        let h = __tcp_accept(self.handle)
+        let s = __status()
+        if s == 0:
+            return Ok(Connection(h))
+        if s == 1:
+            let op = __last_op()
+            wait_op(op)
+            let fetched = __op_result_int(op)
+            if __status() == 0:
+                return Ok(Connection(fetched))
+            return Err(io_error("accept"))
+        return Err(io_error("accept"))
+
+    def close(self):
+        __tcp_close(self.handle)
+
+# Bind a listening socket. Fails when the port is taken or the embedder denied networking.
+def listen(port: Int) -> Result[Listener, Error]:
+    let h = __tcp_listen(port)
+    if __status() == 0:
+        return Ok(Listener(h))
+    return Err(io_error("listen"))

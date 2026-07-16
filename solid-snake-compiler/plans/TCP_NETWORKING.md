@@ -1,5 +1,21 @@
 # TCP networking
 
+**Status: BUILT.** Sockets are the second client of the I/O substrate: `Listener` and `Connection`
+resources live in the generation-tagged handle table, and `__tcp_listen`/`__tcp_accept`/
+`__tcp_recv`/`__tcp_send`/`__tcp_close` follow the op-completion contract (complete immediately, or
+Pending with an op to wait on and fetch). The `Network` capability is `Real` (non-blocking sockets
+over a persistent mio poller, registered at creation, deregistered at close), `Virtual` (scripted
+connections with captured sends, for tests), and `Denied` (the default, and all wasm ever has).
+`__poll` gained its real waiting: advance every op, park on the poller until a socket event or the
+deadline, repeat. The prelude has `Connection`/`Listener`/`listen` over the `wait_op` seam, string
+literals gained escape decoding (`\r\n`) since HTTP needs CRLF, and `examples/web_server.ss` is
+the payoff: a single-connection file server, verified against a live `curl` (200 with correct
+Content-Length, 404 for a missing file) and covered by a scripted end-to-end test asserting the
+exact bytes sent. The plan below predates the op contract and the shared handle table; where they
+disagree, the code and `plans/IO_DESIGN.md` are the truth.
+
+The original plan follows.
+
 Native builtins for the socket syscall boundary, so a single-connection HTTP server can run today and
 a concurrent one can be built later without changing the primitives. **Read `plans/IO_DESIGN.md`
 first**. It settles the substrate this doc follows: sockets are non-blocking with a `poll` readiness

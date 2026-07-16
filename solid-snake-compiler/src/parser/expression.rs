@@ -261,7 +261,7 @@ fn parse_atom(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResu
         Token::Int(val) => Ok(Expr::int(val.parse().unwrap_or(0), span, id)),
         Token::Float(val) => Ok(Expr::float(val.parse().unwrap_or(0.0), span, id)),
         Token::Bool(val) => Ok(Expr::bool(*val, span, id)),
-        Token::String(s) => Ok(Expr::string(s.to_string(), span, id)),
+        Token::String(s) => Ok(Expr::string(decode_string_escapes(s), span, id)),
         Token::Identifier(name) => Ok(Expr::variable(name.to_string(), span, id)),
         Token::Match => super::statement::parse_match_expr(stream, ctx, span, id),
         Token::LBracket => {
@@ -282,4 +282,32 @@ fn parse_atom(stream: &mut TokenStream<'_>, ctx: &mut ParseContext) -> ParseResu
         }
         _ => Err(ParseError::unexpected(&tok, "primary expression")),
     }
+}
+
+/// Decode the escape sequences a string literal supports: \n, \r, \t, \0, \\, and \".
+/// An unknown escape keeps the backslash and the character as written, so nothing silently
+/// disappears. The lexer already guarantees a backslash is always followed by a character.
+fn decode_string_escapes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }

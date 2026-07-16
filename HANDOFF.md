@@ -1,13 +1,13 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-16. Latest: op-completion I/O contract and generic protocol conformance (Iterator[T]). This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-16. Latest: TCP networking and the web server target reached (examples/web_server.ss serves real requests). This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state
 
 - Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
   committed, tree clean.
-- Tests green: 328 compiler, 674 VM. Build clean. Adding any VM opcode means re-running
+- Tests green: 331 compiler, 676 VM. Build clean. Adding any VM opcode means re-running
   `cargo run --bin docgen` or the two doc-sync tests fail.
 - When merging to `main`, early verbose commit bodies can be squashed at merge time.
 

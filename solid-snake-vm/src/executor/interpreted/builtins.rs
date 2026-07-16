@@ -48,6 +48,11 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::LastOp) => builtin_last_op(executor),
         Some(BuiltinFn::OpResultStr) => builtin_op_result_str(executor),
         Some(BuiltinFn::OpResultInt) => builtin_op_result_int(executor),
+        Some(BuiltinFn::TcpListen) => builtin_tcp_listen(executor),
+        Some(BuiltinFn::TcpAccept) => builtin_tcp_accept(executor),
+        Some(BuiltinFn::TcpRecv) => builtin_tcp_recv(executor),
+        Some(BuiltinFn::TcpSend) => builtin_tcp_send(executor),
+        Some(BuiltinFn::TcpClose) => builtin_tcp_close(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -692,7 +697,7 @@ fn builtin_op_result_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmE
     let (bytes, status) = match handles.take_op_outcome(op) {
         Ok(OpOutcome::Bytes(bytes)) => (bytes, IO_STATUS_OK),
         Ok(OpOutcome::Failed(code)) => (Vec::new(), code),
-        Ok(OpOutcome::Count(_)) => (Vec::new(), IO_STATUS_OTHER),
+        Ok(OpOutcome::Count(_)) | Ok(OpOutcome::Handle(_)) => (Vec::new(), IO_STATUS_OTHER),
         Err(code) => (Vec::new(), code),
     };
     let section = alloc_rc_string(executor, &bytes)?;
@@ -710,6 +715,7 @@ fn builtin_op_result_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmE
     let (_, handles) = executor.io_parts();
     let (value, status) = match handles.take_op_outcome(op) {
         Ok(OpOutcome::Count(n)) => (n, IO_STATUS_OK),
+        Ok(OpOutcome::Handle(h)) => (h as u64, IO_STATUS_OK),
         Ok(OpOutcome::Failed(code)) => (0, code),
         Ok(OpOutcome::Bytes(_)) => (0, IO_STATUS_OTHER),
         Err(code) => (0, code),
@@ -767,33 +773,186 @@ fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionE
         ops.push(value);
     }
 
+    let timeout_ms = executor.registers().raw[2] as i64;
+    let deadline = if timeout_ms < 0 {
+        None
+    } else {
+        Some(std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64))
+    };
+
     let mut result: i64 = -1;
     let mut status = if ops.is_empty() {
         IO_STATUS_OTHER
     } else {
-        // No inline backend can leave an op incomplete after one advance today, so a full pass
-        // with nothing completed means the set only becomes ready by outside progress, which does
-        // not exist yet: report timeout rather than spinning.
         IO_STATUS_PENDING
     };
-    for (index, &op) in ops.iter().enumerate() {
-        let (_, table) = executor.io_parts();
-        match table.advance_op(op) {
-            Ok(true) => {
-                result = index as i64;
-                status = IO_STATUS_OK;
-                break;
+    'wait: while !ops.is_empty() {
+        // Advance every op: inline backends complete here, real sockets complete when the
+        // underlying syscall stops reporting WouldBlock.
+        for (index, &op) in ops.iter().enumerate() {
+            let (network, table) = executor.net_parts();
+            match super::handles::advance_op(table, network, op) {
+                Ok(true) => {
+                    result = index as i64;
+                    status = IO_STATUS_OK;
+                    break 'wait;
+                }
+                Ok(false) => {}
+                Err(code) => {
+                    result = -1;
+                    status = code;
+                    break 'wait;
+                }
             }
-            Ok(false) => {}
-            Err(code) => {
-                result = -1;
-                status = code;
-                break;
+        }
+
+        // Nothing completed: park on the poller until a socket event or the deadline. A backend
+        // with no poller cannot make outside progress, so report timeout instead of spinning.
+        let wait_timeout = match deadline {
+            None => None,
+            Some(d) => {
+                let now = std::time::Instant::now();
+                if now >= d {
+                    status = IO_STATUS_PENDING;
+                    break 'wait;
+                }
+                Some(d - now)
             }
+        };
+        let (network, _) = executor.net_parts();
+        if !network.wait(wait_timeout) {
+            status = IO_STATUS_PENDING;
+            break 'wait;
         }
     }
     executor.last_status = status;
     executor.registers_mut().raw[0] = result as u64;
+    Ok(())
+}
+
+/// `tcp_listen`: bind a non-blocking listening socket on the port in R1, returning its handle in
+/// R0 through the network capability. Fallible via the status convention.
+fn builtin_tcp_listen(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let port = executor.registers().raw[1] as u16;
+    let (network, handles) = executor.net_parts();
+    let (handle, status) = match network.listen(port) {
+        Ok(resource) => {
+            let handle = handles.insert(HandleKind::Listener, resource);
+            if let Ok(r) = handles.get_mut(handle, HandleKind::Listener) {
+                network.register(handle, r);
+            }
+            (handle, IO_STATUS_OK)
+        }
+        Err(code) => (0, code),
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = handle as u64;
+    Ok(())
+}
+
+/// `tcp_accept`: accept one connection from the listener in R1, returning its handle in R0, or
+/// the Pending shape (op via `__last_op`, fetched with `__op_result_int`).
+fn builtin_tcp_accept(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, OpAction, Step, IO_STATUS_OK, IO_STATUS_PENDING};
+
+    let listener = executor.registers().raw[1] as i64;
+    let (network, handles) = executor.net_parts();
+    let (value, status, op) = match handles.get_mut(listener, HandleKind::Listener) {
+        Ok(resource) => match resource.accept() {
+            Ok(Step::Ready(conn)) => {
+                let handle = handles.insert(HandleKind::Connection, conn);
+                if let Ok(r) = handles.get_mut(handle, HandleKind::Connection) {
+                    network.register(handle, r);
+                }
+                (handle as u64, IO_STATUS_OK, 0)
+            }
+            Ok(Step::Pending) => {
+                let op = handles.insert_op(listener, OpAction::Accept);
+                (0, IO_STATUS_PENDING, op)
+            }
+            Err(code) => (0, code, 0),
+        },
+        Err(code) => (0, code, 0),
+    };
+    executor.last_status = status;
+    executor.last_op = op;
+    executor.registers_mut().raw[0] = value;
+    Ok(())
+}
+
+/// `tcp_recv`: read up to R2 bytes from the connection in R1, the socket sibling of `file_read`.
+/// An empty string with status 0 is a cleanly closed peer.
+fn builtin_tcp_recv(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+    use super::handles::{HandleKind, OpAction, Step, IO_STATUS_OK, IO_STATUS_PENDING};
+
+    let conn = executor.registers().raw[1] as i64;
+    let max = executor.registers().raw[2] as usize;
+    let (_, handles) = executor.net_parts();
+    let (bytes, status, op) = match handles.get_mut(conn, HandleKind::Connection) {
+        Ok(resource) => match resource.read(max) {
+            Ok(Step::Ready(bytes)) => (bytes, IO_STATUS_OK, 0),
+            Ok(Step::Pending) => {
+                let op = handles.insert_op(conn, OpAction::Recv { max });
+                (Vec::new(), IO_STATUS_PENDING, op)
+            }
+            Err(code) => (Vec::new(), code, 0),
+        },
+        Err(code) => (Vec::new(), code, 0),
+    };
+    let section = alloc_rc_string(executor, &bytes)?;
+    executor.last_status = status;
+    executor.last_op = op;
+    executor.registers_mut().raw[0] = section as u64;
+    Ok(())
+}
+
+/// `tcp_send`: write the string in R2 to the connection in R1, the socket sibling of `file_write`.
+fn builtin_tcp_send(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, OpAction, Step, IO_STATUS_OK, IO_STATUS_PENDING};
+
+    let conn = executor.registers().raw[1] as i64;
+    let contents_section = executor.registers().raw[2] as usize;
+    let contents = string_bytes(executor, contents_section)?;
+    let (_, handles) = executor.net_parts();
+    let (written, status, op) = match handles.get_mut(conn, HandleKind::Connection) {
+        Ok(resource) => match resource.write(&contents) {
+            Ok(Step::Ready(n)) => (n as u64, IO_STATUS_OK, 0),
+            Ok(Step::Pending) => {
+                let op = handles.insert_op(conn, OpAction::Send { data: contents });
+                (0, IO_STATUS_PENDING, op)
+            }
+            Err(code) => (0, code, 0),
+        },
+        Err(code) => (0, code, 0),
+    };
+    executor.last_status = status;
+    executor.last_op = op;
+    executor.registers_mut().raw[0] = written;
+    Ok(())
+}
+
+/// `tcp_close`: close the listener or connection in R1, deregistering it from the poller and
+/// killing the handle. Fallible on a stale handle, never a trap.
+fn builtin_tcp_close(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, IO_STATUS_OK};
+
+    let handle = executor.registers().raw[1] as i64;
+    let (network, handles) = executor.net_parts();
+    let status = match handles
+        .remove(handle, HandleKind::Connection)
+        .or_else(|_| handles.remove(handle, HandleKind::Listener))
+    {
+        Ok(resource) => {
+            network.close(resource);
+            IO_STATUS_OK
+        }
+        Err(code) => code,
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = 0;
     Ok(())
 }
 

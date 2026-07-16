@@ -14,7 +14,8 @@ order the missing pieces are best built in. It is meant to be read cold.
   handle-based streaming primitives under the Ready/Pending contract, `read_file`/`write_file` in
   the prelude, `file_exists`).
 - Listening, accepting a connection, reading the request, writing the response: TCP networking.
-  **Missing.**
+  **Done** (`plans/TCP_NETWORKING.md`: `Listener`/`Connection` over the op-completion substrate,
+  mio-backed real networking, scripted virtual networking for tests).
 - Failing gracefully (404 for a missing file, 400 for a bad request) rather than trapping the VM:
   error handling. **Missing** (errors currently trap).
 - Structs, functions, control flow, `print`: **Done.**

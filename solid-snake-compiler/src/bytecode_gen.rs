@@ -877,7 +877,12 @@ fn lower_body(
                 | Builtin::Poll
                 | Builtin::LastOp
                 | Builtin::OpResultStr
-                | Builtin::OpResultInt => {
+                | Builtin::OpResultInt
+                | Builtin::TcpListen
+                | Builtin::TcpAccept
+                | Builtin::TcpRecv
+                | Builtin::TcpSend
+                | Builtin::TcpClose => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -917,6 +922,11 @@ fn lower_body(
                         Builtin::LastOp => BuiltinFn::LastOp,
                         Builtin::OpResultStr => BuiltinFn::OpResultStr,
                         Builtin::OpResultInt => BuiltinFn::OpResultInt,
+                        Builtin::TcpListen => BuiltinFn::TcpListen,
+                        Builtin::TcpAccept => BuiltinFn::TcpAccept,
+                        Builtin::TcpRecv => BuiltinFn::TcpRecv,
+                        Builtin::TcpSend => BuiltinFn::TcpSend,
+                        Builtin::TcpClose => BuiltinFn::TcpClose,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1436,7 +1446,9 @@ mod codegen_tests {
     use crate::parser::statement::parse_program;
     use crate::preprocessor::preprocess_indentation;
     use solid_snake_vm::executor::ext::VmExecutorExt;
-    use solid_snake_vm::executor::interpreted::handles::FileSystem;
+    use solid_snake_vm::executor::interpreted::handles::{
+        FileSystem, Network, VirtualConnSpec, VirtualNet,
+    };
     use solid_snake_vm::executor::interpreted::implimentation::{
         InputSource, OutputSink, VmInterpretedExecutor,
     };
@@ -1505,6 +1517,18 @@ mod codegen_tests {
         files: &[(&str, &str)],
         pend_reads: u32,
     ) -> (VmInterpretedExecutor, String) {
+        run_src_with_io(src, files, pend_reads, &[])
+    }
+
+    /// The widest seeding helper: a virtual filesystem plus a virtual network whose scripted
+    /// connections (inbound bytes, reads-pend count) the program's listener will accept. Runs both
+    /// fold modes and asserts they agree.
+    fn run_src_with_io(
+        src: &str,
+        files: &[(&str, &str)],
+        pend_reads: u32,
+        conns: &[(&str, u32)],
+    ) -> (VmInterpretedExecutor, String) {
         let modes = [
             AnalysisOptions {
                 fold_constants: true,
@@ -1515,7 +1539,7 @@ mod codegen_tests {
         ];
         let (mut result, mut baseline_out) = (None, None);
         for opts in modes {
-            let (vm, out) = run_src_opts_fs(src, "", opts, files, pend_reads);
+            let (vm, out) = run_src_opts_fs(src, "", opts, files, pend_reads, conns);
             match &baseline_out {
                 None => baseline_out = Some(out.clone()),
                 Some(baseline) => assert_eq!(
@@ -1536,7 +1560,7 @@ mod codegen_tests {
         input: &str,
         opts: AnalysisOptions,
     ) -> (VmInterpretedExecutor, String) {
-        run_src_opts_fs(src, input, opts, &[], 0)
+        run_src_opts_fs(src, input, opts, &[], 0, &[])
     }
 
     /// The full pipeline with an explicit filesystem seed. An empty seed keeps the denied default,
@@ -1547,6 +1571,7 @@ mod codegen_tests {
         opts: AnalysisOptions,
         files: &[(&str, &str)],
         pend_reads: u32,
+        conns: &[(&str, u32)],
     ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
@@ -1584,6 +1609,18 @@ mod codegen_tests {
                 files: seeded,
                 pend_reads,
             });
+        }
+        if !conns.is_empty() {
+            vm.set_network(Network::Virtual(VirtualNet {
+                connections: conns
+                    .iter()
+                    .map(|(bytes, pends)| VirtualConnSpec {
+                        incoming: bytes.as_bytes().to_vec(),
+                        pend_reads: *pends,
+                    })
+                    .collect(),
+                sent: Vec::new(),
+            }));
         }
         vm.set_constants(constants);
         vm.set_functions(metas);
@@ -2216,6 +2253,49 @@ mod codegen_tests {
         );
         assert_eq!(out, "true\n");
         assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn tcp_serves_one_scripted_request_end_to_end() {
+        // The whole networking surface in one pass, over the virtual backend: listen, accept the
+        // scripted connection, read its request (which pends once, exercising the socket op
+        // path), look the file up on the virtual filesystem, write the response, close. The
+        // response is asserted from the network capability's sent log.
+        let (vm, out) = run_src_with_io(
+            "match listen(80):\n    case Ok(server):\n        match server.accept():\n            case Ok(conn):\n                match conn.read(4096):\n                    case Ok(request):\n                        let body = read_file(\"cfg.txt\").unwrap_or(\"missing\")\n                        conn.write(\"HTTP/1.0 200 OK\\r\\n\\r\\n\" + body)\n                        conn.close()\n                        print(\"served\")\n                    case Err(e):\n                        print(\"read failed\")\n            case Err(e):\n                print(\"accept failed\")\n        server.close()\n    case Err(e):\n        print(\"no network\")\n",
+            &[("cfg.txt", "port=1")],
+            0,
+            &[("GET /cfg.txt HTTP/1.0\r\n\r\n", 1)],
+        );
+        assert_eq!(out, "served\n");
+        match vm.network() {
+            Network::Virtual(net) => {
+                assert_eq!(net.sent.len(), 1);
+                assert_eq!(
+                    String::from_utf8_lossy(&net.sent[0]),
+                    "HTTP/1.0 200 OK\r\n\r\nport=1"
+                );
+            }
+            other => panic!("unexpected network: {other:?}"),
+        }
+        assert_eq!(vm.handles().live_count(), 0, "sockets and ops all closed");
+    }
+
+    #[test]
+    fn tcp_denied_network_fails_recoverably() {
+        // The default capability refuses to listen, and the wrapper maps that to an error value.
+        let (_, out) = run_src(
+            "match listen(80):\n    case Ok(server):\n        print(\"bound\")\n    case Err(e):\n        print(\"denied\")\n",
+        );
+        assert_eq!(out, "denied\n");
+    }
+
+    #[test]
+    fn string_escape_sequences_decode() {
+        // HTTP needs real CRLF: escapes decode at parse time, and an unknown escape stays as
+        // written rather than disappearing.
+        let (_, out) = run_src("print(len(\"a\\r\\nb\"))\nprint(len(\"\\\\\"))\nprint(len(\"\\q\"))\n");
+        assert_eq!(out, "4\n1\n2\n");
     }
 
     #[test]

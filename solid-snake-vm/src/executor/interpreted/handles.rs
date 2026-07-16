@@ -27,8 +27,12 @@ pub const IO_STATUS_OTHER: i64 = 4;
 /// another (fetching a result from a file handle, reading a file through an op handle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleKind {
-    /// A long-lived resource: an open file, later a socket or listener.
+    /// A long-lived resource: an open file.
     File,
+    /// A listening socket, accepting connections.
+    Listener,
+    /// One TCP connection.
+    Connection,
     /// One I/O operation in flight: created when a call reports Pending, waited on by `poll`,
     /// consumed by the result fetch. The libuv request to the resource's handle.
     Op,
@@ -45,7 +49,26 @@ pub enum Resource {
     RealFile(fs::File),
     VirtualRead { data: Vec<u8>, pos: usize, pend_next: u32 },
     VirtualWrite { path: String, buffer: Vec<u8> },
+    #[cfg(not(target_family = "wasm"))]
+    RealListener(mio::net::TcpListener),
+    #[cfg(not(target_family = "wasm"))]
+    RealStream(mio::net::TcpStream),
+    /// A scripted listener: each accept yields the next scripted connection, Pending when the
+    /// script says so, and a drained script reports Pending forever (no one else will connect).
+    VirtualListener { pending: Vec<VirtualConnSpec> },
+    /// A scripted connection: reads walk the scripted incoming bytes (pending the scripted number
+    /// of times first), writes are captured and committed to the network capability on close so
+    /// tests can assert what the program sent.
+    VirtualConn { incoming: Vec<u8>, pos: usize, pend_next: u32, sent: Vec<u8> },
     Op(OpState),
+}
+
+/// One scripted inbound connection for the virtual network: what it will deliver when read, and
+/// how many times each read pends first.
+#[derive(Debug, Clone)]
+pub struct VirtualConnSpec {
+    pub incoming: Vec<u8>,
+    pub pend_reads: u32,
 }
 
 /// One pending operation: which resource it runs against, what it does, and its buffered outcome
@@ -64,13 +87,18 @@ pub struct OpState {
 pub enum OpAction {
     FileRead { max: usize },
     FileWrite { data: Vec<u8> },
+    Accept,
+    Recv { max: usize },
+    Send { data: Vec<u8> },
 }
 
-/// A completed op's buffered result, fetched exactly once.
+/// A completed op's buffered result, fetched exactly once. `Handle` is an accepted connection,
+/// fetched as an Int like any count.
 #[derive(Debug)]
 pub enum OpOutcome {
     Bytes(Vec<u8>),
     Count(u64),
+    Handle(i64),
     Failed(i64),
 }
 
@@ -170,56 +198,22 @@ impl HandleTable {
         )
     }
 
-    /// Drive one op a step forward, returning whether it is now completed. Ops against inline
-    /// backends complete on the first advance. A completion-shaped backend (thread pool, io_uring)
-    /// instead fills the outcome from its completion events, and this becomes a lookup. A closed
-    /// or stale underlying resource completes the op with that error, so a pending op never
-    /// outlives its resource silently.
-    pub fn advance_op(&mut self, op_handle: i64) -> Result<bool, i64> {
-        // Read the op's coordinates first, then run the action against the resource, then write
-        // the outcome back, keeping each table borrow disjoint.
-        let (resource_handle, action_read_max, action_write) =
-            match self.get_mut(op_handle, HandleKind::Op)? {
-                Resource::Op(op) => {
-                    if op.outcome.is_some() {
-                        return Ok(true);
-                    }
-                    match &op.action {
-                        OpAction::FileRead { max } => (op.resource, Some(*max), None),
-                        OpAction::FileWrite { data } => (op.resource, None, Some(data.clone())),
-                    }
-                }
-                _ => return Err(IO_STATUS_OTHER),
-            };
-
-        let outcome = match self.get_mut(resource_handle, HandleKind::File) {
-            Ok(resource) => {
-                if let Some(max) = action_read_max {
-                    match resource.read(max) {
-                        Ok(Step::Ready(bytes)) => Some(OpOutcome::Bytes(bytes)),
-                        Ok(Step::Pending) => None,
-                        Err(code) => Some(OpOutcome::Failed(code)),
-                    }
-                } else if let Some(data) = action_write {
-                    match resource.write(&data) {
-                        Ok(Step::Ready(n)) => Some(OpOutcome::Count(n as u64)),
-                        Ok(Step::Pending) => None,
-                        Err(code) => Some(OpOutcome::Failed(code)),
-                    }
-                } else {
-                    Some(OpOutcome::Failed(IO_STATUS_OTHER))
-                }
-            }
-            Err(code) => Some(OpOutcome::Failed(code)),
-        };
-
-        let completed = outcome.is_some();
-        if let Ok(Resource::Op(op)) = self.get_mut(op_handle, HandleKind::Op) {
-            if op.outcome.is_none() {
-                op.outcome = outcome;
-            }
+    /// The live resource a handle denotes when its kind is any of the given ones. Ops name their
+    /// resource by handle without knowing whether it is a file or a socket, so advancing accepts
+    /// the plausible kinds.
+    fn get_mut_any(
+        &mut self,
+        handle: i64,
+        kinds: &[HandleKind],
+    ) -> Result<&mut Resource, i64> {
+        let (index, generation) = unpack(handle);
+        match self.slots.get_mut(index) {
+            Some(slot) if slot.generation == generation => match &mut slot.entry {
+                Some((k, resource)) if kinds.contains(k) => Ok(resource),
+                _ => Err(IO_STATUS_OTHER),
+            },
+            _ => Err(IO_STATUS_OTHER),
         }
-        Ok(completed)
     }
 
     /// Consume a completed op, returning its outcome. Fetching an op that has not completed, was
@@ -251,6 +245,81 @@ impl HandleTable {
     pub fn live_count(&self) -> usize {
         self.slots.iter().filter(|s| s.entry.is_some()).count()
     }
+}
+
+/// The op's action, copied out so the table borrow can be released before touching the resource.
+enum ActionPlan {
+    Read { max: usize },
+    Write { data: Vec<u8> },
+    Accept,
+}
+
+/// Drive one op a step forward, returning whether it is now completed. Ops against inline backends
+/// complete on the first advance. A completion-shaped backend (thread pool, io_uring) instead
+/// fills the outcome from its completion events, and this becomes a lookup. A closed or stale
+/// underlying resource completes the op with that error, so a pending op never outlives its
+/// resource silently. Accept needs the network capability, since the accepted socket must be
+/// registered with the poller.
+pub fn advance_op(
+    table: &mut HandleTable,
+    network: &mut Network,
+    op_handle: i64,
+) -> Result<bool, i64> {
+    // Read the op's coordinates first, then run the action against the resource, then write the
+    // outcome back, keeping each table borrow disjoint.
+    let (resource_handle, plan) = match table.get_mut(op_handle, HandleKind::Op)? {
+        Resource::Op(op) => {
+            if op.outcome.is_some() {
+                return Ok(true);
+            }
+            let plan = match &op.action {
+                OpAction::FileRead { max } | OpAction::Recv { max } => ActionPlan::Read { max: *max },
+                OpAction::FileWrite { data } | OpAction::Send { data } => ActionPlan::Write {
+                    data: data.clone(),
+                },
+                OpAction::Accept => ActionPlan::Accept,
+            };
+            (op.resource, plan)
+        }
+        _ => return Err(IO_STATUS_OTHER),
+    };
+
+    const RESOURCE_KINDS: &[HandleKind] =
+        &[HandleKind::File, HandleKind::Listener, HandleKind::Connection];
+    let outcome = match table.get_mut_any(resource_handle, RESOURCE_KINDS) {
+        Ok(resource) => match plan {
+            ActionPlan::Read { max } => match resource.read(max) {
+                Ok(Step::Ready(bytes)) => Some(OpOutcome::Bytes(bytes)),
+                Ok(Step::Pending) => None,
+                Err(code) => Some(OpOutcome::Failed(code)),
+            },
+            ActionPlan::Write { data } => match resource.write(&data) {
+                Ok(Step::Ready(n)) => Some(OpOutcome::Count(n as u64)),
+                Ok(Step::Pending) => None,
+                Err(code) => Some(OpOutcome::Failed(code)),
+            },
+            ActionPlan::Accept => match resource.accept() {
+                Ok(Step::Ready(conn)) => {
+                    let handle = table.insert(HandleKind::Connection, conn);
+                    if let Ok(new_conn) = table.get_mut(handle, HandleKind::Connection) {
+                        network.register(handle, new_conn);
+                    }
+                    Some(OpOutcome::Handle(handle))
+                }
+                Ok(Step::Pending) => None,
+                Err(code) => Some(OpOutcome::Failed(code)),
+            },
+        },
+        Err(code) => Some(OpOutcome::Failed(code)),
+    };
+
+    let completed = outcome.is_some();
+    if let Ok(Resource::Op(op)) = table.get_mut(op_handle, HandleKind::Op) {
+        if op.outcome.is_none() {
+            op.outcome = outcome;
+        }
+    }
+    Ok(completed)
 }
 
 /// The filesystem capability: where file handles come from. `Real` opens host files (the CLI
@@ -348,7 +417,29 @@ impl Resource {
                 *pos = end;
                 Ok(Step::Ready(chunk))
             }
-            Resource::VirtualWrite { .. } | Resource::Op(_) => Err(IO_STATUS_OTHER),
+            #[cfg(not(target_family = "wasm"))]
+            Resource::RealStream(stream) => {
+                let mut buf = vec![0u8; max];
+                match stream.read(&mut buf) {
+                    Ok(n) => {
+                        buf.truncate(n);
+                        Ok(Step::Ready(buf))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(Step::Pending),
+                    Err(e) => Err(io_error_status(e)),
+                }
+            }
+            Resource::VirtualConn { incoming, pos, pend_next, .. } => {
+                if *pend_next > 0 {
+                    *pend_next -= 1;
+                    return Ok(Step::Pending);
+                }
+                let end = (*pos + max).min(incoming.len());
+                let chunk = incoming[*pos..end].to_vec();
+                *pos = end;
+                Ok(Step::Ready(chunk))
+            }
+            _ => Err(IO_STATUS_OTHER),
         }
     }
 
@@ -363,7 +454,43 @@ impl Resource {
                 buffer.extend_from_slice(bytes);
                 Ok(Step::Ready(bytes.len()))
             }
-            Resource::VirtualRead { .. } | Resource::Op(_) => Err(IO_STATUS_OTHER),
+            #[cfg(not(target_family = "wasm"))]
+            Resource::RealStream(stream) => match stream.write(bytes) {
+                Ok(n) => Ok(Step::Ready(n)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(Step::Pending),
+                Err(e) => Err(io_error_status(e)),
+            },
+            Resource::VirtualConn { sent, .. } => {
+                sent.extend_from_slice(bytes);
+                Ok(Step::Ready(bytes.len()))
+            }
+            _ => Err(IO_STATUS_OTHER),
+        }
+    }
+
+    /// Accept one connection from a listener, yielding the new connection's resource. Pending when
+    /// no connection is waiting.
+    pub fn accept(&mut self) -> Result<Step<Resource>, i64> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Resource::RealListener(listener) => match listener.accept() {
+                Ok((stream, _)) => Ok(Step::Ready(Resource::RealStream(stream))),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(Step::Pending),
+                Err(e) => Err(io_error_status(e)),
+            },
+            Resource::VirtualListener { pending } => {
+                if pending.is_empty() {
+                    return Ok(Step::Pending);
+                }
+                let spec = pending.remove(0);
+                Ok(Step::Ready(Resource::VirtualConn {
+                    incoming: spec.incoming,
+                    pos: 0,
+                    pend_next: spec.pend_reads,
+                    sent: Vec::new(),
+                }))
+            }
+            _ => Err(IO_STATUS_OTHER),
         }
     }
 
@@ -378,7 +505,134 @@ impl Resource {
                 *pos = 0;
                 Ok(())
             }
-            Resource::VirtualWrite { .. } | Resource::Op(_) => Err(IO_STATUS_OTHER),
+            _ => Err(IO_STATUS_OTHER),
+        }
+    }
+}
+
+/// The network capability: where sockets come from and how the poller waits. `Real` uses
+/// non-blocking OS sockets with a persistent mio poller (the thin epoll/kqueue/IOCP layer the I/O
+/// design allows). `Virtual` is scripted for tests: connections to accept, their inbound bytes,
+/// and a log of everything programs sent. `Denied` refuses to listen and is the default, so an
+/// embedder opts in, and the wasm build never has sockets.
+#[derive(Debug)]
+pub enum Network {
+    #[cfg(not(target_family = "wasm"))]
+    Real(RealNet),
+    Virtual(VirtualNet),
+    Denied,
+}
+
+#[derive(Debug, Default)]
+pub struct VirtualNet {
+    /// Connections the scripted listener will accept, in order.
+    pub connections: Vec<VirtualConnSpec>,
+    /// Bytes each closed connection had been sent, committed at close, for test assertions.
+    pub sent: Vec<Vec<u8>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub struct RealNet {
+    poll: mio::Poll,
+    events: mio::Events,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl std::fmt::Debug for RealNet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RealNet(mio poller)")
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl RealNet {
+    fn new() -> Result<Self, i64> {
+        let poll = mio::Poll::new().map_err(io_error_status)?;
+        Ok(Self {
+            poll,
+            events: mio::Events::with_capacity(64),
+        })
+    }
+}
+
+impl Network {
+    /// A real network with its poller. Fallible: the poller itself is an OS resource.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn real() -> Result<Self, i64> {
+        RealNet::new().map(Network::Real)
+    }
+
+    /// Bind a listening socket, non-blocking. The scripted backend seeds the listener with its
+    /// queued connections. Denied refuses with a permission status.
+    pub fn listen(&mut self, port: u16) -> Result<Resource, i64> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Network::Real(_) => {
+                let std_listener =
+                    std::net::TcpListener::bind(("127.0.0.1", port)).map_err(io_error_status)?;
+                std_listener.set_nonblocking(true).map_err(io_error_status)?;
+                Ok(Resource::RealListener(mio::net::TcpListener::from_std(
+                    std_listener,
+                )))
+            }
+            Network::Virtual(net) => Ok(Resource::VirtualListener {
+                pending: std::mem::take(&mut net.connections),
+            }),
+            Network::Denied => Err(IO_STATUS_PERMISSION),
+        }
+    }
+
+    /// Register a freshly inserted socket with the poller so `wait` can wake on its readiness.
+    /// The token is the handle's slot index, unique among live slots. Non-socket resources and
+    /// non-real backends need no registration.
+    pub fn register(&mut self, handle: i64, resource: &mut Resource) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Network::Real(net) = self {
+            let (index, _) = unpack(handle);
+            let token = mio::Token(index);
+            let interest = mio::Interest::READABLE | mio::Interest::WRITABLE;
+            let _ = match resource {
+                Resource::RealListener(l) => net.poll.registry().register(l, token, interest),
+                Resource::RealStream(s) => net.poll.registry().register(s, token, interest),
+                _ => Ok(()),
+            };
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (handle, resource);
+        }
+    }
+
+    /// Backend-specific close: deregister a real socket from the poller, commit a virtual
+    /// connection's sent bytes for test assertions.
+    pub fn close(&mut self, resource: Resource) {
+        match (self, resource) {
+            #[cfg(not(target_family = "wasm"))]
+            (Network::Real(net), Resource::RealListener(mut l)) => {
+                let _ = net.poll.registry().deregister(&mut l);
+            }
+            #[cfg(not(target_family = "wasm"))]
+            (Network::Real(net), Resource::RealStream(mut s)) => {
+                let _ = net.poll.registry().deregister(&mut s);
+            }
+            (Network::Virtual(net), Resource::VirtualConn { sent, .. }) => {
+                net.sent.push(sent);
+            }
+            _ => {}
+        }
+    }
+
+    /// Park until the poller reports any socket event or the timeout passes. Returns whether
+    /// waiting was possible at all: a backend with no poller cannot make outside progress, and the
+    /// caller must report timeout instead of spinning.
+    pub fn wait(&mut self, timeout: Option<std::time::Duration>) -> bool {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Network::Real(net) => {
+                let _ = net.poll.poll(&mut net.events, timeout);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -486,13 +740,134 @@ mod tests {
         assert!(matches!(step, Step::Pending), "first read pends");
         let op = table.insert_op(file, OpAction::FileRead { max: 8 });
 
-        assert!(table.advance_op(op).expect("advance"), "advance completes");
+        let mut net = Network::Denied;
+        assert!(
+            advance_op(&mut table, &mut net, op).expect("advance"),
+            "advance completes"
+        );
         match table.take_op_outcome(op).expect("fetch") {
             OpOutcome::Bytes(b) => assert_eq!(b, b"abc"),
             other => panic!("unexpected outcome: {other:?}"),
         }
         assert!(table.take_op_outcome(op).is_err(), "second fetch is stale");
         assert_eq!(table.live_count(), 1, "only the file handle survives");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn real_socket_round_trip_through_ops() {
+        // The full real-network path: listen on an ephemeral port, a peer connects and sends,
+        // accept and recv complete through op advancement with genuine poller waits, and the
+        // reply reaches the peer. This is the substrate the whole I/O design stands on.
+        use std::io::{Read as _, Write as _};
+
+        let mut network = Network::real().expect("poller");
+        let mut table = HandleTable::default();
+
+        let resource = network.listen(0).expect("bind");
+        let port = match &resource {
+            Resource::RealListener(l) => l.local_addr().expect("addr").port(),
+            other => panic!("unexpected resource: {other:?}"),
+        };
+        let listener = table.insert(HandleKind::Listener, resource);
+        if let Ok(r) = table.get_mut(listener, HandleKind::Listener) {
+            network.register(listener, r);
+        }
+
+        let peer = std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            s.write_all(b"ping").expect("send");
+            let mut buf = [0u8; 16];
+            let n = s.read(&mut buf).expect("reply");
+            buf[..n].to_vec()
+        });
+
+        // Accept, waiting on the poller until the peer's connection lands.
+        let accept_op = table.insert_op(listener, OpAction::Accept);
+        let conn = loop {
+            if advance_op(&mut table, &mut network, accept_op).expect("advance") {
+                match table.take_op_outcome(accept_op).expect("fetch") {
+                    OpOutcome::Handle(h) => break h,
+                    other => panic!("unexpected outcome: {other:?}"),
+                }
+            }
+            network.wait(Some(std::time::Duration::from_millis(500)));
+        };
+
+        // Recv the peer's bytes the same way.
+        let recv_op = table.insert_op(conn, OpAction::Recv { max: 16 });
+        let bytes = loop {
+            if advance_op(&mut table, &mut network, recv_op).expect("advance") {
+                match table.take_op_outcome(recv_op).expect("fetch") {
+                    OpOutcome::Bytes(b) => break b,
+                    other => panic!("unexpected outcome: {other:?}"),
+                }
+            }
+            network.wait(Some(std::time::Duration::from_millis(500)));
+        };
+        assert_eq!(bytes, b"ping");
+
+        // Reply and close, then the peer should observe the bytes.
+        let send_op = table.insert_op(conn, OpAction::Send { data: b"pong".to_vec() });
+        loop {
+            if advance_op(&mut table, &mut network, send_op).expect("advance") {
+                match table.take_op_outcome(send_op).expect("fetch") {
+                    OpOutcome::Count(4) => break,
+                    other => panic!("unexpected outcome: {other:?}"),
+                }
+            }
+            network.wait(Some(std::time::Duration::from_millis(500)));
+        }
+        network.close(table.remove(conn, HandleKind::Connection).expect("close conn"));
+        network.close(table.remove(listener, HandleKind::Listener).expect("close listener"));
+
+        assert_eq!(peer.join().expect("peer"), b"pong");
+    }
+
+    #[test]
+    fn virtual_listener_scripts_connections_and_captures_sends() {
+        let mut network = Network::Virtual(VirtualNet {
+            connections: vec![VirtualConnSpec {
+                incoming: b"hello".to_vec(),
+                pend_reads: 1,
+            }],
+            sent: Vec::new(),
+        });
+        let mut table = HandleTable::default();
+
+        let listener = {
+            let resource = network.listen(0).expect("listen");
+            table.insert(HandleKind::Listener, resource)
+        };
+
+        // Accept is ready (one scripted connection queued).
+        let accept_op = table.insert_op(listener, OpAction::Accept);
+        assert!(advance_op(&mut table, &mut network, accept_op).expect("advance"));
+        let conn = match table.take_op_outcome(accept_op).expect("fetch") {
+            OpOutcome::Handle(h) => h,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+
+        // The scripted read pends once (the first advance consumes the pend), then delivers.
+        let recv_op = table.insert_op(conn, OpAction::Recv { max: 16 });
+        assert!(!advance_op(&mut table, &mut network, recv_op).expect("advance"));
+        assert!(advance_op(&mut table, &mut network, recv_op).expect("advance"));
+        match table.take_op_outcome(recv_op).expect("fetch") {
+            OpOutcome::Bytes(b) => assert_eq!(b, b"hello"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+
+        // Send captures, close commits to the network log.
+        table
+            .get_mut(conn, HandleKind::Connection)
+            .expect("live")
+            .write(b"reply")
+            .expect("write");
+        network.close(table.remove(conn, HandleKind::Connection).expect("close"));
+        match &network {
+            Network::Virtual(net) => assert_eq!(net.sent, vec![b"reply".to_vec()]),
+            other => panic!("unexpected network: {other:?}"),
+        }
     }
 
     #[test]
@@ -509,7 +884,11 @@ mod tests {
         let op = table.insert_op(file, OpAction::FileRead { max: 8 });
         table.remove(file, HandleKind::File).expect("close");
 
-        assert!(table.advance_op(op).expect("advance"), "completes with error");
+        let mut net = Network::Denied;
+        assert!(
+            advance_op(&mut table, &mut net, op).expect("advance"),
+            "completes with error"
+        );
         match table.take_op_outcome(op).expect("fetch") {
             OpOutcome::Failed(code) => assert_eq!(code, IO_STATUS_OTHER),
             other => panic!("unexpected outcome: {other:?}"),

@@ -16,6 +16,12 @@ strum = "0.28"
 strum_macros = "0.28"
 sysinfo = "0.35.0"
 
+# The portable poller behind the Real network backend: a thin epoll/kqueue/IOCP wrapper with no
+# executor and no threads, exactly the altitude plans/IO_DESIGN.md allows. Absent on wasm, which
+# has no sockets and keeps the Denied capability.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mio = { version = "1", features = ["net", "os-poll"] }
+
 [dev-dependencies]
 criterion = "0.8"
 

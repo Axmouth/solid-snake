@@ -1,4 +1,4 @@
-use super::handles::{FileSystem, HandleTable};
+use super::handles::{FileSystem, HandleTable, Network};
 use super::opcode_decoder::RegisterValue;
 use crate::executor::ext::{VmExecutionError, VmExecutorExt};
 use crate::opcodes::{DecodedInstruction, OpCode};
@@ -481,6 +481,9 @@ pub struct VmInterpretedExecutor {
     input: InputSource,
     /// The filesystem capability behind the file builtins. Denied by default: an embedder opts in.
     filesystem: FileSystem,
+    /// The network capability behind the socket builtins. Denied by default, and the wasm build
+    /// has no other option, so the browser never has sockets.
+    network: Network,
     /// The host-side handle table: what each I/O handle denotes and whether it is still valid.
     /// See `handles.rs` for why validity lives beneath everything a program can reach.
     handles: HandleTable,
@@ -510,6 +513,7 @@ impl VmInterpretedExecutor {
             output: OutputSink::Stdout,
             input: InputSource::Empty,
             filesystem: FileSystem::Denied,
+            network: Network::Denied,
             handles: HandleTable::default(),
             program: Vec::new(),
         }
@@ -554,6 +558,21 @@ impl VmInterpretedExecutor {
 
     pub fn handles(&self) -> &HandleTable {
         &self.handles
+    }
+
+    /// Choose which network the socket builtins reach. Defaults to `Denied`.
+    pub fn set_network(&mut self, network: Network) {
+        self.network = network;
+    }
+
+    pub fn network(&self) -> &Network {
+        &self.network
+    }
+
+    /// The network capability and the handle table together, split-borrowed for the socket
+    /// builtins and the poller.
+    pub fn net_parts(&mut self) -> (&mut Network, &mut HandleTable) {
+        (&mut self.network, &mut self.handles)
     }
 
     /// Run a function to completion from inside another instruction, used to invoke a `Delete`

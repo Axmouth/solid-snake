@@ -22,7 +22,7 @@ use runner::compile_with_opts;
 
 use solid_snake_vm::executor::{
     ext::VmExecutorExt,
-    interpreted::handles::FileSystem,
+    interpreted::handles::{FileSystem, Network},
     interpreted::implimentation::{InputSource, VmInterpretedExecutor},
 };
 
@@ -117,6 +117,9 @@ fn compile_and_run(source: &str, label: &str, verbose: bool, opts: AnalysisOptio
     // filesystem. Embeddings that must stay sandboxed (tests, wasm) keep the denied default.
     vm.set_input(InputSource::Stdin);
     vm.set_filesystem(FileSystem::Real);
+    if let Ok(network) = Network::real() {
+        vm.set_network(network);
+    }
 
     if let Err(e) = vm.preprocess_bytecode(&compiled.bytecode) {
         eprintln!("{}", format!("VM error: {e:?}").red().bold());

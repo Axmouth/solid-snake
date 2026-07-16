@@ -513,6 +513,42 @@ design already meets: suspension must be legal at any instruction boundary, whic
 give for free. Fuel lands with the scheduler: the compiler pass that inserts costed checks, one check
 opcode, and a counter on the executor.
 
+## Choosing the scheduler: three tiers over one protocol
+
+How a program selects which scheduler serves its I/O, designed ahead of the scheduler itself so the
+seam is shaped for it. The model is a `Scheduler` protocol (roughly `wait_ready(handle)`, later
+`spawn` and `sleep`) with nearest-wins resolution across three tiers:
+
+1. **Default.** The ambient scheduler the `wait_ready` seam consults. Today poll-one kernel-park,
+   later the std green-thread scheduler. Invisible, the colorless surface unchanged.
+2. **Global hook.** A compile-time binding choosing one scheduler for the program, the analog of
+   Rust's `#[global_allocator]`, which is also a compile-time binding and not a runtime one. That
+   detail matters here: a runtime-chosen global of protocol type would need dynamic dispatch, which
+   the language does not have, while a compile-time hook (a metadata decorator such as
+   `@io_scheduler`, or a set-once resolved statically) monomorphizes the seam against one concrete
+   type per program. Zero cost, no vtables needed.
+3. **Scoped override.** Run a subtree under a different scheduler, Kotlin's
+   `withContext(dispatcher)` shape: `with_scheduler(s, f)` executes `f` with the current-scheduler
+   slot set to `s`, and the seam resolves through that slot. This is the testing and
+   subtree-control story. The Zig alternative (thread an `io` parameter through every signature) is
+   rejected as the default surface for the same reason `async`/`await` was: it colors call graphs,
+   only through parameter lists instead of keywords. Python's asyncio spent years deprecating its
+   `loop=` parameters for exactly this reason. Since `Scheduler` is an ordinary protocol, a library
+   that genuinely wants the explicit form can still write `def run[S: Scheduler](s: S, ...)`,
+   monomorphized and free, but nothing forces that shape on callers.
+
+The nearest tier wins: scoped override beats global hook beats default, the same resolution as C++
+pmr (per-object memory resource falling back to the global default resource).
+
+One boundary stays sharp: the scheduler chooses *how to wait*, never *what may be touched*. The
+syscall capability (Real/Virtual/Denied) is embedder-owned sandboxing beneath all three tiers, and
+no scheduler choice can bypass it. A sandboxed program handed a custom scheduler still has no
+filesystem or network beyond what the capability grants.
+
+The only constraint this places on present work is already satisfied: the seam consults the current
+scheduler through one resolution point (the single `wait_ready` helper) rather than hardcoding a
+wait, so all three tiers drop in behind it later without touching any I/O method above.
+
 ## The wasm wrinkle
 
 On native, `__poll` kernel-parks the thread, which is efficient. In the browser you **cannot block the main

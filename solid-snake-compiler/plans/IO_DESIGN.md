@@ -68,7 +68,7 @@ blocking-looking API      Connection, Listener, File, Bytes         (language ty
   |
 runtime seam              on Pending: wait-for-one (sync) | yield-to-scheduler (async)
   |
-syscall primitives        non-blocking socket ops + poll; blocking file ops   (builtins)
+syscall primitives        non-blocking socket and file ops + poll             (builtins)
 ```
 
 Two principles hold regardless of the concurrency surface:
@@ -83,10 +83,16 @@ Two principles hold regardless of the concurrency surface:
 ## The substrate: non-blocking + poll (decided)
 
 Sockets are non-blocking. `accept`/`recv`/`send` return Ready or Pending. One `poll(handles, timeout)`
-reports readiness. Files are the **deliberate exception**: genuinely async file I/O needs io_uring
-(Linux-only), so no one does it portably. Even mature runtimes run file ops on a blocking thread
-pool. File primitives are therefore plain blocking `open`/`read`/`write`/`close`, and the async-file
-story is thread-pool offload, a runtime concern, not a primitive concern. We do not over-build files.
+reports readiness. Files share the **same semantic contract**, with one difference below the
+capability: OS-level readiness does not exist for regular files (`poll(2)` reports them always
+ready), so a file backend that ever wants real Pending must be completion-shaped internally (a
+thread pool or io_uring, the same bridge described for IOCP later in this doc). The v1 native
+backend simply completes file operations inline and always reports Ready, which the contract
+permits since no caller may assume Ready. What is banned is a synchronous-completion *contract*: an
+operation that promises to finish inside one builtin call can never be made task-blocking by any
+future runtime, because a builtin is one instruction and blocking inside it stalls the whole VM.
+Blocking may live in a backend, never in a contract. A first version of file I/O violated this and
+was reverted (`plans/FILE_IO.md`).
 
 The syscall backend is a **swappable capability** on the executor (`Real` native / `Virtual` scripted
 for tests / `Denied` for wasm), so tests and the browser build select a different implementation of
@@ -140,8 +146,10 @@ __tcp_recv(conn, max) -> String     # Ready(bytes) or Pending (no data)
 __tcp_send(conn, data) -> Int       # Ready(count written) or Pending (not writable)
 __tcp_close(handle)
 __poll(handle, timeout) -> Int      # the only blocking call: kernel-park until ready / timeout
-__file_read(path) -> String         # files stay blocking
-__file_write(path, data) -> Int
+__file_open(path, mode) -> handle   # same contract as sockets; v1 backend always reports Ready
+__file_read(handle, max) -> String
+__file_write(handle, data) -> Int
+__file_close(handle)
 ```
 
 The builtins have no concurrency awareness. Each does one non-blocking syscall through the swappable
@@ -424,11 +432,14 @@ and std::fs, which is already portable) needs a per-OS CI matrix.
 
 **No hidden threads** is a standing constraint, not an implementation detail: concurrency here is one
 thread plus a reactor, and a thread must never appear implicitly under an innocent-looking call. The one
-sanctioned future exception is the file-offload pool already noted, and it will be explicit and opt-in
-when it exists. Until then the honest consequence must be stated: a blocking file operation stalls every
-green task, because regular files cannot go through `poll` at all. `poll(2)` on a regular file always
-reports ready, which is *why* every runtime (libuv, tokio) thread-pools file I/O rather than polling it.
-So the unified-handle story has exactly one real exception, and it is files.
+sanctioned future exception is the file-offload pool inside the file backend, and it will be explicit
+and opt-in when it exists. Until then the honest consequence must be stated: the v1 file backend
+completes operations inline, so a slow file operation stalls every green task until the offload
+backend lands. The contract already accommodates that backend (file ops may report Pending and
+complete through `poll`), so closing the gap is a backend swap, not an API change. Regular files
+cannot go through OS-level `poll` at all (`poll(2)` reports them always ready), which is *why* every
+runtime (libuv, tokio) thread-pools file I/O rather than polling it, and why the file backend is
+completion-shaped internally rather than readiness-shaped.
 
 **Timers need no kernel handles.** A sleeping or timed-out task is a deadline the scheduler tracks (a
 deadline heap), and `poll`'s timeout argument is set to the nearest deadline. That one argument is the
@@ -515,8 +526,9 @@ target both later (native parks, wasm yields) without the code knowing.
 ## Build now vs defer
 
 Now (async-ready, no scheduler):
-- The non-blocking socket primitives + `__poll`, and blocking file primitives, as builtins, fallible
-  via the status convention.
+- The non-blocking socket and file primitives + `__poll`, as builtins, fallible via the status
+  convention. File operations complete inline (always Ready) in the v1 backend, under the same
+  Ready/Pending contract as sockets.
 - The swappable `Network`/`FileSystem` capability on the executor (`Real` / `Virtual` / `Denied`),
   mirroring the sketches in `FILE_IO.md` / `TCP_NETWORKING.md`.
 - The blocking-looking `File`, `Connection`, `Listener`, and `Bytes` language types with `Result`

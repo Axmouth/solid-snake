@@ -360,6 +360,45 @@ Precedent for exactly this split: Lua (coroutines in the engine, everything else
 greenlet/gevent (a C switch primitive, the scheduler in Python). Under a C transpile the two builtins
 map directly onto a fiber library's create/swap, so the minimal surface is also the AOT-portable one.
 
+## Architecture versus surface, stated once
+
+Everything in this doc below the surface section — capabilities, handles, the poll seam, the poller,
+the eventual reactor and scheduler — is the *architecture*: how the runtime waits, tracked per
+handle, swappable per backend. `async`/`await` is one possible *surface* over such an architecture,
+and the one this design rejects for its coloring cost. The proof the two are separate: nothing in the
+handle table, the Pending seam, or the backends cares what surface sits above them; the identical
+substrate would serve an `async`/`await` language unchanged. So "the language has no async/await" and
+"the runtime has an async-capable architecture" are both true, permanently, and neither constrains
+the other.
+
+## Handles: generation-tagged, capability-owned
+
+An I/O handle in language code is an opaque `Int` (always wrapped in a type such as `Connection`,
+never handled raw by user code). It packs a **slot index plus a generation counter** into a handle
+table owned by the capability layer, slotmap-style. Closing a slot bumps its generation, so a stale
+handle kept after close fails cleanly as a recoverable error instead of hitting whatever object was
+allocated into the reused slot — the classic fd-reuse ABA bug, designed out rather than debugged
+later. Entries carry a kind (listener, connection, later pipe, child process, file stream); the
+kind check makes "recv on a listener" a clean error too. Language code never sees an OS fd, which is
+also what frees the backend to be something other than an fd (a virtual test socket, a uring
+buffer). Files in their v1 whole-file form need no handles; a later streaming file API takes slots
+in the same table.
+
+## Completion-based backends (io_uring, IOCP) fit under the same contract
+
+Ready/Pending plus `poll` is deliberately *semantic*, not epoll-shaped. A readiness backend
+(epoll/kqueue) implements it directly. A completion backend implements it by submitting the
+operation internally on the first call, reporting Pending, waiting on its completion queue inside
+`poll`, and returning the buffered completion when the op is retried — Ready, same as ever. This is
+precisely how libuv presents readiness-style semantics over IOCP and what mio's AFD bridge does on
+Windows. Consequence: io_uring is a swappable fast path *inside* the `Network` capability, invisible
+to everything above, adoptable later without any language or prelude change. The honest caveat:
+surfacing readiness forgoes a slice of io_uring's peak throughput (full submission batching wants
+the whole runtime completion-shaped), which is the right trade for one contract across all backends
+at this project's scale. The "reactor" as a named component only appears with the scheduler
+(poll-all over the parked set); the blocking v1 uses the same capability-internal poller poll-one,
+so nothing is thrown away when the reactor arrives.
+
 ## The host side: a poller, not a runtime
 
 What the Rust side must supply is smaller than it first looks, and naming the altitude prevents

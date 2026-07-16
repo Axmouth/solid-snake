@@ -464,6 +464,9 @@ pub struct VmInterpretedExecutor {
     /// (unlike `error_code`, reset each instruction) until the next fallible builtin sets it, so a
     /// prelude wrapper can read it with `__status()` after calling the builtin. See plans/BUILTINS.md.
     pub last_status: i64,
+    /// The op handle materialized by the last I/O call that reported Pending, read by `__last_op`.
+    /// The sibling of `last_status`: meaningful only immediately after a Pending status.
+    pub last_op: i64,
     max_stack_depth: usize,
     program_counter: usize,
     heap: VmHeap,
@@ -495,6 +498,7 @@ impl VmInterpretedExecutor {
             error_code: 0,
             prev_error_code: 0,
             last_status: 0,
+            last_op: 0,
             program_counter: 0,
             heap: VmHeap::new(),
             max_stack_depth: (u32::MAX / 2048) as usize,

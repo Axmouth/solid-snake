@@ -874,7 +874,10 @@ fn lower_body(
                 | Builtin::FileWrite
                 | Builtin::FileClose
                 | Builtin::FileExists
-                | Builtin::Poll => {
+                | Builtin::Poll
+                | Builtin::LastOp
+                | Builtin::OpResultStr
+                | Builtin::OpResultInt => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -911,6 +914,9 @@ fn lower_body(
                         Builtin::FileClose => BuiltinFn::FileClose,
                         Builtin::FileExists => BuiltinFn::FileExists,
                         Builtin::Poll => BuiltinFn::Poll,
+                        Builtin::LastOp => BuiltinFn::LastOp,
+                        Builtin::OpResultStr => BuiltinFn::OpResultStr,
+                        Builtin::OpResultInt => BuiltinFn::OpResultInt,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -1488,6 +1494,17 @@ mod codegen_tests {
     /// Like `run_src`, but with a virtual filesystem seeded from `files`, so file builtins are
     /// exercised without touching the host. Runs both fold modes and asserts they agree.
     fn run_src_with_files(src: &str, files: &[(&str, &str)]) -> (VmInterpretedExecutor, String) {
+        run_src_with_files_pending(src, files, 0)
+    }
+
+    /// Like `run_src_with_files`, but every opened read pends `pend_reads` times before
+    /// completing, driving the full op path (Pending, `__last_op`, `__poll`, fetch) that inline
+    /// backends never take.
+    fn run_src_with_files_pending(
+        src: &str,
+        files: &[(&str, &str)],
+        pend_reads: u32,
+    ) -> (VmInterpretedExecutor, String) {
         let modes = [
             AnalysisOptions {
                 fold_constants: true,
@@ -1498,7 +1515,7 @@ mod codegen_tests {
         ];
         let (mut result, mut baseline_out) = (None, None);
         for opts in modes {
-            let (vm, out) = run_src_opts_fs(src, "", opts, files);
+            let (vm, out) = run_src_opts_fs(src, "", opts, files, pend_reads);
             match &baseline_out {
                 None => baseline_out = Some(out.clone()),
                 Some(baseline) => assert_eq!(
@@ -1519,7 +1536,7 @@ mod codegen_tests {
         input: &str,
         opts: AnalysisOptions,
     ) -> (VmInterpretedExecutor, String) {
-        run_src_opts_fs(src, input, opts, &[])
+        run_src_opts_fs(src, input, opts, &[], 0)
     }
 
     /// The full pipeline with an explicit filesystem seed. An empty seed keeps the denied default,
@@ -1529,6 +1546,7 @@ mod codegen_tests {
         input: &str,
         opts: AnalysisOptions,
         files: &[(&str, &str)],
+        pend_reads: u32,
     ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
@@ -1562,7 +1580,10 @@ mod codegen_tests {
                 .iter()
                 .map(|(p, c)| (p.to_string(), c.as_bytes().to_vec()))
                 .collect();
-            vm.set_filesystem(FileSystem::Virtual(seeded));
+            vm.set_filesystem(FileSystem::Virtual {
+                files: seeded,
+                pend_reads,
+            });
         }
         vm.set_constants(constants);
         vm.set_functions(metas);
@@ -2178,14 +2199,29 @@ mod codegen_tests {
     }
 
     #[test]
-    fn poll_reports_ready_file_handle() {
-        // The one waiting primitive: a live file handle is always ready in the v1 backend, so poll
-        // returns its index immediately. A forged handle in the set is a recoverable error.
+    fn pending_read_completes_through_op_path() {
+        // The full completion contract, end to end: the scripted backend pends every read once, so
+        // File.read takes the Pending branch (materialize the op via __last_op, park in __poll,
+        // fetch with __op_result_str), and read_file still returns the whole contents. This is the
+        // path a real async backend will take, exercised years before one exists.
+        let (vm, out) = run_src_with_files_pending(
+            "print(read_file(\"f.txt\").unwrap_or(\"?\"))\n",
+            &[("f.txt", "pended contents")],
+            1,
+        );
+        assert_eq!(out, "pended contents\n");
+        assert_eq!(vm.handles().live_count(), 0, "ops and files all consumed");
+    }
+
+    #[test]
+    fn op_fetch_misuse_is_recoverable() {
+        // Fetching a file handle as an op, polling a file handle, and double-fetching all fail as
+        // status errors, never traps.
         let (_, out) = run_src_with_files(
-            "let h = __file_open(\"f.txt\", 0)\nlet hs = [h]\nprint(__poll(hs, 0 - 1))\nlet bad = [123456]\nprint(__poll(bad, 0))\nprint(__status())\n__file_close(h)\n",
+            "let h = __file_open(\"f.txt\", 0)\nlet bogus = __op_result_str(h)\nprint(__status())\nlet ops = [h]\nlet idx = __poll(ops, 0)\nprint(__status())\n__file_close(h)\n",
             &[("f.txt", "x")],
         );
-        assert_eq!(out, "0\n-1\n4\n");
+        assert_eq!(out, "4\n4\n");
     }
 
     #[test]

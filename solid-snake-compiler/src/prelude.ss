@@ -78,10 +78,25 @@ def __file_close(handle: Int):
 def file_exists(path: String) -> Bool:
     ...
 
-# The one primitive that ever waits: park until a handle in the array is ready or the timeout (in
-# milliseconds, negative = forever) passes, returning the ready index. Level-triggered.
+# The one primitive that ever waits: park until one of the op handles in the array completes or
+# the timeout (in milliseconds, negative = forever) passes, returning the completed index. A
+# completed op stays completed until fetched, so draining is repolling with timeout 0.
 @intrinsic.builtin("poll")
-def __poll(handles: Array[Int], timeout: Int) -> Int:
+def __poll(ops: Array[Int], timeout: Int) -> Int:
+    ...
+
+# The op handle materialized by the last I/O call that reported Pending. The sibling of __status,
+# read immediately after a Pending status. The typed fetches consume a completed op exactly once.
+@intrinsic.builtin("last_op")
+def __last_op() -> Int:
+    ...
+
+@intrinsic.builtin("op_result_str")
+def __op_result_str(op: Int) -> String:
+    ...
+
+@intrinsic.builtin("op_result_int")
+def __op_result_int(op: Int) -> Int:
     ...
 
 # An iterator yields a sequence of values. `for x in e` calls `e.iter()` for a fresh iterator, then
@@ -288,41 +303,46 @@ def io_error(context: String) -> Error:
         return PermissionDenied
     return Invalid(context)
 
-# The runtime seam: what Pending means. Today it kernel-parks on this one handle (poll-one). A
-# scheduler later replaces this reaction with yield-to-scheduler, and nothing above it changes.
-def wait_ready(handle: Int):
-    let ready = __poll([handle], 0 - 1)
+# The runtime seam: what Pending means. Today it kernel-parks until this one op completes
+# (poll-one). A scheduler later replaces this reaction with yield-to-scheduler, and nothing above
+# it changes.
+def wait_op(op: Int):
+    let ready = __poll([op], 0 - 1)
 
-# An open file. Methods follow the retry-on-Pending loop of the I/O design: the operation reports
-# Ready or Pending, and on Pending the seam waits and the operation is re-issued. The current
-# backend never reports Pending, but no caller may assume that.
+# An open file. Methods follow the completion contract of the I/O design: an operation completes
+# immediately with its value, or reports Pending and hands back an op handle to wait on and fetch.
+# The current backend completes inline, but no caller may assume that.
 type File:
     handle: Int
 
     # Up to `max` bytes from the current position. Ok("") is end of file.
     def read(self, max: Int) -> Result[String, Error]:
-        while true:
-            let data = __file_read(self.handle, max)
-            let s = __status()
-            if s == 0:
-                return Ok(data)
-            if s == 1:
-                wait_ready(self.handle)
-            else:
-                return Err(io_error("read"))
-        return Err(Invalid("read"))
+        let data = __file_read(self.handle, max)
+        let s = __status()
+        if s == 0:
+            return Ok(data)
+        if s == 1:
+            let op = __last_op()
+            wait_op(op)
+            let fetched = __op_result_str(op)
+            if __status() == 0:
+                return Ok(fetched)
+            return Err(io_error("read"))
+        return Err(io_error("read"))
 
     def write(self, data: String) -> Result[Int, Error]:
-        while true:
-            let n = __file_write(self.handle, data)
-            let s = __status()
-            if s == 0:
-                return Ok(n)
-            if s == 1:
-                wait_ready(self.handle)
-            else:
-                return Err(io_error("write"))
-        return Err(Invalid("write"))
+        let n = __file_write(self.handle, data)
+        let s = __status()
+        if s == 0:
+            return Ok(n)
+        if s == 1:
+            let op = __last_op()
+            wait_op(op)
+            let fetched = __op_result_int(op)
+            if __status() == 0:
+                return Ok(fetched)
+            return Err(io_error("write"))
+        return Err(io_error("write"))
 
     def close(self):
         __file_close(self.handle)

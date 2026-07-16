@@ -45,6 +45,9 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::FileClose) => builtin_file_close(executor),
         Some(BuiltinFn::FileExists) => builtin_file_exists(executor),
         Some(BuiltinFn::Poll) => builtin_poll(executor),
+        Some(BuiltinFn::LastOp) => builtin_last_op(executor),
+        Some(BuiltinFn::OpResultStr) => builtin_op_result_str(executor),
+        Some(BuiltinFn::OpResultInt) => builtin_op_result_int(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -615,21 +618,81 @@ fn builtin_file_open(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     Ok(())
 }
 
-/// `file_read`: read up to R2 bytes from the file handle in R1 into a fresh string in R0. An empty
-/// string with status 0 is end of file. The v1 backend always completes inline, so Pending is never
-/// reported yet, but the contract permits it and callers must not assume Ready.
+/// `file_read`: read up to R2 bytes from the file handle in R1. On immediate completion, the
+/// bytes land in R0 as a fresh string with status 0 (empty with status 0 is end of file). When the
+/// backend reports Pending, an op is materialized, status is 1, the op handle is readable through
+/// `__last_op`, and R0 holds an empty string that callers must ignore.
 fn builtin_file_read(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
-    use super::handles::{HandleKind, IO_STATUS_OK};
+    use super::handles::{HandleKind, OpAction, Step, IO_STATUS_OK, IO_STATUS_PENDING};
 
     let handle = executor.registers().raw[1] as i64;
     let max = executor.registers().raw[2] as usize;
     let (_, handles) = executor.io_parts();
-    let (bytes, status) = match handles.get_mut(handle, HandleKind::File) {
+    let (bytes, status, op) = match handles.get_mut(handle, HandleKind::File) {
         Ok(resource) => match resource.read(max) {
-            Ok(bytes) => (bytes, IO_STATUS_OK),
-            Err(code) => (Vec::new(), code),
+            Ok(Step::Ready(bytes)) => (bytes, IO_STATUS_OK, 0),
+            Ok(Step::Pending) => {
+                let op = handles.insert_op(handle, OpAction::FileRead { max });
+                (Vec::new(), IO_STATUS_PENDING, op)
+            }
+            Err(code) => (Vec::new(), code, 0),
         },
+        Err(code) => (Vec::new(), code, 0),
+    };
+    let section = alloc_rc_string(executor, &bytes)?;
+    executor.last_status = status;
+    executor.last_op = op;
+    executor.registers_mut().raw[0] = section as u64;
+    Ok(())
+}
+
+/// `file_write`: write the string in R2 to the file handle in R1. Byte count written in R0 on
+/// immediate completion, or the Pending shape of `file_read`.
+fn builtin_file_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{HandleKind, OpAction, Step, IO_STATUS_OK, IO_STATUS_PENDING};
+
+    let handle = executor.registers().raw[1] as i64;
+    let contents_section = executor.registers().raw[2] as usize;
+    let contents = string_bytes(executor, contents_section)?;
+    let (_, handles) = executor.io_parts();
+    let (written, status, op) = match handles.get_mut(handle, HandleKind::File) {
+        Ok(resource) => match resource.write(&contents) {
+            Ok(Step::Ready(n)) => (n as u64, IO_STATUS_OK, 0),
+            Ok(Step::Pending) => {
+                let op = handles.insert_op(handle, OpAction::FileWrite { data: contents });
+                (0, IO_STATUS_PENDING, op)
+            }
+            Err(code) => (0, code, 0),
+        },
+        Err(code) => (0, code, 0),
+    };
+    executor.last_status = status;
+    executor.last_op = op;
+    executor.registers_mut().raw[0] = written;
+    Ok(())
+}
+
+/// `last_op`: the op handle materialized by the last Pending I/O call, in R0. The sibling of
+/// `__status`, read by the prelude immediately after a call reports Pending.
+fn builtin_last_op(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    executor.registers_mut().raw[0] = executor.last_op as u64;
+    Ok(())
+}
+
+/// `op_result_str`: consume the completed op in R1, returning its bytes as a fresh string in R0.
+/// Fetching an incomplete, already-fetched, or wrong-typed op is a recoverable error with an empty
+/// string.
+fn builtin_op_result_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+    use super::handles::{OpOutcome, IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let op = executor.registers().raw[1] as i64;
+    let (_, handles) = executor.io_parts();
+    let (bytes, status) = match handles.take_op_outcome(op) {
+        Ok(OpOutcome::Bytes(bytes)) => (bytes, IO_STATUS_OK),
+        Ok(OpOutcome::Failed(code)) => (Vec::new(), code),
+        Ok(OpOutcome::Count(_)) => (Vec::new(), IO_STATUS_OTHER),
         Err(code) => (Vec::new(), code),
     };
     let section = alloc_rc_string(executor, &bytes)?;
@@ -638,23 +701,21 @@ fn builtin_file_read(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     Ok(())
 }
 
-/// `file_write`: write the string in R2 to the file handle in R1, byte count written in R0.
-fn builtin_file_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    use super::handles::{HandleKind, IO_STATUS_OK};
+/// `op_result_int`: consume the completed op in R1, returning its count in R0. The Int-typed
+/// sibling of `op_result_str` for write-shaped ops.
+fn builtin_op_result_int(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{OpOutcome, IO_STATUS_OK, IO_STATUS_OTHER};
 
-    let handle = executor.registers().raw[1] as i64;
-    let contents_section = executor.registers().raw[2] as usize;
-    let contents = string_bytes(executor, contents_section)?;
+    let op = executor.registers().raw[1] as i64;
     let (_, handles) = executor.io_parts();
-    let (written, status) = match handles.get_mut(handle, HandleKind::File) {
-        Ok(resource) => match resource.write(&contents) {
-            Ok(n) => (n as u64, IO_STATUS_OK),
-            Err(code) => (0, code),
-        },
+    let (value, status) = match handles.take_op_outcome(op) {
+        Ok(OpOutcome::Count(n)) => (n, IO_STATUS_OK),
+        Ok(OpOutcome::Failed(code)) => (0, code),
+        Ok(OpOutcome::Bytes(_)) => (0, IO_STATUS_OTHER),
         Err(code) => (0, code),
     };
     executor.last_status = status;
-    executor.registers_mut().raw[0] = written;
+    executor.registers_mut().raw[0] = value;
     Ok(())
 }
 
@@ -687,41 +748,46 @@ fn builtin_file_exists(executor: &mut VmInterpretedExecutor) -> Result<(), VmExe
     Ok(())
 }
 
-/// `poll`: wait until one of the handles in the Int array in R1 is ready, or the timeout in R2
-/// elapses, returning the ready index in R0. Level-triggered. The v1 resources are always ready,
-/// so this returns the first live handle immediately: the real waiting arrives with sockets and
-/// mio, behind the same contract. A stale handle in the set or an empty set is a recoverable
-/// error. Timeout sets status 1 (Pending), matching the convention.
+/// `poll`: wait until one of the *op* handles in the Int array in R1 completes, or the timeout in
+/// R2 (milliseconds, negative = forever) elapses, returning the completed index in R0. The one
+/// primitive that ever waits. Ops against inline backends complete on their first advance here; a
+/// completion-shaped backend later parks in its completion queue instead. A completed op stays
+/// completed until fetched, so draining is repolling with timeout 0. A stale or non-op handle in
+/// the set, or an empty set, is a recoverable error. Timeout reports status 1.
 fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET};
-    use super::handles::{HandleKind, IO_STATUS_OK, IO_STATUS_OTHER};
+    use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER, IO_STATUS_PENDING};
 
     let array_section = executor.registers().raw[1] as usize;
     let len = read_header_u64(executor, array_section, ARRAY_LENGTH_OFFSET)? as usize;
-    let mut handles_in = Vec::with_capacity(len);
+    let mut ops = Vec::with_capacity(len);
     for i in 0..len {
         let value =
             read_header_u64(executor, array_section, ARRAY_DATA_OFFSET + i * 8)? as i64;
-        handles_in.push(value);
+        ops.push(value);
     }
 
     let mut result: i64 = -1;
-    let mut status = IO_STATUS_OTHER;
-    if !handles_in.is_empty() {
-        for (index, &handle) in handles_in.iter().enumerate() {
-            if !executor.handles().is_live(handle) {
-                result = -1;
-                status = IO_STATUS_OTHER;
-                break;
-            }
-            let (_, table) = executor.io_parts();
-            let ready = table
-                .get_mut(handle, HandleKind::File)
-                .map(|resource| resource.is_ready())
-                .unwrap_or(false);
-            if ready {
+    let mut status = if ops.is_empty() {
+        IO_STATUS_OTHER
+    } else {
+        // No inline backend can leave an op incomplete after one advance today, so a full pass
+        // with nothing completed means the set only becomes ready by outside progress, which does
+        // not exist yet: report timeout rather than spinning.
+        IO_STATUS_PENDING
+    };
+    for (index, &op) in ops.iter().enumerate() {
+        let (_, table) = executor.io_parts();
+        match table.advance_op(op) {
+            Ok(true) => {
                 result = index as i64;
                 status = IO_STATUS_OK;
+                break;
+            }
+            Ok(false) => {}
+            Err(code) => {
+                result = -1;
+                status = code;
                 break;
             }
         }

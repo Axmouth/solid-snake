@@ -28,11 +28,18 @@ Files use the same semantic contract as sockets. There is one substrate, and fil
 two clients of it:
 
 - `__file_open(path, mode) -> handle`, fallible via the status convention.
-- `__file_read(handle, max)`, returning Ready(bytes) or Pending.
-- `__file_write(handle, data)`, returning Ready(count) or Pending.
+- `__file_read(handle, max)`, completing with bytes, or Pending with an op materialized.
+- `__file_write(handle, data)`, completing with a count, or Pending likewise.
 - `__file_close(handle)`.
-- The shared `__poll(handles, timeout)` and the generation-tagged handle table from
-  `plans/IO_DESIGN.md`, common with TCP.
+- The op-completion trio: `__last_op()` reads the op handle a Pending call materialized,
+  `__poll(ops, timeout)` waits for a completion, and `__op_result_str`/`__op_result_int` consume a
+  completed op's buffered result exactly once.
+- The generation-tagged handle table from `plans/IO_DESIGN.md`, common with TCP, holding resources
+  and ops under distinct kinds.
+
+The scripted `Virtual` backend can pend each read a configured number of times before completing,
+so the full op path (Pending, `__last_op`, `__poll`, fetch) is exercised by tests today, long
+before a real async backend exists. `pending_read_completes_through_op_path` is that test.
 
 The v1 native backend never actually emits Pending for files: it completes the operation inline,
 blocking the thread, and reports Ready. That is honest because the *contract* permits Pending and no

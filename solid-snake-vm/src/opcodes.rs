@@ -121,12 +121,21 @@ pub enum BuiltinFn {
     /// Whether the file named by the string in R1 exists, as 0/1 in R0. Total: does not touch the
     /// recoverable status, and a denied filesystem simply has no files.
     FileExists = 31,
-    /// Wait until one of the handles in the Int array in R1 is ready, or the timeout in R2 (in
-    /// milliseconds, negative = forever) elapses. Returns the index of a ready handle in R0 with
-    /// status 0, or sets status 1 on timeout. Readiness is level-triggered: a ready handle stays
-    /// ready until its operation consumes it, so draining is repolling with timeout 0. Fallible on
-    /// a stale handle in the set. The one primitive that ever waits.
+    /// Wait until one of the *op* handles in the Int array in R1 completes, or the timeout in R2
+    /// (milliseconds, negative = forever) elapses. Returns the index of a completed op in R0 with
+    /// status 0, or sets status 1 on timeout. A completed op stays completed until fetched, so
+    /// draining is repolling with timeout 0. Fallible on a stale or non-op handle in the set. The
+    /// one primitive that ever waits.
     Poll = 32,
+    /// Return the op handle materialized by the last I/O call that reported Pending, in R0. The
+    /// sibling of Status: meaningful only immediately after a Pending status.
+    LastOp = 33,
+    /// Consume the completed op in R1, returning its bytes as a fresh string in R0. Fallible:
+    /// fetching an incomplete, already-fetched, or wrong-typed op is a recoverable error.
+    OpResultStr = 34,
+    /// Consume the completed op in R1, returning its count in R0. The Int-typed fetch for
+    /// write-shaped ops, same error contract as OpResultStr.
+    OpResultInt = 35,
 }
 
 impl BuiltinFn {

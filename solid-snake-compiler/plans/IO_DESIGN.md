@@ -10,28 +10,37 @@ I/O concurrently, serving many connections without a thread per connection.** `a
 **readiness substrate** (the primitive way the VM waits for I/O) and the **concurrency surface** (how
 the language expresses "run these I/O tasks together").
 
-## The readiness model (the core)
+## The completion model (the core)
 
-Every I/O operation resolves to one of two outcomes:
+Every I/O call resolves to one of two outcomes:
 
-- **Ready(value)**: it completed now.
-- **Pending**: it would block. It is not ready yet.
+- **Ready(value)**: it completed now, the value is the result.
+- **Pending**: it did not complete now. The call materializes an **op handle** (one operation in
+  flight, readable through `__last_op()`), to be waited on and then fetched.
 
-And there is exactly one primitive that ever *waits*: **`poll(handles, timeout)`**, which sleeps until
-one of the given handles is ready (or the timeout elapses). Everything else is non-blocking and
-returns immediately as Ready or Pending. In this VM the two outcomes are carried by the fallible-
-builtin status convention (`plans/BUILTINS.md`): `__status()` returns `0` for Ready, `1` for Pending,
-`2+` for a real error.
+There is exactly one primitive that ever *waits*: **`poll(ops, timeout)`**, which sleeps until one
+of the given ops completes (or the timeout elapses), and one fetch (`__op_result_str` /
+`__op_result_int`) that consumes a completed op's buffered result exactly once. Everything else
+returns immediately. The outcomes ride the fallible-builtin status convention
+(`plans/BUILTINS.md`): `__status()` returns `0` for Ready, `1` for Pending, `2+` for a real error.
+
+Ops are distinct from resources, deliberately: a `File` or `Connection` handle is long-lived and
+names a thing, an op handle is one operation against that thing and lives from Pending to fetch.
+This is libuv's split between handles and requests, and it is what io_uring and IOCP speak
+natively. It also removes two problems the resource-readiness alternative has: files stop being a
+fiction (OS readiness does not exist for regular files, but a file read op completing is fully
+real), and two tasks waiting on the same resource stop being ambiguous, since each parks on its own
+op.
 
 The whole point: **`poll` is the one thing a runtime is built around, and the runtime, not the I/O
 op, decides what "Pending" means.** The op's contract (Ready/Pending, plus a handle you can poll) is
 identical in every runtime. Only the reaction to Pending differs:
 
-- **Synchronous runtime:** on Pending, call `poll([this_handle], forever)` to wait for just this one,
-  then retry. One task at a time, the thread parked in the kernel.
-- **Asynchronous runtime:** on Pending, register the handle with a central poller and **yield the
-  task**. The scheduler calls `poll([all parked handles], timeout)` once and resumes whichever tasks
-  became ready. Many tasks, one parked thread.
+- **Synchronous runtime:** on Pending, call `poll([this_op], forever)` to wait for just this one,
+  then fetch its result. One task at a time, the thread parked in the kernel.
+- **Asynchronous runtime:** on Pending, park the task on its op and **yield**. The scheduler calls
+  `poll([all parked ops], timeout)` once and resumes whichever tasks' ops completed. Many tasks,
+  one parked thread.
 
 Same Ready/Pending contract, same `poll` primitive. The only difference is wait-for-one versus
 yield-to-scheduler. That single seam is where sync becomes async, and nothing above it changes.
@@ -53,10 +62,11 @@ Consequence for us: the "blocking" prelude loop below is **not busy-waiting**. `
 server is as efficient as plain blocking sockets, already in the async-ready shape.
 
 ```
-while true:
-    let data = __tcp_recv(handle, max)   # non-blocking: Ready(data) or Pending
-    if ready:    return data
-    if pending:  __poll(handle, forever) # kernel-parks the thread, zero CPU, retry on wake
+let data = __tcp_recv(handle, max)      # Ready(data), or Pending with an op materialized
+if pending:
+    let op = __last_op()
+    __poll([op], forever)               # kernel-parks the thread, zero CPU
+    data = __op_result_str(op)          # fetch the completed result exactly once
 ```
 
 ## Layered architecture
@@ -304,11 +314,11 @@ The scheduler is language code in the same way gevent's loop is Python code rath
 CPython. It keeps a ready queue and a parked set, and on a yield it parks the yielding task's handle
 and resumes the next ready task, using the coroutine primitive plus `__poll`.
 
-The seam is one prelude helper, `wait_ready(handle)`, called by the I/O methods on Pending:
+The seam is one prelude helper, `wait_op(op)`, called by the I/O methods on Pending:
 
-- No scheduler present (today): `wait_ready` is `__poll(handle, forever)`. Poll-one, kernel-park. The
+- No scheduler present (today): `wait_op` is `__poll([op], forever)`. Poll-one, kernel-park. The
   coroutine feature stays dormant, and a non-concurrent program never touches any of this.
-- Scheduler present (later): `wait_ready` yields the current coroutine with its handle. The scheduler
+- Scheduler present (later): `wait_op` yields the current coroutine with its op. The scheduler
   does the poll-all over every parked task's handle and resumes tasks as they become ready.
 
 Both variants are language code, so `Connection.read()` and user code are byte-identical under both,
@@ -339,26 +349,25 @@ re-derives what the woken connection was doing, runs one transition, and falls b
 programmer is the compiler turning linear code into a state machine, which is why the model is
 correct but miserable to write by hand.
 
-In the coroutine model, control lands inside `wait_ready` at the parked task's saved program
-counter. The full round trip: a task's I/O op reports Pending, `wait_ready` records (task, handle)
-in the scheduler's parked map and switches to the scheduler context. The scheduler runs ready tasks
-and, when none remain, calls `poll(parked_handles, timeout)`. Poll returns the index of a ready
-handle, the scheduler maps it to the parked task and switches to it. The task wakes at the
-instruction after its own switch, so `wait_ready` simply returns, the I/O method's retry loop
-re-issues the operation, gets Ready this time, and the user's linear code continues, never knowing
-it was parked. The suspended frame stack is the continuation, nothing is re-derived.
+In the coroutine model, control lands inside `wait_op` at the parked task's saved program counter.
+The full round trip: a task's I/O call reports Pending and materializes an op, `wait_op` records
+(task, op) in the scheduler's parked map and switches to the scheduler context. The scheduler runs
+ready tasks and, when none remain, calls `poll(parked_ops, timeout)`. Poll returns the index of a
+completed op, the scheduler maps it to the parked task and switches to it. The task wakes at the
+instruction after its own switch, so `wait_op` simply returns, the I/O method fetches the op's
+buffered result, and the user's linear code continues, never knowing it was parked. The suspended
+frame stack is the continuation, nothing is re-derived.
 
-Two details are load-bearing. **Poll never delivers data, it only licenses a retry.** The woken
-task re-issues the operation, which buys spurious-wakeup immunity for free: a retry that gets
-Pending again just parks again, so correctness never depends on the poller being truthful. This
-requires level-triggered readiness from `__poll` (ready stays ready until consumed), the correct
-default anyway, edge-triggered being the classic footgun. And **"current task" is scheduler-owned
-state**, a variable the scheduler sets before switching into a task so `wait_ready` knows who to
-park. All of it is userland, the VM still sees only switches and polls.
+Two details are load-bearing. **Poll returns only completed ops, and the fetch consumes the result
+exactly once.** A completed op stays completed until fetched, so draining several completions is
+repolling with timeout zero, and fetching after a successful poll is guaranteed. Fetching an
+incomplete or already-fetched op is a recoverable error through the same generation check as every
+handle. And **"current task" is scheduler-owned state**, a variable the scheduler sets before
+switching into a task so `wait_op` knows who to park. All of it is userland, the VM still sees only
+switches, polls, and fetches.
 
-This also settles `__poll`'s return shape: the index of one ready handle. If several are ready,
-level-triggering means the next call returns another immediately, so draining is a loop with
-timeout zero and no completeness bookkeeping exists anywhere.
+This also settles `__poll`'s return shape: the index of one completed op, with completed ops
+staying fetchable so no completeness bookkeeping exists anywhere.
 
 ### The minimal VM footprint (assessed): two builtins, possibly zero new instructions
 
@@ -422,7 +431,9 @@ allocated into the reused slot. That is the classic fd-reuse ABA bug, designed o
 debugged later. Entries carry a kind (listener, connection, later pipe, child process, file stream). The
 kind check makes "recv on a listener" a clean error too. Language code never sees an OS fd, which is
 also what frees the backend to be something other than an fd (a virtual test socket, a uring
-buffer). A later streaming file API takes slots in the same table.
+buffer). Ops live in the same table under their own kind: a resource handle names a long-lived
+thing, an op handle names one operation in flight from Pending to fetch, and the kind check keeps
+the two from being confused. A later streaming file API takes slots in the same table.
 
 There are two handle tables in the full picture, and neither substitutes for the other. The host
 table above answers "is this handle real and what does it denote": validity, generations, the OS
@@ -556,10 +567,10 @@ opcode, and a counter on the executor.
 ## Choosing the scheduler: three tiers over one protocol
 
 How a program selects which scheduler serves its I/O, designed ahead of the scheduler itself so the
-seam is shaped for it. The model is a `Scheduler` protocol (roughly `wait_ready(handle)`, later
+seam is shaped for it. The model is a `Scheduler` protocol (roughly `wait_op(op)`, later
 `spawn` and `sleep`) with nearest-wins resolution across three tiers:
 
-1. **Default.** The ambient scheduler the `wait_ready` seam consults. Today poll-one kernel-park,
+1. **Default.** The ambient scheduler the `wait_op` seam consults. Today poll-one kernel-park,
    later the std green-thread scheduler. Invisible, the colorless surface unchanged.
 2. **Global hook.** A compile-time binding choosing one scheduler for the program, the analog of
    Rust's `#[global_allocator]`, which is also a compile-time binding and not a runtime one. That
@@ -601,7 +612,7 @@ no scheduler choice can bypass it. A sandboxed program handed a custom scheduler
 filesystem or network beyond what the capability grants.
 
 The only constraint this places on present work is already satisfied: the seam consults the current
-scheduler through one resolution point (the single `wait_ready` helper) rather than hardcoding a
+scheduler through one resolution point (the single `wait_op` helper) rather than hardcoding a
 wait, so all three tiers drop in behind it later without touching any I/O method above.
 
 ## The wasm wrinkle

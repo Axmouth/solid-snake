@@ -229,6 +229,11 @@ pub enum Builtin {
     FileClose,
     FileExists,
     Poll,
+    /// The op-completion trio: `__last_op` reads the op handle a Pending call materialized,
+    /// and the typed fetches consume a completed op's buffered result.
+    LastOp,
+    OpResultStr,
+    OpResultInt,
 }
 
 impl Builtin {
@@ -271,6 +276,9 @@ impl Builtin {
             "file_close" => Some(Builtin::FileClose),
             "file_exists" => Some(Builtin::FileExists),
             "poll" => Some(Builtin::Poll),
+            "last_op" => Some(Builtin::LastOp),
+            "op_result_str" => Some(Builtin::OpResultStr),
+            "op_result_int" => Some(Builtin::OpResultInt),
             _ => None,
         }
     }
@@ -306,6 +314,9 @@ impl Builtin {
             Builtin::FileClose => "__file_close",
             Builtin::FileExists => "file_exists",
             Builtin::Poll => "__poll",
+            Builtin::LastOp => "__last_op",
+            Builtin::OpResultStr => "__op_result_str",
+            Builtin::OpResultInt => "__op_result_int",
         }
     }
 
@@ -336,6 +347,9 @@ impl Builtin {
             Builtin::FileClose => Some(1),
             Builtin::FileExists => Some(1),
             Builtin::Poll => Some(2),
+            Builtin::LastOp => Some(0),
+            Builtin::OpResultStr => Some(1),
+            Builtin::OpResultInt => Some(1),
         }
     }
 
@@ -363,7 +377,9 @@ impl Builtin {
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
             Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
+            Builtin::LastOp | Builtin::OpResultInt => Some(IntermediateType::Int),
             Builtin::FileRead => Some(IntermediateType::String),
+            Builtin::OpResultStr => Some(IntermediateType::String),
             Builtin::FileClose => None,
             Builtin::FileExists => Some(IntermediateType::Boolean),
         }

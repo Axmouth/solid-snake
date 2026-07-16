@@ -319,6 +319,47 @@ Pending I/O. When no task is ready, the scheduler calls `poll(all parked handles
 the woken tasks ready. `spawn(f)` allocates a fresh context entering `f` and pushes it on the ready
 queue, and is what creates the other work that makes poll-all pay off.
 
+### The minimal VM footprint (assessed): two builtins, possibly zero new instructions
+
+Pushing "the VM stays neutral" to its floor: the only thing that cannot live above the VM is the
+context swap itself. The interpreter runs one `(frame_stack, stack_top, pc)` and something must change
+which one it runs; language code cannot, and the compiler-level alternative is the state-machine
+transform, which is the colored `async` rewrite this doc rejects. So the irreducible engine capability
+is: the executor holds N contexts instead of one, plus a switch. That floor carries no notion of task,
+scheduler, fairness, or I/O.
+
+The switch does not even need to be an instruction. Builtins already mutate executor state
+(`last_status`), and a builtin can swap the live context and set the pc, after which dispatch simply
+continues in the resumed context. The plausible entire VM surface is therefore two builtins:
+
+- `__ctx_new(fn) -> id` — allocate a context entering `fn`, in a context table on the executor.
+- `__ctx_switch(id)` — save the current context, continue the target. Symmetric: no resume/yield
+  pair, no parent links. "Yield" is just switching to the scheduler's context, whose id the userland
+  scheduler tracks itself.
+
+Everything that looks like it needs engine support has a userland home:
+
+- **Fuel** needs no VM state at all in its semantic form: the counter is an ordinary variable and the
+  compiler-inserted check is ordinary emitted code (`fuel = fuel - cost; if fuel <= 0:
+  __ctx_switch(...)`). A fused check opcode is a later interpreter *optimization*, not a semantic
+  change, so neutrality and performance decouple cleanly.
+- **Completion** is a userland shim: `spawn` wraps the task body in a prelude function that runs it,
+  notifies the scheduler, and switches away forever. A context returning off its root frame is
+  compiler-guaranteed unreachable; the VM at most traps on it as a bug.
+- **Values across switches** ride the existing calling convention and the status register.
+
+The one genuine wrinkle is **abandoned contexts**: a parked context's frames hold reference-counted
+values, registers are untyped, and the VM cannot release a dead context's references without
+compiler-emitted ref maps (GC-map machinery to avoid). The neutral answer is cooperative cancellation
+at the language level: cancelling a task means resuming it with a "cancelled" status so it unwinds
+through its own returns and drops — errors-as-values applied to cancellation, and the same conclusion
+Go and tokio converged on. V1 needs none of it: the scheduler never abandons a parked task, and
+program exit frees the heap wholesale.
+
+Precedent for exactly this split: Lua (coroutines in the engine, everything else in Lua) and
+greenlet/gevent (a C switch primitive, the scheduler in Python). Under a C transpile the two builtins
+map directly onto a fiber library's create/swap, so the minimal surface is also the AOT-portable one.
+
 ## The host side: a poller, not a runtime
 
 What the Rust side must supply is smaller than it first looks, and naming the altitude prevents
@@ -451,9 +492,10 @@ Deferred (additive, reuses the substrate; user code unchanged):
 
 ## Open questions for a follow-up pass
 
-- The coroutine primitive's exact API (builtins vs opcodes, what a context id looks like, whether it
-  is exposed to user code as generators too), and whether an explicit scheduler handle is exposed for
-  testing subtrees.
+- The coroutine primitive's exact API: largely answered above (two builtins, `__ctx_new` and a
+  symmetric `__ctx_switch`); still open are the context-id representation (plain Int vs a handle
+  type), whether contexts surface to users as generators too, and whether an explicit scheduler
+  handle is exposed for testing subtrees.
 - Preemption of CPU-bound tasks: answered above (fuel counting on back-edges and calls); what remains
   open is only the budget size and whether user code can adjust it.
 - The `poll` handle-set passing shape (a small array of handles), and cancellation/timeouts.

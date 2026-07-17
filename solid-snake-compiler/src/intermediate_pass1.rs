@@ -2205,9 +2205,20 @@ fn verify_conformance(
     }
 
     for m in &decl.methods {
-        let expected_params: Vec<IntermediateType> =
-            m.params.iter().map(|t| substitute_type(t, &bindings)).collect();
-        let expected_ret = m.ret.as_ref().map(|t| substitute_type(t, &bindings));
+        // Normalize like method registration does: a concrete generic instance in a protocol
+        // signature (`Result[Response, Error]`) must compare in its mangled form, since that is
+        // how the conforming type's methods record it. Without this, only type-parameter
+        // positions matched and any protocol naming a generic instance directly was
+        // unsatisfiable.
+        let expected_params: Vec<IntermediateType> = m
+            .params
+            .iter()
+            .map(|t| mangle_declared_type(ctx, &substitute_type(t, &bindings)))
+            .collect();
+        let expected_ret = m
+            .ret
+            .as_ref()
+            .map(|t| mangle_declared_type(ctx, &substitute_type(t, &bindings)));
 
         // Some overload of `Type.method` must match: same explicit parameter types (after `self`)
         // and the same return type.

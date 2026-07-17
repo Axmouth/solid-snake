@@ -18,6 +18,7 @@ use crate::source_map::SourceMap;
 /// Every embedded standard module: dotted name to source text. Closed in v1 (no filesystem
 /// search path), so the whole std namespace is auditable and its collision freedom testable.
 const STD_MODULES: &[(&str, &str)] = &[
+    ("std.http", include_str!("std/http.ss")),
     ("std.testmod", include_str!("std/testmod.ss")),
     ("std.testmod_extra", include_str!("std/testmod_extra.ss")),
 ];

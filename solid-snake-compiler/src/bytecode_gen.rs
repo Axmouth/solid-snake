@@ -1551,7 +1551,7 @@ mod codegen_tests {
         src: &str,
         files: &[(&str, &str)],
         pend_reads: u32,
-        conns: &[(&str, u32)],
+        conns: &[(&str, u32, usize)],
     ) -> (VmInterpretedExecutor, String) {
         let modes = [
             AnalysisOptions {
@@ -1595,7 +1595,7 @@ mod codegen_tests {
         opts: AnalysisOptions,
         files: &[(&str, &str)],
         pend_reads: u32,
-        conns: &[(&str, u32)],
+        conns: &[(&str, u32, usize)],
     ) -> (VmInterpretedExecutor, String) {
         let pre = preprocess_indentation(src).expect("preprocess");
         let tokens: Vec<_> = lex(&pre.transformed)
@@ -1605,6 +1605,17 @@ mod codegen_tests {
         let mut stream = TokenStream::new(tokens);
         let (ast, parse_errors) = parse_program(&mut stream);
         assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+
+        // Resolve imports so source tests can exercise std modules; import-free sources include
+        // nothing and behave exactly as before.
+        let mut test_sources = crate::source_map::SourceMap::new();
+        let ast = match crate::modules::resolve_imports(&ast, &mut test_sources) {
+            Ok(mut included) => {
+                included.extend(ast);
+                included
+            }
+            Err(errors) => panic!("import resolution failed: {errors:?}"),
+        };
 
         let ctx = analyze_ast_with_opts(&ast, opts);
         assert!(
@@ -1638,9 +1649,10 @@ mod codegen_tests {
             vm.set_network(Network::Virtual(VirtualNet {
                 connections: conns
                     .iter()
-                    .map(|(bytes, pends)| VirtualConnSpec {
+                    .map(|(bytes, pends, max_read)| VirtualConnSpec {
                         incoming: bytes.as_bytes().to_vec(),
                         pend_reads: *pends,
+                        max_read: *max_read,
                     })
                     .collect(),
                 sent: Vec::new(),
@@ -2310,7 +2322,7 @@ mod codegen_tests {
             "match listen(80):\n    case Ok(server):\n        match server.accept():\n            case Ok(conn):\n                match conn.read(4096):\n                    case Ok(request):\n                        let body = read_file(\"cfg.txt\").unwrap_or(\"missing\")\n                        conn.write(\"HTTP/1.0 200 OK\\r\\n\\r\\n\" + body)\n                        conn.close()\n                        print(\"served\")\n                    case Err(e):\n                        print(\"read failed\")\n            case Err(e):\n                print(\"accept failed\")\n        server.close()\n    case Err(e):\n        print(\"no network\")\n",
             &[("cfg.txt", "port=1")],
             0,
-            &[("GET /cfg.txt HTTP/1.0\r\n\r\n", 1)],
+            &[("GET /cfg.txt HTTP/1.0\r\n\r\n", 1, 0)],
         );
         assert_eq!(out, "served\n");
         match vm.network() {
@@ -2443,6 +2455,223 @@ mod codegen_tests {
         assert_eq!(out, "7\n");
     }
 
+    /// A std.http echo server over scripted connections: method, path, body, and one looked-up
+    /// header echoed back, served with a task per connection. `count` bounds the accept loop.
+    fn http_echo_server(count: usize) -> String {
+        format!(
+            r#"import std.http
+
+type Echo(Handler):
+    tag: String
+
+    def handle(self, req: Request) -> Result[Response, Error]:
+        let host = req.header("Host").unwrap_or("-")
+        return Ok(http_ok(req.method + " " + req.path + " " + host + " [" + req.body + "]"))
+
+match listen(0):
+    case Ok(server):
+        spawn http_serve_n(server, Echo("t"), {count})
+        scheduler_run()
+        print("served")
+    case Err(e):
+        print("no network")
+"#
+        )
+    }
+
+    fn http_sent(vm: &VmInterpretedExecutor) -> Vec<String> {
+        match vm.network() {
+            Network::Virtual(net) => net
+                .sent
+                .iter()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .collect(),
+            other => panic!("unexpected network: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn http_serves_a_whole_request() {
+        let (vm, out) = run_src_with_io(
+            &http_echo_server(1),
+            &[],
+            0,
+            &[("GET /hi HTTP/1.1\r\nHost: example\r\n\r\n", 0, 0)],
+        );
+        assert_eq!(out, "served\n");
+        let sent = http_sent(&vm);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].starts_with("HTTP/1.1 200 OK\r\n"), "got: {}", sent[0]);
+        assert!(sent[0].contains("Connection: close\r\n"), "got: {}", sent[0]);
+        assert!(
+            sent[0].ends_with("\r\n\r\nGET /hi example []"),
+            "got: {}",
+            sent[0]
+        );
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn http_request_parses_identically_at_any_chunking() {
+        // Criterion 2: the same request whole, split by a mid-header cap, and byte by byte must
+        // produce identical responses. A POST carries a body so the Content-Length loop is
+        // exercised across chunk boundaries too.
+        let request = "POST /p HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nworld";
+        let mut responses = Vec::new();
+        for chunk in [0usize, 7, 1] {
+            let (vm, out) =
+                run_src_with_io(&http_echo_server(1), &[], 0, &[(request, 0, chunk)]);
+            assert_eq!(out, "served\n", "chunk size {chunk}");
+            let sent = http_sent(&vm);
+            assert_eq!(sent.len(), 1, "chunk size {chunk}");
+            responses.push(sent[0].clone());
+            assert_eq!(vm.handles().live_count(), 0);
+        }
+        assert_eq!(responses[0], responses[1]);
+        assert_eq!(responses[0], responses[2]);
+        assert!(
+            responses[0].ends_with("\r\n\r\nPOST /p h [world]"),
+            "got: {}",
+            responses[0]
+        );
+    }
+
+    #[test]
+    fn http_pipelined_bytes_stay_unconsumed() {
+        // The keep-alive-compatible rule: a request consumes exactly its own bytes, and whatever
+        // follows stays in the reader's buffer. Observed directly on HttpReader.
+        let src = r#"import std.http
+
+def probe(conn: Connection):
+    let reader = http_reader(conn)
+    match reader.read_request():
+        case HttpParsed(req):
+            print("body [" + req.body + "]")
+            print("leftover [" + reader.buffer + "]")
+        case HttpRefused(resp):
+            print("refused")
+        case HttpClosed:
+            print("closed")
+    conn.close()
+
+match listen(0):
+    case Ok(server):
+        match server.accept():
+            case Ok(conn):
+                probe(conn)
+            case Err(e):
+                print("accept failed")
+        server.close()
+    case Err(e):
+        print("no network")
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[(
+                "POST /a HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcNEXT",
+                0,
+                0,
+            )],
+        );
+        assert_eq!(out, "body [abc]\nleftover [NEXT]\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn http_malformed_input_gets_refusals_not_traps() {
+        // Criterion 4: each malformed shape answers its status and the server survives to serve.
+        let cases: Vec<(String, &str)> = vec![
+            ("BLAH\r\n\r\n".to_string(), "HTTP/1.1 400 "),
+            ("GET /x HTTP/1.1\r\nno colon here\r\n\r\n".to_string(), "HTTP/1.1 400 "),
+            (
+                "GET /x HTTP/1.1\r\nContent-Length: abc\r\n\r\n".to_string(),
+                "HTTP/1.1 400 ",
+            ),
+            (
+                "GET /x HTTP/1.1\r\nContent-Length: 9999999\r\n\r\n".to_string(),
+                "HTTP/1.1 413 ",
+            ),
+            (
+                format!("GET /x HTTP/1.1\r\nA: {}\r\n\r\n", "a".repeat(9000)),
+                "HTTP/1.1 431 ",
+            ),
+        ];
+        for (request, expected) in &cases {
+            let (vm, out) = run_src_with_io(&http_echo_server(1), &[], 0, &[(request, 0, 0)]);
+            assert_eq!(out, "served\n", "request {request:?}");
+            let sent = http_sent(&vm);
+            assert_eq!(sent.len(), 1, "request {request:?}");
+            assert!(
+                sent[0].starts_with(expected),
+                "request {request:?} answered: {}",
+                sent[0]
+            );
+            assert_eq!(vm.handles().live_count(), 0);
+        }
+    }
+
+    #[test]
+    fn http_handler_err_becomes_500_and_serving_continues() {
+        let src = r#"import std.http
+
+type Flaky(Handler):
+    tag: String
+
+    def handle(self, req: Request) -> Result[Response, Error]:
+        if req.path == "/boom":
+            return Err(io_error("boom"))
+        return Ok(http_ok("fine"))
+
+match listen(0):
+    case Ok(server):
+        spawn http_serve_n(server, Flaky("t"), 2)
+        scheduler_run()
+        print("served")
+    case Err(e):
+        print("no network")
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[
+                ("GET /boom HTTP/1.1\r\n\r\n", 0, 0),
+                ("GET /ok HTTP/1.1\r\n\r\n", 0, 0),
+            ],
+        );
+        assert_eq!(out, "served\n");
+        let sent = http_sent(&vm);
+        assert_eq!(sent.len(), 2);
+        let all = sent.join("|");
+        assert!(all.contains("HTTP/1.1 500 "), "got: {all}");
+        assert!(all.contains("\r\n\r\nfine"), "got: {all}");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn http_serves_out_of_order_under_load() {
+        // Criterion 5 at the http layer: the first-accepted connection pends its request three
+        // reads, the second is ready, so the second's response completes first. The handler is
+        // plain blocking-looking code throughout.
+        let (vm, out) = run_src_with_io(
+            &http_echo_server(2),
+            &[],
+            0,
+            &[
+                ("GET /slow HTTP/1.1\r\n\r\n", 3, 0),
+                ("GET /fast HTTP/1.1\r\n\r\n", 0, 0),
+            ],
+        );
+        assert_eq!(out, "served\n");
+        let sent = http_sent(&vm);
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].contains("/fast"), "fast must finish first: {:?}", sent);
+        assert!(sent[1].contains("/slow"), "slow finishes second: {:?}", sent);
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
     #[test]
     fn spawn_instantiates_generic_task_bodies() {
         // The per-connection task of a generic server loop is generic over its handler, so spawn
@@ -2555,7 +2784,7 @@ match listen(0):
             src,
             &[],
             0,
-            &[("GET /slow HTTP/1.0\r\n\r\n", 3), ("GET /fast HTTP/1.0\r\n\r\n", 0)],
+            &[("GET /slow HTTP/1.0\r\n\r\n", 3, 0), ("GET /fast HTTP/1.0\r\n\r\n", 0, 0)],
         );
         assert_eq!(out, "all served\n");
         match vm.network() {
@@ -2647,7 +2876,7 @@ print("served", served)
             src,
             &[],
             0,
-            &[("GET /slow HTTP/1.0\r\n\r\n", 3), ("GET /fast HTTP/1.0\r\n\r\n", 0)],
+            &[("GET /slow HTTP/1.0\r\n\r\n", 3, 0), ("GET /fast HTTP/1.0\r\n\r\n", 0, 0)],
         );
         assert_eq!(out, "served 2\n");
         match vm.network() {

@@ -63,7 +63,7 @@ pub enum Resource {
     /// A scripted connection: reads walk the scripted incoming bytes (pending the scripted number
     /// of times first), writes are captured and committed to the network capability on close so
     /// tests can assert what the program sent.
-    VirtualConn { incoming: Vec<u8>, pos: usize, pend_next: u32, sent: Vec<u8> },
+    VirtualConn { incoming: Vec<u8>, pos: usize, pend_next: u32, sent: Vec<u8>, max_read: usize },
     Op(OpState),
     /// A suspended coroutine. `None` while the context is the one running (its state lives in the
     /// executor), `Some` while suspended. The executor's switch installs and stashes these.
@@ -85,6 +85,9 @@ pub struct SavedContext {
 pub struct VirtualConnSpec {
     pub incoming: Vec<u8>,
     pub pend_reads: u32,
+    /// Cap on how many bytes a single read returns (0 means unlimited). Scripts chunked arrival:
+    /// a request split across reads exercises streaming parsers the whole-buffer path cannot.
+    pub max_read: usize,
 }
 
 /// One pending operation: which resource it runs against, what it does, and its buffered outcome
@@ -482,11 +485,12 @@ impl Resource {
                     Err(e) => Err(io_error_status(e)),
                 }
             }
-            Resource::VirtualConn { incoming, pos, pend_next, .. } => {
+            Resource::VirtualConn { incoming, pos, pend_next, max_read, .. } => {
                 if *pend_next > 0 {
                     *pend_next -= 1;
                     return Ok(Step::PendingProgress);
                 }
+                let max = if *max_read > 0 { max.min(*max_read) } else { max };
                 let end = (*pos + max).min(incoming.len());
                 let chunk = incoming[*pos..end].to_vec();
                 *pos = end;
@@ -541,6 +545,7 @@ impl Resource {
                     pos: 0,
                     pend_next: spec.pend_reads,
                     sent: Vec::new(),
+                    max_read: spec.max_read,
                 }))
             }
             _ => Err(IO_STATUS_OTHER),
@@ -887,6 +892,7 @@ mod tests {
     fn virtual_listener_scripts_connections_and_captures_sends() {
         let mut network = Network::Virtual(VirtualNet {
             connections: vec![VirtualConnSpec {
+                max_read: 0,
                 incoming: b"hello".to_vec(),
                 pend_reads: 1,
             }],

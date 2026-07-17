@@ -2386,6 +2386,20 @@ mod codegen_tests {
     }
 
     #[test]
+    fn type_mismatch_reports_declared_as_expected() {
+        // Bug 10: the mismatch message had expected and actual reversed, reporting the value's
+        // type as what was expected. The declaration's type is the expectation.
+        let failure = crate::runner::compile("let x: Int = \"text\"\n")
+            .err()
+            .expect("mismatched declaration must not compile");
+        let rendered = format!("{:?}", failure.errors);
+        assert!(
+            rendered.contains("expected: \"Int\"") && rendered.contains("actual: \"String\""),
+            "expected Int-expected/String-actual, got: {rendered}"
+        );
+    }
+
+    #[test]
     fn user_errors_attribute_to_the_named_user_file() {
         // The renderer resolves each error's file through the span's source id, so an error in
         // user code names the user file. The prelude-side counterpart is pinned by

@@ -20,12 +20,14 @@ flatten path with its result discarded, so undefined names and type faults surfa
 they would in any other position. Regression tests `statements_require_their_own_line` and
 `bare_expression_statements_are_checked_not_dropped`.
 
-## Bug 10 (OPEN): type-mismatch diagnostics swap expected and actual
+## Bug 10 (FIXED): type-mismatch diagnostics swapped expected and actual
 
-`let oops: Int = "text"` reports "Expected 'String', but got 'Int'", backwards: the declaration
-expects Int and got a String. Noticed while verifying diagnostic attribution. Cosmetic but
-corrosive to trust in diagnostics; find whether the swap is at construction or display and add a
-regression test asserting the direction.
+`let oops: Int = "text"` reported "Expected 'String', but got 'Int'", backwards: the declaration
+expects Int and got a String. Noticed while verifying diagnostic attribution. The swap was at
+construction inside `try_apply_type_hint`, whose convention everywhere is `self` as the declared
+or established type and the argument as the incoming one (success returns the incoming type);
+its two error sites passed them reversed. Regression test
+`type_mismatch_reports_declared_as_expected`.
 
 ## Bug 8 (FIXED): a comment opening a block body failed the parse
 

@@ -1366,8 +1366,8 @@ impl IntermediateType {
             let keys_match = p_self.keys().zip(p_other.keys()).all(|(a, b)| a == b);
             if !keys_match {
                 return Err(CompileError::type_mismatch(
-                    format!("{:?}", other),
                     format!("{:?}", self),
+                    format!("{:?}", other),
                     span,
                 ));
             }
@@ -1418,9 +1418,11 @@ impl IntermediateType {
             });
         }
 
+        // `self` is the declared or already-established type the hint is applied against, and
+        // `other` the incoming one, so `self` is what was expected (Bug 10 had these reversed).
         Err(CompileError::type_mismatch(
-            format!("{:?}", other),
             format!("{:?}", self),
+            format!("{:?}", other),
             span,
         ))
     }

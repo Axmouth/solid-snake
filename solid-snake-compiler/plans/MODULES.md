@@ -166,6 +166,37 @@ only when used), so the pass extends an existing behavior to non-generic functio
 inventing a mechanism, and it pays off even for wholesale imports of a large module. With that in
 place, selective import syntax becomes a pure visibility feature whenever namespacing lands.
 
+### Files versus modules, and the frontier table
+
+A module and a file are different units and the design keeps them distinct. A module is the
+import and name-resolution unit (`std.http`), and may eventually span several files that share
+the module's namespace, the way Go packages do. A file is the lexical unit: one source text, one
+`SourceId`, one clean scope boundary. The registry therefore maps module name to file list, one
+file per module in v1, and nothing in the surface syntax changes when a module grows a second
+file.
+
+The merged program carries an explicit frontier table alongside the item list: per file, its
+name, its owning module, and the contiguous range of top-level items that came from it. This is
+the right home for item-granularity concerns, enforcing the declarations-only rule per module
+file, feeding the future per-file scope sets, and letting method hoisting record origins when it
+rewrites the list. A side table is preferred over in-band frontier marker nodes because hoisting
+and any future item-list rewrite would invalidate in-band markers positionally, while a table is
+updated at the one place the list is rebuilt.
+
+The frontier table was also evaluated as a replacement for span-level attribution, stamping
+errors with the file currently being processed instead of adding `SourceId` to `Span`. It nearly
+works: a `current_source` on the analysis context, updated at frontier crossings, with
+monomorphization worklist entries recording their origin at enqueue time. Rejected for
+attribution because the stamp describes the processor's position while attribution needs the
+datum's origin, and they diverge exactly where good diagnostics are headed: an error in user code
+whose secondary label points into a std declaration crosses files inside one diagnostic, and
+every future pass that processes items out of file order (parallel lowering, deferred checks)
+must maintain the stamp or misattribute silently. The span field pays once, at construction
+sites the compiler itself enumerates; the stamp pays forever, silently, at every restructure.
+Rustc, Clang, and Roslyn all make the location datum self-describing, none attribute by
+processing context, and they quote locations far from where the walker stands for the same
+reason we will.
+
 ### Why provenance lives in the span, not in a context
 
 An alternative to the `SourceId` field: thread a context carrying the current file down the

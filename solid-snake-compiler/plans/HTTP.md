@@ -1,6 +1,6 @@
 # HTTP: a real server library on the concurrency substrate
 
-**Status: BUILT, awaiting the adversarial review pass.** Criteria 0 through 7 are implemented
+**Status: BUILT and adversarially reviewed, all three findings fixed (review outcomes section).** Criteria 0 through 7 are implemented
 and verified: scripted tests cover chunking identity, refusals, the 500 path, pipelined leftover
 bytes, and out-of-order serving; a real-socket test speaks genuine HTTP/1.1 at a compiled server;
 `examples/http_server.ss` served real curl requests live (200 with file contents, 404, 405).
@@ -136,3 +136,41 @@ Settled at build start (the open questions the criteria left, plus one discovere
 5. **The example.** `examples/http_server.ss` file server replacing `web_server.ss`, golden in
    both fold modes, real-socket end-to-end test with genuine HTTP bytes.
 6. **Docs, then the adversarial review agent over the whole arc, then its fixes.**
+
+## Adversarial review outcomes (2026-07-19)
+
+An adversarial review agent audited the whole arc. Three findings, all confirmed and fixed, plus
+a scrutinized-correct list so the effort is not repeated.
+
+1. **FIXED, moderate: response splitting through `with_header`.** A header value built from
+   client-controlled bytes (a reflected request body, which is raw Content-Length-delimited data
+   and may contain CRLF) could inject header lines or a premature body. Fix: `http_strip_crlf`
+   removes CR and LF from both name and value in `with_header`. Test
+   `http_with_header_strips_crlf`.
+2. **FIXED, minor: duplicate `Content-Length` took the last value.** Conflicting lengths
+   desynchronize body framing (a smuggling hazard once keep-alive exists). Fix: a repeated
+   content-length header is a 400. Test `http_duplicate_content_length_is_refused`.
+3. **FIXED, minor: header-cap boundary was chunk-dependent.** The in-loop guard and the post-loop
+   guard used inconsistent limits, so a request near 8192 bytes was accepted or refused based on
+   transport chunking, violating the parse-identically property at the cap edge. Fix: gate on
+   `len(buffer) >= cap` while searching and `header_end + 4 > cap` after, one consistent quantity.
+   Test `http_header_cap_is_chunk_independent`.
+
+Scrutinized and found correct: `verify_conformance` normalization introduces no false positives
+(swapped or different generic instances stay rejected); `http_find` boundaries; `http_trim_left`;
+negative and overflowing Content-Length (caught by `< 0` and the body cap); malformed
+request-line and header refusals; connection closed on every `http_conn_task` arm with no
+double-close; pipelined leftover bytes retained; spawn of a generic handler emits balanced
+retains and drops (`live_count` and heap assertions hold across every http test). One recorded
+caveat, not a code bug: a handler that traps (rather than returning `Err`) poisons the VM, since
+`http_conn_task` cannot catch traps; handlers route failure through `Result`.
+
+## Performance note (found via the review's cap test)
+
+A byte-by-byte 8 KB request drove the whole suite from under a second to ~176 seconds: `fill`
+rebuilds the buffer string on every read and `read_request` re-scans from offset 0 with
+`http_find` on every fill, so streaming a large request is O(n^2) in both the buffer concat and
+the terminator search. Fine for realistic requests arriving in few reads, pathological under
+adversarial byte-at-a-time delivery. Recorded as a real limit; the fix (resume the terminator
+search from where the last scan left off, and a buffer that appends without full recopy) waits on
+a mutable byte-buffer type, tracked with the keep-alive follow-up.

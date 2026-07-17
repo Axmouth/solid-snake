@@ -2651,6 +2651,147 @@ match listen(0):
     }
 
     #[test]
+    fn http_with_header_strips_crlf() {
+        // Review finding 1: a header value built from client-controlled bytes (here the
+        // reflected body) must not split the response into injected header lines.
+        let src = r#"import std.http
+
+type Reflect(Handler):
+    tag: String
+
+    def handle(self, req: Request) -> Result[Response, Error]:
+        return Ok(http_ok("done").with_header("X-Echo", req.body))
+
+match listen(0):
+    case Ok(server):
+        spawn http_serve_n(server, Reflect("t"), 1)
+        scheduler_run()
+        print("served")
+    case Err(e):
+        print("no network")
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[(
+                "POST /r HTTP/1.1\r\nContent-Length: 16\r\n\r\na\r\nInjected: yes",
+                0,
+                0,
+            )],
+        );
+        assert_eq!(out, "served\n");
+        let sent = http_sent(&vm);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].contains("X-Echo: aInjected: yes\r\n"),
+            "CR and LF must be stripped: {}",
+            sent[0]
+        );
+        assert!(
+            !sent[0].contains("\r\nInjected: yes"),
+            "no injected header line may exist: {}",
+            sent[0]
+        );
+    }
+
+    #[test]
+    fn http_duplicate_content_length_is_refused() {
+        // Review finding 2: conflicting lengths desynchronize body framing, so a repeated
+        // content-length answers 400 instead of last-one-wins.
+        let (vm, out) = run_src_with_io(
+            &http_echo_server(1),
+            &[],
+            0,
+            &[(
+                "POST /p HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 5\r\n\r\nabcde",
+                0,
+                0,
+            )],
+        );
+        assert_eq!(out, "served\n");
+        let sent = http_sent(&vm);
+        assert!(sent[0].starts_with("HTTP/1.1 400 "), "got: {}", sent[0]);
+    }
+
+    #[test]
+    fn http_header_cap_is_chunk_independent() {
+        // Review finding 3: the cap must accept or refuse the same request regardless of how
+        // its bytes arrive. The cap counts the whole header block, terminator included.
+        // Header block = "GET / HTTP/1.1\r\n" (16) + "A: " (3) + value + "\r\n\r\n" (4).
+        let frame = 16 + 3 + 4;
+        let at_cap = format!("GET / HTTP/1.1\r\nA: {}\r\n\r\n", "a".repeat(8192 - frame));
+        let over_cap = format!("GET / HTTP/1.1\r\nA: {}\r\n\r\n", "a".repeat(8193 - frame));
+        assert_eq!(at_cap.len(), 8192);
+        assert_eq!(over_cap.len(), 8193);
+        // Whole arrival and a coarse split both settle the boundary; byte-by-byte 8KB is left
+        // to the smaller chunking-identity test since re-scanning per byte is quadratic.
+        for chunk in [0usize, 4096] {
+            let (vm, _) = run_src_with_io(&http_echo_server(1), &[], 0, &[(&at_cap, 0, chunk)]);
+            let sent = http_sent(&vm);
+            assert!(
+                sent[0].starts_with("HTTP/1.1 200 "),
+                "at-cap request must be accepted at chunk {chunk}: {}",
+                sent[0]
+            );
+            let (vm, _) = run_src_with_io(&http_echo_server(1), &[], 0, &[(&over_cap, 0, chunk)]);
+            let sent = http_sent(&vm);
+            assert!(
+                sent[0].starts_with("HTTP/1.1 431 "),
+                "over-cap request must be refused at chunk {chunk}: {}",
+                sent[0]
+            );
+        }
+    }
+
+    #[test]
+    fn http_progress_messages_show_interleaving() {
+        // The demo shape: a slow client holds its request while two fast ones are served, and
+        // the handler's own progress prints show the fast responses landing first, with the
+        // slow one visibly unfinished until the end.
+        let src = r#"import std.http
+
+type Chatty(Handler):
+    tag: String
+
+    def handle(self, req: Request) -> Result[Response, Error]:
+        print("handled", req.path)
+        return Ok(http_ok(req.path))
+
+match listen(0):
+    case Ok(server):
+        spawn http_serve_n(server, Chatty("t"), 3)
+        scheduler_run()
+        print("all served")
+    case Err(e):
+        print("no network")
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[
+                ("GET /slow HTTP/1.1\r\n\r\n", 5, 0),
+                ("GET /fast1 HTTP/1.1\r\n\r\n", 0, 0),
+                ("GET /fast2 HTTP/1.1\r\n\r\n", 0, 0),
+            ],
+        );
+        // The slow request pends, so its handler runs last: both fast connections are handled
+        // and answered while the slow one is still waiting on I/O. The two fast connections'
+        // relative order is unspecified (scheduling is not FIFO), so only the slow-is-last
+        // property is asserted.
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 4, "{out:?}");
+        assert_eq!(lines[2], "handled /slow", "slow handled last: {out:?}");
+        assert_eq!(lines[3], "all served");
+        assert!(lines[0].starts_with("handled /fast"), "{out:?}");
+        assert!(lines[1].starts_with("handled /fast"), "{out:?}");
+        let sent = http_sent(&vm);
+        assert!(sent[2].contains("/slow"), "slow answered last: {sent:?}");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
     fn http_serves_out_of_order_under_load() {
         // Criterion 5 at the http layer: the first-accepted connection pends its request three
         // reads, the second is ready, so the second's response completes first. The handler is

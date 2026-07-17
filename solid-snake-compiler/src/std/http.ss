@@ -49,6 +49,19 @@ def http_trim_left(s: String) -> String:
         i = i + 1
     return ""
 
+# Drop carriage returns and line feeds. Header names and values pass through here so a value
+# built from client-controlled bytes (a reflected request body) cannot terminate its line early
+# and inject headers or a premature body into the response.
+def http_strip_crlf(s: String) -> String:
+    let out = ""
+    let i = 0
+    while i < len(s):
+        let b = byte_at(s, i)
+        if b != 13 and b != 10:
+            out = out + char_at(s, i)
+        i = i + 1
+    return out
+
 def http_status_text(status: Int) -> String:
     if status == 200:
         return "OK"
@@ -84,11 +97,14 @@ type Response:
     extra_headers: String
     body: String
 
-    # A copy carrying one more header line. Names are taken as given (response casing is the
-    # author's choice); Content-Length and Connection are always emitted by serialize and must
-    # not be added here.
+    # A copy carrying one more header line. Names keep their casing (the author's choice), and
+    # both name and value are stripped of CR and LF so client-derived strings cannot split the
+    # response. Content-Length and Connection are always emitted by serialize and must not be
+    # added here.
     def with_header(self, name: String, value: String) -> Response:
-        return Response(self.status, self.extra_headers + name + ": " + value + "\r\n", self.body)
+        let safe_name = http_strip_crlf(name)
+        let safe_value = http_strip_crlf(value)
+        return Response(self.status, self.extra_headers + safe_name + ": " + safe_value + "\r\n", self.body)
 
     # The full wire form: status line with standard status text, a correct Content-Length, any
     # extra headers, and Connection: close (version 1 closes after every response, which is
@@ -137,8 +153,9 @@ enum HttpRead:
     HttpClosed
 
 # The parser enforces caps so hostile input cannot buffer without limit: the header block
-# (request line plus headers plus terminator) may be at most 8192 bytes, a declared body at most
-# 1048576. Refusals answer 431 and 413.
+# (request line, headers, and the terminator itself) may be at most 8192 bytes, a declared body
+# at most 1048576. Refusals answer 431 and 413. The cap is chunk-independent: whether bytes
+# arrive whole or one at a time, the same request is accepted or refused.
 def http_header_cap() -> Int:
     return 8192
 
@@ -168,7 +185,10 @@ type HttpReader:
     def read_request(self) -> HttpRead:
         let header_end = http_find(self.buffer, "\r\n\r\n", 0)
         while header_end < 0:
-            if len(self.buffer) > http_header_cap():
+            # No terminator anywhere in the buffer: once the buffer holds cap bytes, any future
+            # terminator would end past the cap (its start is at least len - 3), so refusing now
+            # gives the same answer any chunking would.
+            if len(self.buffer) >= http_header_cap():
                 return HttpRefused(http_error(431))
             match self.fill():
                 case Ok(grew):
@@ -179,7 +199,7 @@ type HttpReader:
                 case Err(e):
                     return HttpClosed
             header_end = http_find(self.buffer, "\r\n\r\n", 0)
-        if header_end > http_header_cap():
+        if header_end + 4 > http_header_cap():
             return HttpRefused(http_error(431))
 
         let head_block = substring(self.buffer, 0, header_end)
@@ -216,6 +236,10 @@ type HttpReader:
                 return HttpRefused(http_error(400))
             let name = http_lower(substring(line, 0, colon))
             let value = http_trim_left(substring(line, colon + 1, len(line)))
+            # Conflicting lengths would desynchronize body framing, so a repeated
+            # content-length is malformed rather than last-one-wins.
+            if name == "content-length" and has(headers, name):
+                return HttpRefused(http_error(400))
             set(headers, name, value)
 
         # The body is exactly Content-Length bytes; absent means zero. An unparsable or negative

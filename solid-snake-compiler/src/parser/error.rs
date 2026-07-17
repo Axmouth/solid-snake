@@ -60,12 +60,9 @@ impl ParseError {
 
     pub fn eof(expected: &str) -> Self {
         Self::new(
-            Span {
-                start: 0,
-                end: 0,
-                line: 0,
-                column: 0,
-            },
+            // Unattributed: end-of-input has no position to point at, and renderers already
+            // fall back to a spanless message for spans that map nowhere.
+            Span::default(),
             format!("Unexpected end of input (expected {})", expected),
         )
     }

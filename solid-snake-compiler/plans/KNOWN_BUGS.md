@@ -20,6 +20,13 @@ flatten path with its result discarded, so undefined names and type faults surfa
 they would in any other position. Regression tests `statements_require_their_own_line` and
 `bare_expression_statements_are_checked_not_dropped`.
 
+## Bug 10 (OPEN): type-mismatch diagnostics swap expected and actual
+
+`let oops: Int = "text"` reports "Expected 'String', but got 'Int'", backwards: the declaration
+expects Int and got a String. Noticed while verifying diagnostic attribution. Cosmetic but
+corrosive to trust in diagnostics; find whether the swap is at construction or display and add a
+regression test asserting the direction.
+
 ## Bug 8 (FIXED): a comment opening a block body failed the parse
 
 Any block whose first body line was a whole-line comment failed with "expected indent, found

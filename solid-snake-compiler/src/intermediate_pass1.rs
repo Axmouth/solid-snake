@@ -6286,14 +6286,10 @@ pub fn create_scopes_map_ast(
                         end: last_node.span.end,
                         line: last_node.span.line,
                         column: last_node.span.column,
+                        source: last_node.span.source,
                     }
                 } else {
-                    Span {
-                        start: 0,
-                        end: 0,
-                        line: 0,
-                        column: 0,
-                    }
+                    Span::default()
                 };
                 let var = IRVar::Var {
                     metadata: varinfo.metadata(typ, span),

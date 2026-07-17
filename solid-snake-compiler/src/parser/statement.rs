@@ -154,6 +154,7 @@ fn parse_var_decl(
         end: expr.as_ref().map(|e| e.span.end).unwrap_or(ident_span.end),
         line: let_tok_span.line,
         column: let_tok_span.column,
+        source: let_tok_span.source,
     };
 
     Ok(ASTNodeContainer {
@@ -204,6 +205,7 @@ fn parse_expr_or_assignment(
             end: value.span.end,
             line: expr.span.line,
             column: expr.span.column,
+            source: expr.span.source,
         };
         let node = match expr.kind {
             ExprKind::Variable(name) => ASTNode::Assignment(name, value),
@@ -281,6 +283,7 @@ fn parse_if_stmt(
             .unwrap_or(if_group.condition.span.end),
         line: if_group.condition.span.line,
         column: if_group.condition.span.column,
+        source: if_group.condition.span.source,
     };
 
     Ok(ASTNodeContainer {
@@ -403,6 +406,7 @@ fn parse_while_stmt(
         end,
         line: while_tok.line,
         column: while_tok.column,
+        source: while_tok.source,
     };
 
     Ok(ASTNodeContainer {
@@ -436,6 +440,7 @@ fn parse_typedef_stmt(
             end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
             line: start_span.line,
             column: start_span.column,
+            source: start_span.source,
         };
         return Ok(ASTNodeContainer {
             node: ASTNode::StructDef { name, type_params, fields, conformances, methods },
@@ -452,6 +457,7 @@ fn parse_typedef_stmt(
         end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
         line: start_span.line,
         column: start_span.column,
+        source: start_span.source,
     };
 
     Ok(ASTNodeContainer {
@@ -605,6 +611,7 @@ fn parse_enum_def(
         end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
         line: start_span.line,
         column: start_span.column,
+        source: start_span.source,
     };
     Ok(ASTNodeContainer {
         node: ASTNode::EnumDef { name, type_params, variants, conformances, methods },
@@ -765,6 +772,7 @@ fn parse_protocol_def(
         end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
         line: start_span.line,
         column: start_span.column,
+        source: start_span.source,
     };
     Ok(ASTNodeContainer {
         node: ASTNode::ProtocolDef { name, type_params, methods },
@@ -821,6 +829,7 @@ fn parse_extend_def(
         end: stream.peek().map(|t| t.span.end).unwrap_or(start_span.end),
         line: start_span.line,
         column: start_span.column,
+        source: start_span.source,
     };
     Ok(ASTNodeContainer {
         node: ASTNode::ExtendDef {
@@ -855,6 +864,7 @@ fn parse_spawn_stmt(
                     end,
                     line: start_span.line,
                     column: start_span.column,
+                    source: start_span.source,
                 },
                 statement_id,
             }),
@@ -888,6 +898,7 @@ fn parse_for_stmt(
         end,
         line: start_span.line,
         column: start_span.column,
+        source: start_span.source,
     };
     Ok(ASTNodeContainer {
         node: ASTNode::ForStmt {
@@ -920,6 +931,7 @@ fn parse_return_stmt(
         end,
         line: ret_span.line,
         column: ret_span.column,
+        source: ret_span.source,
     };
 
     Ok(ASTNodeContainer {
@@ -958,6 +970,7 @@ fn parse_fn_def(
         end,
         line: fn_span.line,
         column: fn_span.column,
+        source: fn_span.source,
     };
 
     Ok(ASTNodeContainer {
@@ -1028,6 +1041,7 @@ fn parse_decorators(
                 end: name_span.end,
                 line: at_span.line,
                 column: at_span.column,
+                source: at_span.source,
             },
         });
     }

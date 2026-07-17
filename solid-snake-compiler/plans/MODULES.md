@@ -326,11 +326,13 @@ without touching v1 programs.
 
 ## Build order
 
-1. **Source identity under diagnostics.** Add `SourceId` to `Span` and the registry of Arc'd
-   entries, stamp ids in the lexer, chase the compile errors at every span construction site
-   (unattributed zero for synthesized spans), and teach both renderers (rich and plain) to
-   attribute files. No syntax yet. Payoff on day one: prelude-span diagnostics become correct for
-   the first time, with a test pinning a prelude-attributed error.
+1. **Source identity under diagnostics. DONE.** `SourceId` on `Span` stamped by
+   `lex_with_source`, the `SourceMap` of Arc'd entries carried by `CompileFailure` (prelude
+   registered first, user program second, so the well-known ids hold by construction), both
+   renderers attribute through the map (`report_error_attributed`, `plain_message_in`), and
+   unattributed spans render spanless. Verified live: the misattribution specimens now render as
+   `prelude:434:9` against the prelude's own text. Pinned by
+   `prelude_spans_carry_the_prelude_source_id` and `user_errors_attribute_to_the_named_user_file`.
 2. **Import syntax and resolution.** Token, parse, AST node, top-level-only enforcement, the
    registry with a trivial `std.testmod` fixture, DFS resolution with include-once and cycle
    tolerance, declarations-only enforcement for modules, loud module parse failures. Source tests

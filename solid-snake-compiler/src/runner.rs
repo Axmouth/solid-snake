@@ -1,12 +1,17 @@
 //! The shared compile-and-run pipeline, used by both the CLI binary and the WASM wrapper.
 
+use std::sync::Arc;
+
+use crate::ast::SourceId;
 use crate::bytecode_gen::lower_program;
 use crate::error_reporting::{CompileError, CompileErrorKind, CompileErrorList};
 use crate::intermediate_pass1::{analyze_ast_with_opts, AnalysisOptions};
 use crate::parser::TokenStream;
+use crate::parser::lexer::lex_with_source;
 use crate::parser::lexer::token::{Spanned, Token};
 use crate::parser::statement::parse_program;
 use crate::preprocessor::{PreprocessResult, preprocess_indentation};
+use crate::source_map::SourceMap;
 
 use solid_snake_vm::executor::ext::VmExecutorExt;
 use solid_snake_vm::executor::interpreted::implimentation::{
@@ -24,10 +29,11 @@ pub struct Compiled {
     pub decoded: Vec<DecodedInstruction>,
 }
 
-/// Compilation diagnostics, with the preprocessed source kept so callers can render rich spans.
+/// Compilation diagnostics, with the source map kept so callers can render rich spans against
+/// the file each span actually indexes (the user program, the prelude, later std modules).
 pub struct CompileFailure {
     pub errors: CompileErrorList,
-    pub preprocessed: PreprocessResult,
+    pub sources: SourceMap,
 }
 
 /// Run the front end (preprocess, lex, parse, analyze) and the back end (lower, encode) for one
@@ -39,25 +45,53 @@ pub fn compile(src: &str) -> Result<Compiled, CompileFailure> {
 /// Compile with explicit analysis options. `--no-opt` passes `fold_constants: false`, so runtime
 /// paths that folding would evaluate away (such as string concatenation) are compiled and run.
 pub fn compile_with_opts(src: &str, opts: AnalysisOptions) -> Result<Compiled, CompileFailure> {
+    compile_named(src, "main", opts)
+}
+
+/// A raw identity mapping for text that never went through preprocessing, so failure paths
+/// before (or of) the preprocessor can still register the file for span rendering.
+fn raw_entry(text: &str) -> Arc<PreprocessResult> {
+    Arc::new(PreprocessResult {
+        original: text.to_string(),
+        transformed: text.to_string(),
+        rev_offset_map: (0..=text.len()).map(Some).collect(),
+    })
+}
+
+/// Compile with the user file's display name, which diagnostics show next to spans in that file.
+pub fn compile_named(
+    src: &str,
+    name: &str,
+    opts: AnalysisOptions,
+) -> Result<Compiled, CompileFailure> {
+    // The prelude registers first and the user program second, making `SourceId::PRELUDE` and
+    // `SourceId::MAIN` hold by construction: the prelude is lexed inside analysis with its
+    // well-known constant id, so the order here is a contract, not a convenience. A prelude
+    // that fails preprocessing (impossible for the embedded, test-guarded text, but not worth
+    // an unwrap) still takes its slot via the raw fallback so ids never shift.
+    let mut sources = SourceMap::new();
+    let prelude_entry = match preprocess_indentation(crate::prelude::PRELUDE) {
+        Ok(p) => Arc::new(p),
+        Err(_) => raw_entry(crate::prelude::PRELUDE),
+    };
+    let prelude_id = sources.add("prelude", prelude_entry);
+    debug_assert_eq!(prelude_id, SourceId::PRELUDE);
+
     let preprocessed = match preprocess_indentation(src) {
         Ok(p) => p,
-        Err(errors) => {
-            // No offset map exists before preprocessing, so map spans onto the raw source.
-            let preprocessed = PreprocessResult {
-                original: src.to_string(),
-                transformed: src.to_string(),
-                rev_offset_map: (0..src.len()).map(Some).collect(),
-            };
-            return Err(CompileFailure {
-                errors,
-                preprocessed,
-            });
+        Err(mut errors) => {
+            errors.attribute_unowned(SourceId::MAIN);
+            sources.add(name, raw_entry(src));
+            return Err(CompileFailure { errors, sources });
         }
     };
+    let preprocessed = Arc::new(preprocessed);
+    let main_id = sources.add(name, preprocessed.clone());
+    debug_assert_eq!(main_id, SourceId::MAIN);
 
     let mut tokens: Vec<Spanned<Token>> = Vec::new();
     let mut lex_errors: Vec<CompileError> = Vec::new();
-    for item in crate::parser::lexer::lex(&preprocessed.transformed) {
+    for item in lex_with_source(&preprocessed.transformed, SourceId::MAIN) {
         match item {
             Ok(token) => tokens.push(token),
             Err(e) => lex_errors.push(e.to_compile_error()),
@@ -75,10 +109,7 @@ pub fn compile_with_opts(src: &str, opts: AnalysisOptions) -> Result<Compiled, C
         let mut errors = CompileErrorList::new();
         errors.extend(lex_errors);
         errors.extend(parse_errors);
-        return Err(CompileFailure {
-            errors,
-            preprocessed,
-        });
+        return Err(CompileFailure { errors, sources });
     }
 
     let mut ctx = analyze_ast_with_opts(&ast, opts);
@@ -97,7 +128,7 @@ pub fn compile_with_opts(src: &str, opts: AnalysisOptions) -> Result<Compiled, C
     if ctx.errors().is_fatal() {
         return Err(CompileFailure {
             errors: ctx.errors().clone(),
-            preprocessed,
+            sources,
         });
     }
 
@@ -110,7 +141,7 @@ pub fn compile_with_opts(src: &str, opts: AnalysisOptions) -> Result<Compiled, C
                 errors: CompileErrorList::new().with_error(CompileError::internal_compiler_error(
                     "lowering produced no output without reporting an error",
                 )),
-                preprocessed,
+                sources,
             });
         }
     };
@@ -135,7 +166,11 @@ pub fn run_to_string(src: &str) -> Result<String, Vec<String>> {
     let compiled = match compile(src) {
         Ok(c) => c,
         Err(failure) => {
-            return Err(failure.errors.err_iter().map(plain_message).collect());
+            return Err(failure
+                .errors
+                .err_iter()
+                .map(|e| plain_message_in(e, &failure.sources))
+                .collect());
         }
     };
 
@@ -164,7 +199,11 @@ pub fn run_streaming(
     let compiled = match compile(src) {
         Ok(c) => c,
         Err(failure) => {
-            return Err(failure.errors.err_iter().map(plain_message).collect());
+            return Err(failure
+                .errors
+                .err_iter()
+                .map(|e| plain_message_in(e, &failure.sources))
+                .collect());
         }
     };
 
@@ -182,9 +221,33 @@ pub fn run_streaming(
     Ok(())
 }
 
+/// A readable one-line diagnostic with file attribution: `[file:line:col] message` for spans
+/// that name their source, coordinates only when the file is unknown, and the bare message for
+/// unattributed (synthesized) spans, which have no coordinates worth showing.
+pub fn plain_message_in(err: &CompileError, sources: &SourceMap) -> String {
+    let msg = plain_message(err);
+    match sources.get(err.span.source) {
+        Some(entry) => format!("[{}] {}", entry.name, msg),
+        None if err.span.source == SourceId::UNATTRIBUTED => match &err.kind {
+            CompileErrorKind::SyntaxError(m) => format!("syntax error: {m}"),
+            other => plain_message_body(other),
+        },
+        None => msg,
+    }
+}
+
 /// A readable one-line diagnostic, line and column followed by a message.
 pub fn plain_message(err: &CompileError) -> String {
-    let msg = match &err.kind {
+    format!(
+        "[{}:{}] {}",
+        err.span.line,
+        err.span.column,
+        plain_message_body(&err.kind)
+    )
+}
+
+fn plain_message_body(kind: &CompileErrorKind) -> String {
+    match kind {
         CompileErrorKind::SyntaxError(m) => format!("syntax error: {m}"),
         CompileErrorKind::UnexpectedError(m) => m.clone(),
         CompileErrorKind::InternalCompilerError { error, .. } => {
@@ -208,6 +271,5 @@ pub fn plain_message(err: &CompileError) -> String {
             format!("could not infer a type for '{name}'")
         }
         CompileErrorKind::UnexpectedEndOfInput => "unexpected end of input".to_string(),
-    };
-    format!("[{}:{}] {}", err.span.line, err.span.column, msg)
+    }
 }

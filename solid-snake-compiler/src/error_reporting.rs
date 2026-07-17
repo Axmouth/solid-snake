@@ -46,12 +46,8 @@ impl CompileError {
                 error: txt.into(),
                 callers,
             },
-            span: Span {
-                line: 0,
-                column: 0,
-                start: 0,
-                end: 0,
-            },
+            // Unattributed: a synthesized error with no source location renders spanless.
+            span: Span::default(),
         }
     }
 
@@ -194,6 +190,17 @@ impl CompileErrorList {
     pub fn err_iter(&self) -> impl Iterator<Item = &CompileError> {
         self.errors.iter()
     }
+
+    /// Stamp a file onto every error whose span is unattributed. The preprocessor runs before
+    /// lexing, so its errors cannot carry a source id themselves; the caller that knows which
+    /// file it fed in attributes them here.
+    pub fn attribute_unowned(&mut self, source: crate::ast::SourceId) {
+        for e in &mut self.errors {
+            if e.span.source == crate::ast::SourceId::UNATTRIBUTED {
+                e.span.source = source;
+            }
+        }
+    }
 }
 
 impl IntoIterator for CompileErrorList {
@@ -329,6 +336,23 @@ fn emit_report(
         .finish()
         .eprint((source_file, Source::from(source)))
         .unwrap();
+}
+
+/// Report an error against the file its span actually indexes, resolved through the source map.
+/// Unattributed and unknown ids fall back to a spanless line rather than underlining whichever
+/// file a raw offset happens to land in, which is exactly the misattribution this replaces.
+pub fn report_error_attributed(error: &CompileError, sources: &crate::source_map::SourceMap) {
+    match sources.get(error.span.source) {
+        Some(entry) => report_error(error, &entry.name, &entry.preprocessed),
+        None => {
+            let msg = match &error.kind {
+                CompileErrorKind::SyntaxError(m) => m.clone(),
+                CompileErrorKind::UnexpectedEndOfInput => "unexpected end of input".to_string(),
+                other => format!("{other:?}"),
+            };
+            eprintln!("Error: {}", msg);
+        }
+    }
 }
 
 // TODO infra for reporting warnings too

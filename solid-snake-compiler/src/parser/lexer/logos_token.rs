@@ -50,6 +50,9 @@ pub struct Extras {
     pub column: usize,
     pub line_start: usize, // byte offset of start of current line
     pub pending_line_inc: bool,
+    /// Which file this lex run is over. Stamped once by `lex_with_source` and copied into every
+    /// span the run produces, which is the single point where provenance enters the pipeline.
+    pub source: crate::ast::SourceId,
 }
 
 #[derive(Logos, Debug, Clone, PartialEq)]
@@ -76,13 +79,13 @@ pub enum LogosToken<'source> {
         if s.len() >= 2 {
             Ok(&s[1..s.len()-1])
         } else {
-            Err(LexingError::new(LexingErrorKind::InvalidString, Span { line: lex.extras.line, column: lex.extras.column, start: lex.span().start, end: lex.span().end }))
+            Err(LexingError::new(LexingErrorKind::InvalidString, Span { line: lex.extras.line, column: lex.extras.column, start: lex.span().start, end: lex.span().end, source: lex.extras.source }))
         }
     })]
     String(&'source str),
     #[regex(r#""[^"]*"#, |lex| {
         word_callback(lex);
-        Result::<(), _>::Err(LexingError::new(LexingErrorKind::InvalidString, Span { line: lex.extras.line, column: lex.extras.column, start: lex.span().start, end: lex.span().end }))
+        Result::<(), _>::Err(LexingError::new(LexingErrorKind::InvalidString, Span { line: lex.extras.line, column: lex.extras.column, start: lex.span().start, end: lex.span().end, source: lex.extras.source }))
     })]
     #[token("true")]
     True,

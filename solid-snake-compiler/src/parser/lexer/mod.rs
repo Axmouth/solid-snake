@@ -4,16 +4,29 @@ pub mod token;
 
 use logos::Logos;
 
-use crate::ast::Span;
+use crate::ast::{SourceId, Span};
 use crate::parser::lexer::error::LexingError;
 use crate::parser::lexer::logos_token::LogosToken;
 use crate::parser::lexer::token::{Spanned, Token};
 
-/// Convert source into `Vec<Spanned<Token>>`, preserving span info.
+/// Lex without file attribution (spans carry the unattributed id). Test convenience; real
+/// compilation paths use [`lex_with_source`] so every span knows its file.
 #[inline(always)]
 pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
+    lex_with_source(source, SourceId::UNATTRIBUTED)
+}
+
+/// Convert source into `Vec<Spanned<Token>>`, stamping every span with the file it indexes.
+/// This is the single point where provenance enters the pipeline: everything downstream copies
+/// spans, and the attribution rides along.
+#[inline(always)]
+pub fn lex_with_source(
+    source: &str,
+    source_id: SourceId,
+) -> Vec<Result<Spanned<Token>, LexingError>> {
     let mut out = vec![];
     let mut lex = LogosToken::lexer(source);
+    lex.extras.source = source_id;
 
     while let Some(res) = lex.next() {
         let span = Span {
@@ -21,6 +34,7 @@ pub fn lex(source: &str) -> Vec<Result<Spanned<Token>, LexingError>> {
             end: lex.span().end,
             line: lex.extras.line,
             column: lex.extras.column,
+            source: lex.extras.source,
         };
 
         match res {
@@ -611,7 +625,8 @@ x = x + 1
                 start,
                 end,
                 line,
-                column
+                column,
+                source: SourceId::UNATTRIBUTED
             }
         );
     }
@@ -637,7 +652,8 @@ x = x + 1
                 start,
                 end,
                 line,
-                column
+                column,
+                source: SourceId::UNATTRIBUTED
             }
         );
     }
@@ -661,7 +677,8 @@ x = x + 1
                 start,
                 end,
                 line,
-                column
+                column,
+                source: SourceId::UNATTRIBUTED
             }
         );
     }

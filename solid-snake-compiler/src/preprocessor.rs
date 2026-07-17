@@ -84,11 +84,14 @@ pub fn preprocess_indentation(source: &str) -> Result<PreprocessResult, CompileE
         // Check for consistency
         if let Some(expected_char) = indent_char {
             if raw_indent.chars().any(|c| c != expected_char) {
+                // Unattributed here: preprocessing runs before lexing assigns source ids, so
+                // the caller that knows which file this is stamps it (`attribute_unowned`).
                 let span = Span {
                     line: line_num,
                     column: 0,
                     start: line_start,
                     end: line_start,
+                    source: crate::ast::SourceId::UNATTRIBUTED,
                 };
                 error_list.push_error(CompileError::mixed_indentation(line_num, span));
                 orig_index += line_len + 1; // skip entire line

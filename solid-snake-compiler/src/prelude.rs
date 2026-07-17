@@ -7,7 +7,7 @@
 
 use crate::ast::ASTNodeContainer;
 use crate::parser::TokenStream;
-use crate::parser::lexer::lex;
+use crate::parser::lexer::lex_with_source;
 use crate::parser::statement::parse_program;
 use crate::preprocessor::preprocess_indentation;
 
@@ -22,7 +22,10 @@ pub fn prelude_ast() -> Vec<ASTNodeContainer> {
     let Ok(pre) = preprocess_indentation(PRELUDE) else {
         return Vec::new();
     };
-    let tokens: Vec<_> = lex(&pre.transformed)
+    // Prelude spans carry the prelude's well-known id, so a diagnostic anchored in prelude code
+    // renders against the prelude's own text instead of underlining unrelated user code. The
+    // runner registers the prelude first in the source map, which is what makes this id agree.
+    let tokens: Vec<_> = lex_with_source(&pre.transformed, crate::ast::SourceId::PRELUDE)
         .into_iter()
         .filter_map(Result::ok)
         .collect();
@@ -43,7 +46,7 @@ mod tests {
     #[test]
     fn prelude_parses_without_errors() {
         let pre = preprocess_indentation(PRELUDE).expect("prelude indentation preprocesses");
-        let lexed: Vec<_> = lex(&pre.transformed);
+        let lexed: Vec<_> = lex_with_source(&pre.transformed, crate::ast::SourceId::PRELUDE);
         let lex_errors: Vec<_> = lexed.iter().filter_map(|r| r.as_ref().err()).collect();
         assert!(lex_errors.is_empty(), "prelude lex errors: {lex_errors:?}");
         let tokens: Vec<_> = lexed.into_iter().filter_map(Result::ok).collect();
@@ -51,5 +54,22 @@ mod tests {
         let (nodes, errors) = parse_program(&mut stream);
         assert!(errors.is_empty(), "prelude parse errors: {errors:?}");
         assert!(!nodes.is_empty(), "prelude parsed to no nodes");
+    }
+
+    /// Every prelude node's span must name the prelude, so a diagnostic anchored in prelude code
+    /// renders against the prelude's own text. Before this attribution existed, such errors
+    /// underlined unrelated user code (or reported coordinates past the user file's end).
+    #[test]
+    fn prelude_spans_carry_the_prelude_source_id() {
+        let nodes = prelude_ast();
+        assert!(!nodes.is_empty());
+        for node in &nodes {
+            assert_eq!(
+                node.span.source,
+                crate::ast::SourceId::PRELUDE,
+                "unattributed prelude node: {:?}",
+                node.span
+            );
+        }
     }
 }

@@ -1058,12 +1058,32 @@ impl ASTNode {
     }
 }
 
+/// Identifies which source file a span's coordinates index, resolved through the compilation's
+/// `SourceMap`. Lives in the span itself (not in a processing context) so provenance survives
+/// code motion: hoisting, folding, and desugaring copy spans freely, and the attribution rides
+/// along. Zero is the reserved unattributed id for compiler-synthesized spans, which renderers
+/// must show spanless rather than mapped onto an arbitrary file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+pub struct SourceId(pub u16);
+
+impl SourceId {
+    pub const UNATTRIBUTED: SourceId = SourceId(0);
+    /// The prelude's well-known id. The prelude is lexed outside the runner (inside analysis),
+    /// so its id is a documented constant, and the runner registers the prelude first so the
+    /// map agrees. Module ids are allocated dynamically after these.
+    pub const PRELUDE: SourceId = SourceId(1);
+    /// The user program's id in a single-file compilation.
+    pub const MAIN: SourceId = SourceId(2);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Span {
     pub line: usize,
     pub column: usize,
     pub start: usize, // byte offset
     pub end: usize,   // byte offset
+    /// Which file the offsets index. Spans built from other spans inherit it from them.
+    pub source: SourceId,
 }
 
 #[derive(Debug, Clone)]

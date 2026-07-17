@@ -7,6 +7,7 @@ pub mod parser;
 pub mod prelude;
 pub mod preprocessor;
 pub mod runner;
+pub mod source_map;
 pub mod type_system;
 #[cfg(test)]
 pub mod test_util;
@@ -16,9 +17,9 @@ use std::process::exit;
 
 use clap::Parser;
 use colored::Colorize;
-use error_reporting::report_error;
+use error_reporting::report_error_attributed;
 use intermediate_pass1::AnalysisOptions;
-use runner::compile_with_opts;
+use runner::compile_named;
 
 use solid_snake_vm::executor::{
     ext::VmExecutorExt,
@@ -88,11 +89,11 @@ fn main() {
 /// Compile one source string and run it on a fresh VM (output streams live to stdout). Returns
 /// false if compilation was fatal, reporting diagnostics with rich spans via ariadne.
 fn compile_and_run(source: &str, label: &str, verbose: bool, opts: AnalysisOptions) -> bool {
-    let compiled = match compile_with_opts(source, opts) {
+    let compiled = match compile_named(source, label, opts) {
         Ok(c) => c,
         Err(failure) => {
             for err in failure.errors.err_iter() {
-                report_error(err, label, &failure.preprocessed);
+                report_error_attributed(err, &failure.sources);
             }
             let error_line = format!(
                 "Could not continue due to the above {} errors.",

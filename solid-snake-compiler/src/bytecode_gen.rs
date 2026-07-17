@@ -2386,6 +2386,32 @@ mod codegen_tests {
     }
 
     #[test]
+    fn user_errors_attribute_to_the_named_user_file() {
+        // The renderer resolves each error's file through the span's source id, so an error in
+        // user code names the user file. The prelude-side counterpart is pinned by
+        // `prelude_spans_carry_the_prelude_source_id` (a healthy prelude produces no errors to
+        // assert on directly).
+        let failure = crate::runner::compile_named(
+            "let x: Int = \"nope\"\n",
+            "myprog.ss",
+            crate::intermediate_pass1::AnalysisOptions::default(),
+        )
+        .err()
+        .expect("type mismatch must not compile");
+        let mut saw = false;
+        for err in failure.errors.err_iter() {
+            assert_eq!(err.span.source, crate::ast::SourceId::MAIN);
+            let line = crate::runner::plain_message_in(err, &failure.sources);
+            assert!(
+                line.starts_with("[myprog.ss]"),
+                "expected file-attributed diagnostic, got: {line}"
+            );
+            saw = true;
+        }
+        assert!(saw, "expected at least one error");
+    }
+
+    #[test]
     fn bare_expression_statements_are_checked_not_dropped() {
         // Bug 9's second hole: an expression statement was silently discarded without name or
         // type checking, so `cleanup` (a typo of `cleanup()`) compiled to nothing.

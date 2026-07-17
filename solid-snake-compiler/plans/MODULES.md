@@ -222,6 +222,11 @@ without touching v1 programs.
 
 ## Things to verify during the build, recorded so they are not lost
 
+- **How far pass1 is from the resolver chokepoint.** Audit where names currently resolve to
+  functions, types, and protocols. If lookups already funnel through a few sites, formalizing the
+  chokepoint is cheap and v1 should do it. If they are scattered, v1 may keep the flat global
+  maps and the audit list becomes the namespacing arc's opening work item, recorded rather than
+  discovered twice.
 - **Statement id uniqueness.** The prelude AST and the user AST are parsed with independent
   counters, so their statement ids already collide before concatenation, and modules add more
   colliding ranges. Either downstream passes provably never require global uniqueness (in which

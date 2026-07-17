@@ -1,6 +1,6 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-19. Static imports v1 landed: import std.name resolves from the embedded registry (plans/MODULES.md, steps 1 and 2 done), spans carry SourceId so diagnostics attribute files correctly, Bugs 9 and 10 fixed. Latest: green threads landed, adversarially reviewed, and every review fix is in (plans/COROUTINES.md, review outcomes section). Along the way: Bug 8 fixed (a comment opening a block body failed the parse, plans/KNOWN_BUGS.md), and the prelude now has a parses-clean guard test. Next arc: real HTTP servers on the concurrency substrate. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-19. std.http v1 landed and adversarially reviewed (plans/HTTP.md): `import std.http` gives Request/Response/Handler, `http_serve` spawns a green thread per connection, `examples/http_server.ss` serves real curl requests, ~925 req/s hello-world. Built on static imports v1 (plans/MODULES.md: `import std.name` from the embedded registry, spans carry SourceId so diagnostics attribute the right file). Building http also gave spawn generic task bodies and fixed generic-instance protocol conformance. Bugs 8, 9, 10 fixed (plans/KNOWN_BUGS.md). Next arc: Python-faithful per-file import visibility (plans/MODULES.md endgame). This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state

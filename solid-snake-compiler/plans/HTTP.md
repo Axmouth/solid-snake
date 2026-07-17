@@ -20,7 +20,9 @@ substrate gap has been found, and either way it goes back to the plan first.
 
 ## Step 0: minimal static imports
 
-The smallest thing that is right, not a placeholder. `import std.http` at the top of a program
+Assessed and designed in `plans/MODULES.md`, which is the authority on the mechanism (source map
+with per-file base offsets for diagnostics, AST-level inclusion, the embedded registry). The
+summary here is the surface contract. The smallest thing that is right, not a placeholder. `import std.http` at the top of a program
 makes the module's declarations available and is an error anywhere but the top. Modules are
 resolved at compile time from sources embedded in the compiler exactly like the prelude (a real
 module search path can come later without changing the surface). A module can itself import, and

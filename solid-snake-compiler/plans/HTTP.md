@@ -83,19 +83,48 @@ thumb for what goes where is that the prelude holds what the language itself lea
    each a deliberate deferral rather than an accident. Nothing in the parser design (notably the
    unconsumed-bytes rule in criterion 2) may foreclose keep-alive later.
 
-## Design decisions to settle during the build
+## Settled design decisions
 
-These are recorded as open so the build starts with eyes open, and each gets resolved in this doc
-as it lands.
+Settled at build start (the open questions the criteria left, plus one discovered gap).
 
-- **Naming and organization.** Free functions prefixed `http_` versus leaning on methods, given
-  flat version 1 namespacing. The prefix earns its keep until qualified access exists, and the
-  choice should read well both flat and, later, qualified. This arc is the first real test case
-  for standard library assembly and should feed that plan.
-- **Header representation.** Case-insensitive lookup by lowercasing keys at parse time versus a
-  lookup helper. Lowercasing at parse is simpler and loses the original casing, which HTTP permits.
-- **The read buffer.** Where leftover bytes past the header terminator live between parse stages,
-  given strings are immutable byte blocks. Likely a small buffered-reader type over `Connection`.
-- **What `http_serve` returns.** It loops forever in the acceptor task, so the question is what the
-  main idiom looks like alongside `scheduler_run`, and whether a bounded-request variant is needed
-  for tests only or is worth exposing.
+- **`spawn` must learn generic targets first.** Probed before building: `spawn task(g, n)` where
+  `task` is generic fails with "spawn requires a concrete function". The per-connection task body
+  is necessarily generic over the handler type, so spawn's lowering gains what call lowering
+  already has, instantiation through the monomorphization worklist. Compiler work, not VM, so it
+  stays within this arc's rules.
+- **Handler signature returns `Result`.** `handle(self, req: Request) -> Result[Response, Error]`,
+  so a handler-side failure surfaces as an `Err` and the library turns it into a 500 (criterion
+  4). Criterion 1's original sketch said bare `Response`; the `Result` form matches the
+  language's error-handling convention everywhere else and costs one `Ok(...)` per return.
+- **Naming.** Types `Request`, `Response`, protocol `Handler`, free functions prefixed `http_`
+  (`http_serve`, `http_ok`, `http_not_found`) while the namespace is flat. Convenience response
+  constructors are free functions because overloaded constructors do not exist yet.
+- **Headers lowercase at parse.** Keys are lowercased into the map (HTTP permits losing the
+  original casing), via a `to_lower` written with `byte_at` plus an alphabet-string lookup, since
+  no byte-to-string intrinsic exists and header names are short.
+- **The read buffer.** A `HttpReader` type holding the `Connection` and a `String` buffer of
+  unconsumed bytes. Reading a request consumes exactly the header block plus `Content-Length`
+  body bytes; whatever follows stays in the buffer (the keep-alive-compatible rule).
+- **Caps.** Header block capped at 8192 bytes (answer 431), declared body length capped at
+  1048576 bytes (answer 413), invalid `Content-Length` is a 400.
+- **Serving shape.** `http_serve(server, handler)` loops forever; `http_serve_n(server, handler,
+  count)` serves a bounded number of connections and returns, used by tests and any program that
+  wants a natural end. Both spawn a task per connection; main's idiom stays `spawn` plus
+  `scheduler_run()`.
+
+## Build order
+
+1. **Compiler: spawn of generic functions.** Mirror call lowering's instantiation in
+   `lower_spawn`, with tests for spawning a generic directly and from inside another generic's
+   instance.
+2. **Response.** Type, status-text table, serialization with correct `Content-Length` and
+   `Connection: close`, convenience constructors. Pure string-level tests.
+3. **Request parsing.** `to_lower`, header-block parsing into the lowercased map, request-line
+   parsing, the `HttpReader` streaming loop with caps and the unconsumed-bytes rule. Scripted
+   connection tests: same request whole, split in two, byte by byte; malformed request line;
+   header without a colon; oversized header block; bad and oversized `Content-Length`.
+4. **Dispatch and serving.** `Handler` protocol, the generic per-connection task, `http_serve`
+   and `http_serve_n`, the out-of-order concurrency proof at the http layer.
+5. **The example.** `examples/http_server.ss` file server replacing `web_server.ss`, golden in
+   both fold modes, real-socket end-to-end test with genuine HTTP bytes.
+6. **Docs, then the adversarial review agent over the whole arc, then its fixes.**

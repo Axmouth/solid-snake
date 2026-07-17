@@ -2811,6 +2811,66 @@ fn instantiate_generic(
     Some(mangled)
 }
 
+/// Instantiate a generic function for a call (or spawn) with the given concrete argument types:
+/// infer each type parameter from the parameter positions that name it directly, require every
+/// parameter inferred, and queue the instance. Returns the mangled instance name to link against.
+fn instantiate_generic_for_args(
+    ctx: &mut AnalysisContext,
+    fn_name: &str,
+    arg_types: &[IntermediateType],
+    span: Span,
+) -> Result<String, CompileError> {
+    let Some(template) = ctx.generic_templates.get(fn_name).cloned() else {
+        return Err(CompileError::internal_compiler_error(
+            "generic template vanished during instantiation",
+        ));
+    };
+    if arg_types.len() != template.params.len() {
+        return Err(CompileError::unexpected_error(
+            format!(
+                "function '{fn_name}' expects {} argument(s), got {}",
+                template.params.len(),
+                arg_types.len()
+            ),
+            span,
+        ));
+    }
+    let type_param_names: HashSet<String> =
+        template.type_params.iter().map(|tp| tp.name.clone()).collect();
+    let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
+    for (param, arg_ty) in template.params.iter().zip(arg_types.iter()) {
+        if let IntermediateType::Custom { name } = &param.ty {
+            if type_param_names.contains(name) {
+                match bindings.get(name) {
+                    Some(existing) if existing != arg_ty => {
+                        return Err(CompileError::unexpected_error(
+                            format!("conflicting types for '{name}': {existing} and {arg_ty}"),
+                            span,
+                        ));
+                    }
+                    _ => {
+                        bindings.insert(name.clone(), arg_ty.clone());
+                    }
+                }
+            }
+        }
+    }
+    for tp in &template.type_params {
+        if !bindings.contains_key(&tp.name) {
+            return Err(CompileError::unexpected_error(
+                format!("could not infer type parameter '{}' of '{fn_name}'", tp.name),
+                span,
+            ));
+        }
+    }
+    match instantiate_generic(ctx, fn_name, &bindings, span) {
+        Some(m) => Ok(m),
+        None => Err(CompileError::internal_compiler_error(
+            "generic template vanished during instantiation",
+        )),
+    }
+}
+
 /// Instantiate a generic type for a concrete set of arguments, returning the mangled instance name.
 /// Registers the instance layout and descriptor, its conformances, and queues each method for
 /// lowering with the type parameters substituted. Idempotent: a repeated instantiation returns the
@@ -4311,59 +4371,7 @@ pub fn flatten_expr_to_var(
             let link = if let Some(link) = concrete_link {
                 link
             } else if ctx.generic_templates.contains_key(&fn_name) {
-                let template = ctx
-                    .generic_templates
-                    .get(&fn_name)
-                    .cloned()
-                    .expect("generic template present");
-                if args.len() != template.params.len() {
-                    return Err(CompileError::unexpected_error(
-                        format!(
-                            "function '{fn_name}' expects {} argument(s), got {}",
-                            template.params.len(),
-                            args.len()
-                        ),
-                        expr.span,
-                    ));
-                }
-                let type_param_names: HashSet<String> =
-                    template.type_params.iter().map(|tp| tp.name.clone()).collect();
-                let mut bindings: HashMap<String, IntermediateType> = HashMap::new();
-                for (param, arg_ty) in template.params.iter().zip(arg_types.iter()) {
-                    if let IntermediateType::Custom { name } = &param.ty {
-                        if type_param_names.contains(name) {
-                            match bindings.get(name) {
-                                Some(existing) if existing != arg_ty => {
-                                    return Err(CompileError::unexpected_error(
-                                        format!(
-                                            "conflicting types for '{name}': {existing} and {arg_ty}"
-                                        ),
-                                        expr.span,
-                                    ));
-                                }
-                                _ => {
-                                    bindings.insert(name.clone(), arg_ty.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                for tp in &template.type_params {
-                    if !bindings.contains_key(&tp.name) {
-                        return Err(CompileError::unexpected_error(
-                            format!("could not infer type parameter '{}' of '{fn_name}'", tp.name),
-                            expr.span,
-                        ));
-                    }
-                }
-                match instantiate_generic(ctx, &fn_name, &bindings, expr.span) {
-                    Some(m) => m,
-                    None => {
-                        return Err(CompileError::internal_compiler_error(
-                            "generic template vanished during instantiation",
-                        ));
-                    }
-                }
+                instantiate_generic_for_args(ctx, &fn_name, &arg_types, expr.span)?
             } else {
                 let shown = arg_types
                     .iter()
@@ -6336,16 +6344,27 @@ fn lower_spawn(
         return;
     }
 
-    // Resolve the callee the way a call site would: exact overload on the argument types, or the
-    // plain name. Generic templates and methods are not spawnable yet.
+    // Resolve the callee the way a call site would: exact overload on the argument types, the
+    // plain name, or a generic template instantiated for these argument types (the task body of
+    // a generic server loop is necessarily generic over its handler). Methods are not spawnable
+    // yet.
     let arg_types: Vec<IntermediateType> =
         args.iter().map(|a| infer_expr_type(a, ctx)).collect();
-    let link = ctx
+    let mut link = ctx
         .overloads
         .get(function)
         .and_then(|es| es.iter().find(|e| e.params == arg_types))
         .map(|e| e.link.clone())
         .unwrap_or_else(|| function.to_string());
+    if !ctx.function_table.contains_key(&link) && ctx.generic_templates.contains_key(function) {
+        match instantiate_generic_for_args(ctx, function, &arg_types, span) {
+            Ok(mangled) => link = mangled,
+            Err(e) => {
+                ctx.errors.push_error(e);
+                return;
+            }
+        }
+    }
     let Some(sig) = ctx.function_table.get(&link).cloned() else {
         ctx.errors.push_error(CompileError::unexpected_error(
             format!("spawn requires a concrete function, and '{function}' matching these argument types was not found"),

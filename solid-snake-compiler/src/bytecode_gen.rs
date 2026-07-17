@@ -2444,6 +2444,18 @@ mod codegen_tests {
     }
 
     #[test]
+    fn spawn_instantiates_generic_task_bodies() {
+        // The per-connection task of a generic server loop is generic over its handler, so spawn
+        // must instantiate templates the way call sites do: directly, and from inside another
+        // generic's monomorphized body (the bound method must still dispatch correctly).
+        let (vm, out) = run_src(
+            "protocol Greeter:\n    def greet(self) -> String\n\ntype Loud(Greeter):\n    tag: String\n\n    def greet(self) -> String:\n        return self.tag + \"!\"\n\ndef task_body[G: Greeter](g: G, n: Int):\n    print(g.greet(), n)\n\ndef launch[G: Greeter](g: G):\n    spawn task_body(g, 7)\n\nlet l = Loud(\"hi\")\nspawn task_body(l, 1)\nlaunch(l)\nscheduler_run()\nprint(\"done\")\n",
+        );
+        assert_eq!(out, "hi! 1\nhi! 7\ndone\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
     fn task_parks_at_pending_io_and_another_runs() {
         // The colorless seam under a scheduler: the reader's read pends, so it parks and the
         // compute task finishes first, then the reader resumes with its data. Same source, no

@@ -48,23 +48,32 @@ import graph, and making every span know its file.
 
 ### Source identity
 
-A compilation carries a source map: an ordered list of entries (name, source text), such as
-`prelude`, `std/http.ss`, `main`. Each source is assigned a base byte offset and a base line in a
-single virtual coordinate space, sized so ranges never overlap. When a module (or the prelude) is
-lexed, its token spans are shifted by its base, which is one adjustment in the lexer extras rather
-than a change to `Span` itself. `Span` stays a plain `Copy` struct, and all existing span
-arithmetic keeps working blindly.
+`Span` gains a `source: SourceId` field, a small integer indexing a source registry the
+compilation carries: one shared entry per file (`prelude`, `std/http.ss`, `main`) holding the
+file's display name, its text behind an `Arc<str>`, and its preprocessing offset map. The
+expensive shared data lives exactly once per file in the registry and is referenced by copyable
+id from every span, so `Span` stays `Copy`, `Ord`, and cheap, while line, column, and byte
+offsets stay file-local, meaning every existing site that prints or compares span coordinates
+remains correct with no changes. The lexer stamps the id once per file (one field in the lexer
+extras), and every derived span inherits it through ordinary copying.
 
-Rendering reverses the mapping: find the entry whose range contains the span's offset, subtract
-the base, and report against that entry's text under that entry's name. The single-file fast path
-(no imports) degenerates to today's behavior with the prelude finally attributed correctly, which
-fixes the standing misattribution for free. The plain-text diagnostic path (`plain_message`, used
-by tests and WASM) gains the file name in its prefix.
+`SourceId` zero is reserved for unattributed spans: compiler-synthesized nodes (desugaring,
+default spans) render as spanless messages rather than underlining whichever file they happen to
+collide with. Diagnostics look the entry up by id and report against that file's own text under
+its own name. The no-import fast path degenerates to today's behavior with the prelude finally
+attributed correctly, which fixes the standing misattribution for free. The plain-text diagnostic
+path (`plain_message`, used by tests and WASM) gains the file name in its prefix.
 
-This is the classic compiler source-map shape (one global offset space, per-file bases), picked
-over adding a file id to `Span` because `Span` appears in every AST node and error, is `Copy`,
-`Ord`, and `Default`, and threading a file id through every construction site is a large diff with
-no additional power.
+A single virtual offset space with per-file base offsets (the rustc-style source map) was
+considered and rejected: it keeps `Span` untouched, but every site that formats a span without
+going through the reverse lookup silently leaks virtual coordinates, and synthesized default
+spans silently attribute to whichever file owns offset zero. Those failures are runtime-silent
+and discovered one confusing diagnostic at a time. The field approach inverts that: adding a
+field to `Span` makes every struct-literal construction site a compile error until handled, so
+the compiler itself enumerates the full audit surface, and a missed site is impossible rather
+than invisible. `Arc` over `Rc` for the registry entries because the clone count is per file,
+not per span, so the atomic cost is nil, and it stays neutral to future parallel compilation and
+the WASM host.
 
 ### Module registry and resolution
 
@@ -123,10 +132,11 @@ without touching v1 programs.
 
 ## Build order
 
-1. **Source map under diagnostics.** Introduce the entry list and base-offset scheme, shift
-   prelude spans onto it, and teach both renderers (rich and plain) to attribute files. No syntax
-   yet. Payoff on day one: prelude-span diagnostics become correct for the first time, with a test
-   pinning a prelude-attributed error.
+1. **Source identity under diagnostics.** Add `SourceId` to `Span` and the registry of Arc'd
+   entries, stamp ids in the lexer, chase the compile errors at every span construction site
+   (unattributed zero for synthesized spans), and teach both renderers (rich and plain) to
+   attribute files. No syntax yet. Payoff on day one: prelude-span diagnostics become correct for
+   the first time, with a test pinning a prelude-attributed error.
 2. **Import syntax and resolution.** Token, parse, AST node, top-level-only enforcement, the
    registry with a trivial `std.testmod` fixture, DFS resolution with include-once and cycle
    tolerance, declarations-only enforcement for modules, loud module parse failures. Source tests

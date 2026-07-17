@@ -75,7 +75,7 @@ cargo run -p solid-snake-compiler -- examples/error_handling.ss
 | `input.ss` | reading input |
 | `resources.ss` | reference counting and cleanup |
 | `values.ss` | scalars and basic expressions |
-| `web_server.ss` | a concurrent HTTP file server on green threads, spawn per connection |
+| `http_server.ss` | a file server on std.http: a Handler type plus http_serve, a task per connection |
 | `poll_server.ss` | concurrent connections on one thread, event-loop style over `__poll` |
 
 The examples double as integration tests. Each has a checked-in `.out` snapshot beside it (and an `.in`

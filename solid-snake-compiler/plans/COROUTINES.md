@@ -10,7 +10,7 @@ since section zero is a legitimate heap id), and the return-to-zero completion r
 is prelude code over the cells, state created lazily at first spawn so spawn order versus
 `scheduler_run` does not matter. `spawn f(args)` lowers to CtxNew (arguments retained, owned by
 the task) plus `__sched_enqueue`. The seam parks a task on its op and yields to zero when the
-thread belongs to a task (cell 4), and stays poll-one for main. `examples/web_server.ss` serves
+thread belongs to a task (cell 4), and stays poll-one for main. `examples/web_server.ss` (since replaced by `examples/http_server.ss` on `std.http`) serves
 concurrently with `serve` unchanged, proven against real racing clients and by the scripted
 out-of-order test `green_thread_server_serves_out_of_order`. Two-wave spawn tests pin resource
 balance. The plan below was written before the build and stands as designed.

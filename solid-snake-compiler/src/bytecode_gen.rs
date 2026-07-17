@@ -2672,6 +2672,89 @@ match listen(0):
         assert_eq!(vm.handles().live_count(), 0);
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn http_serves_real_sockets_end_to_end() {
+        // Criterion 6's live half: genuine HTTP bytes over a real socket. An ephemeral port is
+        // reserved and released, the compiled server binds it (SO_REUSEADDR makes the rebind
+        // race negligible), and a client thread speaks actual HTTP/1.1 at it.
+        use std::io::{Read as _, Write as _};
+
+        let port = {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("probe bind");
+            probe.local_addr().expect("probe addr").port()
+        };
+        let src = http_echo_server(1).replace("listen(0)", &format!("listen({port})"));
+
+        let client = std::thread::spawn(move || {
+            // The server needs a moment to bind; retry the connect briefly.
+            let mut last_err = None;
+            for _ in 0..50 {
+                match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(mut stream) => {
+                        stream
+                            .write_all(b"GET /real HTTP/1.1\r\nHost: e2e\r\n\r\n")
+                            .expect("send");
+                        let mut response = String::new();
+                        stream.read_to_string(&mut response).expect("recv");
+                        return response;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            }
+            panic!("could not connect: {last_err:?}");
+        });
+
+        let pre = preprocess_indentation(&src).expect("preprocess");
+        let tokens: Vec<_> = lex(&pre.transformed)
+            .into_iter()
+            .filter_map(Result::ok)
+            .collect();
+        let mut stream = TokenStream::new(tokens);
+        let (ast, parse_errors) = parse_program(&mut stream);
+        assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
+        let mut test_sources = crate::source_map::SourceMap::new();
+        let ast = match crate::modules::resolve_imports(&ast, &mut test_sources) {
+            Ok(mut included) => {
+                included.extend(ast);
+                included
+            }
+            Err(errors) => panic!("import resolution failed: {errors:?}"),
+        };
+        let ctx = analyze_ast_with_opts(&ast, AnalysisOptions::default());
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+        let main = ctx.main_function();
+        let funcs = ctx.functions().to_vec();
+        let (decoded, constants, metas) = lower_program(&main, &funcs).expect("lower_program");
+        let bytes: Vec<u8> = decoded.iter().flat_map(DecodedInstruction::encode).collect();
+
+        let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_output(OutputSink::Buffer(Vec::new()));
+        vm.set_network(Network::real().expect("real network"));
+        vm.set_constants(constants);
+        vm.set_functions(metas);
+        vm.set_descriptors(ctx.descriptors());
+        vm.preprocess_bytecode(&bytes).expect("preprocess bytecode");
+        vm.execute_processeded_bytecode().expect("execute");
+
+        let response = client.join().expect("client thread");
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK\r\n"),
+            "got: {response}"
+        );
+        assert!(response.contains("Connection: close\r\n"), "got: {response}");
+        assert!(
+            response.ends_with("\r\n\r\nGET /real e2e []"),
+            "got: {response}"
+        );
+        let out = String::from_utf8(vm.take_output()).expect("utf8");
+        assert_eq!(out, "served\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
     #[test]
     fn spawn_instantiates_generic_task_bodies() {
         // The per-connection task of a generic server loop is generic over its handler, so spawn

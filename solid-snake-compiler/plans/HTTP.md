@@ -1,5 +1,13 @@
 # HTTP: a real server library on the concurrency substrate
 
+**Status: BUILT, awaiting the adversarial review pass.** Criteria 0 through 7 are implemented
+and verified: scripted tests cover chunking identity, refusals, the 500 path, pipelined leftover
+bytes, and out-of-order serving; a real-socket test speaks genuine HTTP/1.1 at a compiled server;
+`examples/http_server.ss` served real curl requests live (200 with file contents, 404, 405).
+Building it surfaced and fixed two compiler gaps: spawn now instantiates generic task bodies, and
+conformance checking normalizes concrete generic instances in protocol signatures
+(`Result[Response, Error]` was previously unsatisfiable).
+
 **Status: PLANNED, acceptance criteria locked.** The predecessor target (`plans/WEB_SERVER_TARGET.md`)
 is fully built: string processing, `Result` error handling, file I/O, TCP, and green threads all
 exist. What remains is the layer that makes an HTTP server something a user writes in a few honest

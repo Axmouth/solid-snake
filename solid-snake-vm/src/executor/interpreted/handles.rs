@@ -118,10 +118,13 @@ pub enum OpOutcome {
     Failed(i64),
 }
 
-/// One step of an operation against a resource: it completed now, or it would block.
+/// One step of an operation against a resource: it completed now, it would block with nothing
+/// changed (progress must come from outside, the poller), or it moved forward without completing
+/// (a scripted pend was consumed, so another advance can make further progress).
 pub enum Step<T> {
     Ready(T),
     Pending,
+    PendingProgress,
 }
 
 #[derive(Debug)]
@@ -138,12 +141,13 @@ pub struct HandleTable {
     free: Vec<usize>,
 }
 
-/// Pack a slot index and generation into the opaque Int language code holds. The generation sits
-/// in the upper bits, kept below the sign bit so the value stays a positive Int in the language.
-/// The index is stored plus one, so no real handle is ever zero: zero is the reserved main
-/// context, and the first table slot must not collide with it.
+/// Pack a slot index and generation into the opaque Int language code holds. The generation is
+/// masked to 31 bits so the value genuinely stays a positive Int; the ABA guard therefore wraps
+/// after 2^31 closes of one slot, a documented residual rather than an absolute guarantee. The
+/// index is stored plus one, so no real handle is ever zero: zero is the reserved main context,
+/// and the first table slot must not collide with it.
 fn pack(index: usize, generation: u32) -> i64 {
-    ((generation as i64) << 32) | (index as i64 + 1)
+    (((generation & 0x7FFF_FFFF) as i64) << 32) | (index as i64 + 1)
 }
 
 /// The inverse of `pack`. A zero low word (the main sentinel, or a forged zero) maps to an index
@@ -195,7 +199,7 @@ impl HandleTable {
         match self.slots.get_mut(index) {
             Some(slot) if slot.generation == generation => match slot.entry.take() {
                 Some((k, resource)) if k == kind => {
-                    slot.generation = slot.generation.wrapping_add(1);
+                    slot.generation = slot.generation.wrapping_add(1) & 0x7FFF_FFFF;
                     self.free.push(index);
                     Ok(resource)
                 }
@@ -276,23 +280,31 @@ enum ActionPlan {
     Accept,
 }
 
-/// Drive one op a step forward, returning whether it is now completed. Ops against inline backends
-/// complete on the first advance. A completion-shaped backend (thread pool, io_uring) instead
-/// fills the outcome from its completion events, and this becomes a lookup. A closed or stale
-/// underlying resource completes the op with that error, so a pending op never outlives its
-/// resource silently. Accept needs the network capability, since the accepted socket must be
-/// registered with the poller.
+/// What one advance did: completed the op, moved it forward without completing (another advance
+/// can progress further), or left it stuck (progress must come from the poller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Advance {
+    Completed,
+    Progressed,
+    Stuck,
+}
+
+/// Drive one op a step forward. Ops against inline backends complete on the first advance. A
+/// completion-shaped backend (thread pool, io_uring) instead fills the outcome from its completion
+/// events, and this becomes a lookup. A closed or stale underlying resource completes the op with
+/// that error, so a pending op never outlives its resource silently. Accept needs the network
+/// capability, since the accepted socket must be registered with the poller.
 pub fn advance_op(
     table: &mut HandleTable,
     network: &mut Network,
     op_handle: i64,
-) -> Result<bool, i64> {
+) -> Result<Advance, i64> {
     // Read the op's coordinates first, then run the action against the resource, then write the
     // outcome back, keeping each table borrow disjoint.
     let (resource_handle, plan) = match table.get_mut(op_handle, HandleKind::Op)? {
         Resource::Op(op) => {
             if op.outcome.is_some() {
-                return Ok(true);
+                return Ok(Advance::Completed);
             }
             let plan = match &op.action {
                 OpAction::FileRead { max } | OpAction::Recv { max } => ActionPlan::Read { max: *max },
@@ -308,16 +320,25 @@ pub fn advance_op(
 
     const RESOURCE_KINDS: &[HandleKind] =
         &[HandleKind::File, HandleKind::Listener, HandleKind::Connection];
+    let mut progressed = false;
     let outcome = match table.get_mut_any(resource_handle, RESOURCE_KINDS) {
         Ok(resource) => match plan {
             ActionPlan::Read { max } => match resource.read(max) {
                 Ok(Step::Ready(bytes)) => Some(OpOutcome::Bytes(bytes)),
                 Ok(Step::Pending) => None,
+                Ok(Step::PendingProgress) => {
+                    progressed = true;
+                    None
+                }
                 Err(code) => Some(OpOutcome::Failed(code)),
             },
             ActionPlan::Write { data } => match resource.write(&data) {
                 Ok(Step::Ready(n)) => Some(OpOutcome::Count(n as u64)),
                 Ok(Step::Pending) => None,
+                Ok(Step::PendingProgress) => {
+                    progressed = true;
+                    None
+                }
                 Err(code) => Some(OpOutcome::Failed(code)),
             },
             ActionPlan::Accept => match resource.accept() {
@@ -329,6 +350,10 @@ pub fn advance_op(
                     Some(OpOutcome::Handle(handle))
                 }
                 Ok(Step::Pending) => None,
+                Ok(Step::PendingProgress) => {
+                    progressed = true;
+                    None
+                }
                 Err(code) => Some(OpOutcome::Failed(code)),
             },
         },
@@ -341,7 +366,13 @@ pub fn advance_op(
             op.outcome = outcome;
         }
     }
-    Ok(completed)
+    Ok(if completed {
+        Advance::Completed
+    } else if progressed {
+        Advance::Progressed
+    } else {
+        Advance::Stuck
+    })
 }
 
 /// The filesystem capability: where file handles come from. `Real` opens host files (the CLI
@@ -432,7 +463,7 @@ impl Resource {
             Resource::VirtualRead { data, pos, pend_next } => {
                 if *pend_next > 0 {
                     *pend_next -= 1;
-                    return Ok(Step::Pending);
+                    return Ok(Step::PendingProgress);
                 }
                 let end = (*pos + max).min(data.len());
                 let chunk = data[*pos..end].to_vec();
@@ -454,7 +485,7 @@ impl Resource {
             Resource::VirtualConn { incoming, pos, pend_next, .. } => {
                 if *pend_next > 0 {
                     *pend_next -= 1;
-                    return Ok(Step::Pending);
+                    return Ok(Step::PendingProgress);
                 }
                 let end = (*pos + max).min(incoming.len());
                 let chunk = incoming[*pos..end].to_vec();
@@ -766,9 +797,9 @@ mod tests {
         let op = table.insert_op(file, OpAction::FileRead { max: 8 });
 
         let mut net = Network::Denied;
-        assert!(
+        assert_eq!(
             advance_op(&mut table, &mut net, op).expect("advance"),
-            "advance completes"
+            Advance::Completed
         );
         match table.take_op_outcome(op).expect("fetch") {
             OpOutcome::Bytes(b) => assert_eq!(b, b"abc"),
@@ -810,7 +841,7 @@ mod tests {
         // Accept, waiting on the poller until the peer's connection lands.
         let accept_op = table.insert_op(listener, OpAction::Accept);
         let conn = loop {
-            if advance_op(&mut table, &mut network, accept_op).expect("advance") {
+            if advance_op(&mut table, &mut network, accept_op).expect("advance") == Advance::Completed {
                 match table.take_op_outcome(accept_op).expect("fetch") {
                     OpOutcome::Handle(h) => break h,
                     other => panic!("unexpected outcome: {other:?}"),
@@ -822,7 +853,7 @@ mod tests {
         // Recv the peer's bytes the same way.
         let recv_op = table.insert_op(conn, OpAction::Recv { max: 16 });
         let bytes = loop {
-            if advance_op(&mut table, &mut network, recv_op).expect("advance") {
+            if advance_op(&mut table, &mut network, recv_op).expect("advance") == Advance::Completed {
                 match table.take_op_outcome(recv_op).expect("fetch") {
                     OpOutcome::Bytes(b) => break b,
                     other => panic!("unexpected outcome: {other:?}"),
@@ -835,7 +866,7 @@ mod tests {
         // Reply and close, then the peer should observe the bytes.
         let send_op = table.insert_op(conn, OpAction::Send { data: b"pong".to_vec() });
         loop {
-            if advance_op(&mut table, &mut network, send_op).expect("advance") {
+            if advance_op(&mut table, &mut network, send_op).expect("advance") == Advance::Completed {
                 match table.take_op_outcome(send_op).expect("fetch") {
                     OpOutcome::Count(4) => break,
                     other => panic!("unexpected outcome: {other:?}"),
@@ -873,10 +904,17 @@ mod tests {
             other => panic!("unexpected outcome: {other:?}"),
         };
 
-        // The scripted read pends once (the first advance consumes the pend), then delivers.
+        // The scripted read pends once (the first advance consumes the pend, reporting progress),
+        // then delivers.
         let recv_op = table.insert_op(conn, OpAction::Recv { max: 16 });
-        assert!(!advance_op(&mut table, &mut network, recv_op).expect("advance"));
-        assert!(advance_op(&mut table, &mut network, recv_op).expect("advance"));
+        assert_eq!(
+            advance_op(&mut table, &mut network, recv_op).expect("advance"),
+            Advance::Progressed
+        );
+        assert_eq!(
+            advance_op(&mut table, &mut network, recv_op).expect("advance"),
+            Advance::Completed
+        );
         match table.take_op_outcome(recv_op).expect("fetch") {
             OpOutcome::Bytes(b) => assert_eq!(b, b"hello"),
             other => panic!("unexpected outcome: {other:?}"),
@@ -910,9 +948,10 @@ mod tests {
         table.remove(file, HandleKind::File).expect("close");
 
         let mut net = Network::Denied;
-        assert!(
+        assert_eq!(
             advance_op(&mut table, &mut net, op).expect("advance"),
-            "completes with error"
+            Advance::Completed,
+            "completes with the error outcome"
         );
         match table.take_op_outcome(op).expect("fetch") {
             OpOutcome::Failed(code) => assert_eq!(code, IO_STATUS_OTHER),

@@ -2327,9 +2327,10 @@ mod codegen_tests {
     }
 
     #[test]
-    fn spawned_tasks_run_in_spawn_order() {
+    fn spawned_tasks_run_and_complete() {
         // Two spawned tasks queue before the scheduler starts (lazy state), then run to
-        // completion in order, and main resumes after the queue drains.
+        // completion, and main resumes after the queue drains. Scheduling order beyond two
+        // queued tasks is unspecified (the dequeue is swap-remove, not FIFO).
         let (vm, out) = run_src(
             "def shout(tag: String, n: Int):\n    print(tag, n)\n\nspawn shout(\"a\", 1)\nspawn shout(\"b\", 2)\nprint(\"before\")\nscheduler_run()\nprint(\"after\")\n",
         );
@@ -2352,6 +2353,29 @@ mod codegen_tests {
             "reader: start\ncounter: done\nreader: data\nmain: done\n"
         );
         assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn multi_pend_read_completes_by_readvancing() {
+        // A read that pends more than once progresses only through repeated advancing, never
+        // through the (absent) poller. Poll used to give up after one advance round when the
+        // backend could not wait, stranding completable ops: found by the adversarial review.
+        // Both the poll-one seam and the scheduler path must drain multi-pend scripts.
+        let (vm, out) = run_src_with_files_pending(
+            "print(read_file(\"f.txt\").unwrap_or(\"?\"))\n",
+            &[("f.txt", "thrice")],
+            3,
+        );
+        assert_eq!(out, "thrice\n");
+        assert_eq!(vm.handles().live_count(), 0);
+
+        let (vm2, out2) = run_src_with_files_pending(
+            "def reader():\n    let content = read_file(\"f.txt\").unwrap_or(\"?\")\n    print(\"got\", content)\n\nspawn reader()\nscheduler_run()\nprint(\"done\")\n",
+            &[("f.txt", "thrice")],
+            3,
+        );
+        assert_eq!(out2, "got thrice\ndone\n");
+        assert_eq!(vm2.handles().live_count(), 0);
     }
 
     #[test]

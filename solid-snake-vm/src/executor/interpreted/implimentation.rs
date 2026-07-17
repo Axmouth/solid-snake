@@ -497,6 +497,11 @@ pub struct VmInterpretedExecutor {
     pub current_ctx: i64,
     /// Main's execution state while another context runs.
     main_stash: Option<SavedContext>,
+    /// How deep finalizer re-entry currently is. A finalizer runs as a nested execution inside
+    /// whatever context triggered the release, driven by a loop that watches this context's stack
+    /// depth, so switching contexts mid-finalizer would compare depths across unrelated stacks
+    /// and teleport the program counter. Switches are refused while this is nonzero.
+    pub finalizer_depth: usize,
     /// Global cells: plain word storage for prelude-level singletons such as the scheduler's
     /// lists. A plain cell never owns what it names. A reference cell (stored through the
     /// retaining setter) owns one count of its referent for the rest of the program, and its
@@ -536,6 +541,7 @@ impl VmInterpretedExecutor {
             network: Network::Denied,
             current_ctx: 0,
             main_stash: None,
+            finalizer_depth: 0,
             globals: vec![0; GLOBAL_CELLS],
             global_ref_bits: 0,
             handles: HandleTable::default(),
@@ -635,6 +641,12 @@ impl VmInterpretedExecutor {
         if target == self.current_ctx {
             return Err(IO_STATUS_OTHER);
         }
+        // A finalizer's nested drive loop watches this context's stack depth. Switching under it
+        // would compare depths across unrelated stacks, so blocking I/O inside a `delete` fails
+        // recoverably instead.
+        if self.finalizer_depth > 0 {
+            return Err(IO_STATUS_OTHER);
+        }
         // Validate the outgoing slot before taking anything, so failure leaves state intact.
         if self.current_ctx != 0 {
             match self.handles.get_mut(self.current_ctx, HandleKind::Context) {
@@ -709,11 +721,18 @@ impl VmInterpretedExecutor {
         crate::executor::interpreted::opcode_impl::function::callfn(self, (func_id,))?;
 
         // Drive the finalizer frame to its return, then restore the caller's program counter.
+        // The depth guard makes context switches fail recoverably in here: this loop watches the
+        // triggering context's stack depth, which is meaningless across a switch.
+        self.finalizer_depth += 1;
         while self.stack_top > saved_top {
             let decoded = self.program[self.program_counter];
             self.program_counter += 1;
-            decoded.exec(self)?;
+            if let Err(e) = decoded.exec(self) {
+                self.finalizer_depth -= 1;
+                return Err(e);
+            }
         }
+        self.finalizer_depth -= 1;
         self.program_counter = saved_pc;
         Ok(())
     }

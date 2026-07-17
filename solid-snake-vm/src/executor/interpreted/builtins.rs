@@ -644,7 +644,7 @@ fn builtin_file_read(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     let (bytes, status, op) = match handles.get_mut(handle, HandleKind::File) {
         Ok(resource) => match resource.read(max) {
             Ok(Step::Ready(bytes)) => (bytes, IO_STATUS_OK, 0),
-            Ok(Step::Pending) => {
+            Ok(Step::Pending) | Ok(Step::PendingProgress) => {
                 let op = handles.insert_op(handle, OpAction::FileRead { max });
                 (Vec::new(), IO_STATUS_PENDING, op)
             }
@@ -671,7 +671,7 @@ fn builtin_file_write(executor: &mut VmInterpretedExecutor) -> Result<(), VmExec
     let (written, status, op) = match handles.get_mut(handle, HandleKind::File) {
         Ok(resource) => match resource.write(&contents) {
             Ok(Step::Ready(n)) => (n as u64, IO_STATUS_OK, 0),
-            Ok(Step::Pending) => {
+            Ok(Step::Pending) | Ok(Step::PendingProgress) => {
                 let op = handles.insert_op(handle, OpAction::FileWrite { data: contents });
                 (0, IO_STATUS_PENDING, op)
             }
@@ -800,16 +800,20 @@ fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionE
     };
     'wait: while !ops.is_empty() {
         // Advance every op: inline backends complete here, real sockets complete when the
-        // underlying syscall stops reporting WouldBlock.
+        // underlying syscall stops reporting WouldBlock. A scripted op that consumed a pend has
+        // progressed without completing, and another advance round can progress it further, so
+        // the poller is only consulted when every op is genuinely stuck.
+        let mut any_progress = false;
         for (index, &op) in ops.iter().enumerate() {
             let (network, table) = executor.net_parts();
             match super::handles::advance_op(table, network, op) {
-                Ok(true) => {
+                Ok(super::handles::Advance::Completed) => {
                     result = index as i64;
                     status = IO_STATUS_OK;
                     break 'wait;
                 }
-                Ok(false) => {}
+                Ok(super::handles::Advance::Progressed) => any_progress = true,
+                Ok(super::handles::Advance::Stuck) => {}
                 Err(code) => {
                     result = -1;
                     status = code;
@@ -817,8 +821,11 @@ fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionE
                 }
             }
         }
+        if any_progress {
+            continue;
+        }
 
-        // Nothing completed: park on the poller until a socket event or the deadline. A backend
+        // Everything is stuck: park on the poller until a socket event or the deadline. A backend
         // with no poller cannot make outside progress, so report timeout instead of spinning.
         let wait_timeout = match deadline {
             None => None,
@@ -880,7 +887,7 @@ fn builtin_tcp_accept(executor: &mut VmInterpretedExecutor) -> Result<(), VmExec
                 }
                 (handle as u64, IO_STATUS_OK, 0)
             }
-            Ok(Step::Pending) => {
+            Ok(Step::Pending) | Ok(Step::PendingProgress) => {
                 let op = handles.insert_op(listener, OpAction::Accept);
                 (0, IO_STATUS_PENDING, op)
             }
@@ -906,7 +913,7 @@ fn builtin_tcp_recv(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     let (bytes, status, op) = match handles.get_mut(conn, HandleKind::Connection) {
         Ok(resource) => match resource.read(max) {
             Ok(Step::Ready(bytes)) => (bytes, IO_STATUS_OK, 0),
-            Ok(Step::Pending) => {
+            Ok(Step::Pending) | Ok(Step::PendingProgress) => {
                 let op = handles.insert_op(conn, OpAction::Recv { max });
                 (Vec::new(), IO_STATUS_PENDING, op)
             }
@@ -932,7 +939,7 @@ fn builtin_tcp_send(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     let (written, status, op) = match handles.get_mut(conn, HandleKind::Connection) {
         Ok(resource) => match resource.write(&contents) {
             Ok(Step::Ready(n)) => (n as u64, IO_STATUS_OK, 0),
-            Ok(Step::Pending) => {
+            Ok(Step::Pending) | Ok(Step::PendingProgress) => {
                 let op = handles.insert_op(conn, OpAction::Send { data: contents });
                 (0, IO_STATUS_PENDING, op)
             }
@@ -984,11 +991,10 @@ fn builtin_ctx_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
         (Some(entry), Some(n)) if n + 2 <= crate::executor::interpreted::implimentation::MAX_REGISTERS => {
             (entry, n)
         }
-        _ => {
-            executor.last_status = IO_STATUS_OTHER;
-            executor.registers_mut().raw[0] = 0;
-            return Ok(());
-        }
+        // Only the spawn lowering produces this call, with a compiler-resolved function id, so a
+        // failure here is a compiler bug: trap loudly rather than leaking the already-retained
+        // arguments behind a silent status.
+        _ => return Err(VmExecutionError::InvalidFunctionId),
     };
 
     let mut root = CallFrame::new();

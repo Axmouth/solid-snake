@@ -1,5 +1,11 @@
 # Coroutine infrastructure: the green-thread milestone
 
+**Status: BUILT, adversarially reviewed, fixes partially landed.** The review verdicts and the
+fix ledger are in the "Adversarial review outcomes" section at the end of this doc. Three review
+fixes are landed (poll re-advancing, finalizer switch guard, CtxNew failure trap plus generation
+masking); two prelude hardenings are PENDING because they tripped a parser gap (bare `return`
+without a value does not parse), recorded below.
+
 **Status: BUILT.** All six acceptance criteria hold. The VM gained contexts in the handle table
 (`Context` kind, biased packing so no handle collides with the reserved main zero), `CtxNew`/
 `CtxSwitch`/`CtxLive`, global cells (plain and retaining reference cells with occupancy bits,
@@ -99,3 +105,51 @@ staying fetchable was the right contract.
    race, goldens re-blessed only where output legitimately changed.
 5. **Docs**: IO_DESIGN deferred-list updates, HANDOFF, README example row. Then the adversarial
    review pass over the whole arc, and fixes from it.
+
+
+## Adversarial review outcomes (2026-07-17)
+
+An adversarial review agent audited the whole arc. Verbatim verdicts, and what happened to each:
+
+1. **CONFIRMED, FIXED: `__poll` gave up while ops could still progress.** A read pending more than
+   once progresses only through re-advancing (a scripted pend is consumed per advance), never
+   through the poller, but poll consulted the poller after one advance round and reported timeout
+   when the backend could not wait, stranding completable ops and their tasks. Fix: `advance_op`
+   now reports Completed/Progressed/Stuck, and poll loops advance rounds while anything
+   progresses, only parking (or timing out) when every op is stuck. Regression test
+   `multi_pend_read_completes_by_readvancing` covers the poll-one seam and the scheduler path.
+2. **CONFIRMED, GUARDED: finalizer re-entrancy was not switch-safe.** A `Delete` finalizer doing
+   pending I/O inside a task would context-switch under `invoke_finalizer`'s drive loop, which
+   watches the triggering context's stack depth, corrupting execution. Fix: `finalizer_depth` on
+   the executor, switches refused (recoverable error) while nonzero. The matching prelude-side
+   recovery (unpark the just-pushed entries when the switch is refused, so the parked lists stay
+   honest) is PENDING, see below.
+3. **PLAUSIBLE, HARDENED: `CtxNew` failure leaked the task-ownership retains.** Unreachable from
+   compiled source (the lowering resolves ids and caps arity), so the failure arm now traps loudly
+   (`InvalidFunctionId`) instead of leaking behind a silent status.
+4. **CONFIRMED, FIXED: handle generation could cross the sign bit.** Generations are masked to 31
+   bits at pack and increment, keeping handles positive Ints, with the wrap-at-2^31 ABA residual
+   documented honestly.
+5. **CONFIRMED, PENDING: `scheduler_run` is not re-entrant.** A task calling it dequeues siblings
+   and strands itself outside every list when one parks. The one-line guard (early return when
+   cell 4 is nonzero) is written but cannot land because **bare `return` without a value does not
+   parse**, a parser gap this exposed. Land bare-return support (or wrap the body in the guard
+   condition), then re-add the guard and the test `scheduler_run_from_a_task_is_a_no_op` (written,
+   currently removed).
+6. **Noted: dequeue order is not FIFO** beyond two queued tasks (swap-remove-from-front). The test
+   was renamed to `spawned_tasks_run_and_complete` and the comment no longer overpromises.
+   Scheduling order is officially unspecified.
+
+Also pending from the same pass: a diagnostic print when the scheduler abandons parked tasks on a
+poll failure (the multi-arg `print` inside the prelude also hit the bare-return-adjacent parse
+trouble and needs a careful re-land), and the wait_op unpark-on-refused-switch recovery from
+finding 2. All three prelude hardenings are small and should land together after bare `return`
+parses.
+
+Scrutinized and found correct by the review, so future readers know these were checked:
+last_op/last_status across context switches (prelude wrappers copy to locals before parking),
+retaining global cell accounting, switch_context error-path ordering (all early returns precede
+the frame-stack take), the finish/main_stash invariant, poll versus list reallocation (cells hold
+the stable list header), cell-4 staleness windows, and spawn argument register placement. One
+comment-worthy footnote: `error_code`/`prev_error_code` are per-executor like `last_status`, safe
+today only because codegen checks them on the immediately following instruction.

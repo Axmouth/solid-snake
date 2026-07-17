@@ -4,6 +4,36 @@
 and the seed of standard library assembly. It fixes how `import std.http` should work, what
 "correctly" demands from the compiler, and the order to build it in. Meant to be read cold.
 
+## The design at a glance
+
+Everything below argues the choices. This is the resulting shape, in pipeline order.
+
+1. **Surface.** `import std.http`, a dotted path, legal only at the top level of a file. Version 1
+   is one flat namespace: importing makes the module's names visible everywhere, a name defined
+   twice anywhere in the included set is a hard compile error naming both definition sites, and
+   nothing shadows. `from` imports and qualified access come later without breaking this syntax.
+2. **Registry.** Module name maps to a list of embedded source files, one file per module in v1.
+   The prelude is the implicit always-included member. Every registry file has a parses-clean
+   test, and a lex or parse error in any included file is a hard compile failure naming the file,
+   never partial inclusion.
+3. **Resolution and inclusion.** After parsing the user program, walk its imports depth first,
+   parse each module file once (visited set, cycles tolerated), and concatenate ASTs in
+   deterministic post order: prelude, modules with dependencies first, user program last. Build
+   the frontier table at the same moment: per file, its name, owning module, and contiguous
+   top-level item range. Module files must contain only imports, declarations, and comments.
+4. **Source identity.** A source map holds one shared entry per file (name, text behind an
+   `Arc<str>`, preprocessing offset map). `Span` gains a `source: SourceId` integer stamped by the
+   lexer, so every span is self-describing and file-local coordinates never shift. Id zero means
+   synthesized, rendered spanless. Renderers resolve ids through the map and name the file.
+5. **Analysis.** Unchanged in v1: one combined AST, flat global name maps, duplicate detection at
+   collection now with file attribution. The forward-looking invariant is the resolver chokepoint,
+   `resolve(file, name)` returning a symbol id with a constant scope function in v1, so
+   namespacing later edits the scope function only. Per-file import lists are retained as the
+   future scope-set input.
+6. **Invariants.** An import-free program compiles byte for byte as today, proven by the goldens
+   in both fold modes. Reachability-based lowering (compile only what main reaches) is a recorded
+   follow-up, not part of v1.
+
 ## How compilation is shaped today, and why it matters here
 
 One source string flows through preprocess (indentation), lex, parse, then analysis. The prelude

@@ -1,7 +1,20 @@
 # Known critical bugs
 
-Correctness bugs in the compiler's reference counting and lowering, all now fixed. Each has a
-regression test in `bytecode_gen.rs`.
+Correctness bugs in the compiler's reference counting and lowering. Fixed entries each have a
+regression test in `bytecode_gen.rs`. Open entries are marked.
+
+## Bug 9 (OPEN): bare identifier statements are silently discarded, even undefined ones
+
+A line consisting of identifiers (`derp derp derp`, or a single `nonexistent_variable`) compiles
+without any diagnostic and generates nothing, in user code and in the prelude alike. Two holes
+compound: the statement parser accepts several expressions on one line without requiring a
+statement boundary between them, and an expression statement referencing an undefined name is
+never checked, so a typo of a function call (`cleanup` instead of `cleanup()`) or a stray pasted
+line disappears silently instead of erroring. Found while hunting misattribution specimens for
+the module design: a garbage line injected into a prelude function body changed nothing at all,
+which is how the hunt noticed. The fix wants two rules: expression statements must end at a
+statement boundary, and their expressions get the same name and type checking as any other,
+with the usual descriptive spans.
 
 ## Bug 8 (FIXED): a comment opening a block body failed the parse
 

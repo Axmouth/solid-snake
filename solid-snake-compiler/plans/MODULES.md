@@ -75,6 +75,42 @@ than invisible. `Arc` over `Rc` for the registry entries because the clone count
 not per span, so the atomic cost is nil, and it stays neutral to future parallel compilation and
 the WASM host.
 
+### Precedents, and where the namespacing risk actually lives
+
+The worry that merging ASTs bakes in an inherent namespacing flaw deserves a direct answer,
+because there is a way to build this wrong, it is just not the merge. Collisions and visibility
+are handled wherever name resolution happens. If resolution is one centralized step mapping
+(file, name) to a symbol id, per-module collision handling falls out of per-file scope sets no
+matter how the trees are stored. If resolution is string lookups against a global map scattered
+across pass1 call sites, separate ASTs do not save it, every site still has to become scope
+aware. The architectural commitment that matters is the resolver chokepoint, not the container.
+Separate ASTs already exist here in the trivial sense, the prelude, each module, and the user
+program parse independently, and merging is concatenating an item list, which loses nothing once
+every span carries its file.
+
+Mature compilers agree on the shape. Within a program or unit, per-file parse trees feed one
+global analysis with scoped resolution over global symbol ids. Rustc analyzes a whole crate
+together, resolution is crate-global over DefIds with per-module scopes, there is no per-module
+lowering or intra-crate link step, and parallelism comes from codegen units partitioned after
+analysis at roughly function granularity. Go merges all files of a package into one flat package
+scope where cross-file collisions are compile errors, exactly this design's v1 at package
+granularity. Zig analyzes the whole program with per-scope resolution and lazily compiles only
+referenced declarations, the reachability idea above running in production. TypeScript checks a
+program-wide symbol table with per-file scopes and no link step. Separate lowering with symbolic
+references and a resolve step is the library-distribution boundary everywhere it appears, OCaml
+compiles each unit against frozen .cmi interfaces, C++20 modules against BMIs, the JVM and C#
+resolve symbolic references at load or link, and each pays with interface freezing and an
+optimization wall at module edges that then needs recovery machinery (flambda, LTO) to inline
+across. For std modules embedded in the compiler and compiled with the program at the measured
+tens of thousands of lines per second, that trade buys nothing today.
+
+The obligations that keep v1 free of workaround debt, stated as invariants: name resolution goes
+through one chokepoint shaped `resolve(file, name)` returning a symbol id, with v1's scope
+function constant so the namespacing upgrade edits the scope function and nothing else. Symbol
+ids are the currency after resolution, which functions and type descriptors already nearly
+satisfy. Import lists are parsed per file and retained even though v1 uses them only for
+inclusion, since they are the future scope-set input.
+
 ### The compilation model: keep flattening, and why
 
 Whether to keep combining everything into one AST deserves an explicit answer, because per-module

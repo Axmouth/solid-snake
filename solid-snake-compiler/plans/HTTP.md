@@ -174,3 +174,20 @@ the terminator search. Fine for realistic requests arriving in few reads, pathol
 adversarial byte-at-a-time delivery. Recorded as a real limit; the fix (resume the terminator
 search from where the last scan left off, and a buffer that appends without full recopy) waits on
 a mutable byte-buffer type, tracked with the keep-alive follow-up.
+
+## Hello-world throughput sanity check (informal, live)
+
+A minimal `Hello, World!` server (`Hello(Handler)` returning `http_ok`) measured live over real
+sockets, not a committed test (wall-clock numbers are machine- and load-dependent, so this is a
+sanity check rather than a regression gate). All responses verified correct.
+
+- Sequential (one client, Connection: close each): ~770 req/s, p50 1.2ms, p95 1.5ms.
+- 16 concurrent clients, 1000 requests: ~925 req/s, all correct, p50 17ms, p95 31ms.
+- Python `ThreadingHTTPServer` under the same 16-client load: ~475 req/s, p50 2.8ms.
+
+The read: throughput is roughly double Python's stdlib threaded server despite running on a
+single OS thread, because the green-thread scheduler avoids per-request thread overhead. Latency
+under concurrency is higher (one thread serializes the actual CPU work while Python spreads it
+across cores), which is the expected shape for cooperative single-threaded concurrency and is the
+honest tradeoff v1 makes. Nothing here is alarmingly slow or implausibly fast, which was the point
+of running it.

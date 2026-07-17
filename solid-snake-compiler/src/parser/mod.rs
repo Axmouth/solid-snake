@@ -161,6 +161,20 @@ impl TokenStream<'_> {
         false
     }
 
+    /// Step over whole comment lines (a comment token and its terminating newline). Comment lines
+    /// between a block header and the block's first statement sit before the `Indent` token,
+    /// because the preprocessor measures indentation from the first code line. Anything expecting
+    /// an `Indent` next must skip them, and there may be several in a row.
+    pub fn skip_comment_lines(&mut self) {
+        while let (Some(a), Some(b)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) {
+            if matches!(a.node, Token::Comment(..)) && b.node == Token::Newline {
+                self.pos += 2;
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn skip_ws(&mut self) {
         while let Some(tok) = self.peek() {
             match tok.node {

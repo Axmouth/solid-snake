@@ -3,6 +3,19 @@
 Correctness bugs in the compiler's reference counting and lowering, all now fixed. Each has a
 regression test in `bytecode_gen.rs`.
 
+## Bug 8 (FIXED): a comment opening a block body failed the parse
+
+Any block whose first body line was a whole-line comment failed with "expected indent, found
+newline". The preprocessor measures indentation from the first code line, so the comment's tokens
+(comment, newline) sit before the block's `Indent`, and the token stream's single-comment skip
+landed the indent expectation on the newline. Worse than the error itself: the prelude parser
+dropped parse errors and returned partial nodes, so one comment misplaced in the prelude surfaced
+as dozens of nonsense downstream errors (duplicate method definitions, core functions undefined),
+which misdirected debugging for a whole session. Fix: `skip_comment_lines` on the token stream
+steps over whole comment lines (one or many) before every indent expectation. Regression test
+`comment_lines_may_open_a_block_body`. The prelude silently tolerating its own parse errors is the
+remaining sharp edge: it should fail loudly, since the prelude is compiled in and always valid.
+
 ## Bug 7 (FIXED): constant folding carried stale constants across control-flow merges
 
 A constant-initialized variable reassigned inside an `if` and then consumed by a foldable

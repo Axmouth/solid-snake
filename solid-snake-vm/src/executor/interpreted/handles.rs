@@ -769,7 +769,7 @@ mod tests {
         let mut r = fs.open("f", FILE_MODE_READ).expect("open");
         let chunk = |s: Step<Vec<u8>>| match s {
             Step::Ready(b) => b,
-            Step::Pending => panic!("unexpected pending"),
+            Step::Pending | Step::PendingProgress => panic!("unexpected pending"),
         };
         assert_eq!(chunk(r.read(4).expect("chunk")), b"abcd");
         assert_eq!(chunk(r.read(4).expect("chunk")), b"ef");
@@ -793,7 +793,10 @@ mod tests {
         let step = match table.get_mut(file, HandleKind::File).expect("live") {
             r => r.read(8).expect("read"),
         };
-        assert!(matches!(step, Step::Pending), "first read pends");
+        assert!(
+            matches!(step, Step::PendingProgress),
+            "first read pends, consuming the scripted pend"
+        );
         let op = table.insert_op(file, OpAction::FileRead { max: 8 });
 
         let mut net = Network::Denied;
@@ -898,7 +901,10 @@ mod tests {
 
         // Accept is ready (one scripted connection queued).
         let accept_op = table.insert_op(listener, OpAction::Accept);
-        assert!(advance_op(&mut table, &mut network, accept_op).expect("advance"));
+        assert_eq!(
+            advance_op(&mut table, &mut network, accept_op).expect("advance"),
+            Advance::Completed
+        );
         let conn = match table.take_op_outcome(accept_op).expect("fetch") {
             OpOutcome::Handle(h) => h,
             other => panic!("unexpected outcome: {other:?}"),

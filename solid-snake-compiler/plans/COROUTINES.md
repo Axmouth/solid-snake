@@ -1,10 +1,7 @@
 # Coroutine infrastructure: the green-thread milestone
 
-**Status: BUILT, adversarially reviewed, fixes partially landed.** The review verdicts and the
-fix ledger are in the "Adversarial review outcomes" section at the end of this doc. Three review
-fixes are landed (poll re-advancing, finalizer switch guard, CtxNew failure trap plus generation
-masking); two prelude hardenings are PENDING because they tripped a parser gap (bare `return`
-without a value does not parse), recorded below.
+**Status: BUILT, adversarially reviewed, all review fixes landed.** The review verdicts and the
+fix ledger are in the "Adversarial review outcomes" section at the end of this doc.
 
 **Status: BUILT.** All six acceptance criteria hold. The VM gained contexts in the handle table
 (`Context` kind, biased packing so no handle collides with the reserved main zero), `CtxNew`/
@@ -130,21 +127,25 @@ An adversarial review agent audited the whole arc. Verbatim verdicts, and what h
 4. **CONFIRMED, FIXED: handle generation could cross the sign bit.** Generations are masked to 31
    bits at pack and increment, keeping handles positive Ints, with the wrap-at-2^31 ABA residual
    documented honestly.
-5. **CONFIRMED, PENDING: `scheduler_run` is not re-entrant.** A task calling it dequeues siblings
-   and strands itself outside every list when one parks. The one-line guard (early return when
-   cell 4 is nonzero) is written but cannot land because **bare `return` without a value does not
-   parse**, a parser gap this exposed. Land bare-return support (or wrap the body in the guard
-   condition), then re-add the guard and the test `scheduler_run_from_a_task_is_a_no_op` (written,
-   currently removed).
+5. **CONFIRMED, FIXED: `scheduler_run` is not re-entrant.** A task calling it dequeues siblings
+   and strands itself outside every list when one parks. Fix: the loop early-returns when cell 4
+   is nonzero, so the call is a no-op for tasks, pinned by `scheduler_run_from_a_task_is_a_no_op`.
 6. **Noted: dequeue order is not FIFO** beyond two queued tasks (swap-remove-from-front). The test
    was renamed to `spawned_tasks_run_and_complete` and the comment no longer overpromises.
    Scheduling order is officially unspecified.
 
-Also pending from the same pass: a diagnostic print when the scheduler abandons parked tasks on a
-poll failure (the multi-arg `print` inside the prelude also hit the bare-return-adjacent parse
-trouble and needs a careful re-land), and the wait_op unpark-on-refused-switch recovery from
-finding 2. All three prelude hardenings are small and should land together after bare `return`
-parses.
+The other two prelude hardenings from the pass are also in: the scheduler prints a diagnostic
+before abandoning parked tasks on a poll failure, and a `wait_op` whose park is refused (finding
+2's finalizer guard) unparks its entries and waits inline on the one op, keeping the lists honest.
+
+Landing these exposed a real parser bug worth recording here because it burned a whole session:
+whole-line comments between a block header and the first statement lex to tokens sitting before
+the block's `Indent` (the preprocessor measures indentation from the first code line), so any
+block whose body opened with a comment failed to parse, and because prelude parse errors were
+silently dropped, the failure surfaced as dozens of nonsense downstream errors (duplicate
+definitions, `wait_op` undefined). Fixed in the token stream (`skip_comment_lines` before every
+indent expectation), pinned by `comment_lines_may_open_a_block_body`. Bare `return` was briefly
+suspected and is innocent: it parsed fine all along.
 
 Scrutinized and found correct by the review, so future readers know these were checked:
 last_op/last_status across context switches (prelude wrappers copy to locals before parking),

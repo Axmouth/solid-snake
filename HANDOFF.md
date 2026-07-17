@@ -1,13 +1,13 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-16. Latest: green threads landed and adversarially reviewed (plans/COROUTINES.md, review outcomes section): 3 fixes landed, 3 small prelude hardenings pending on bare-return parser support. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-18. Latest: green threads landed, adversarially reviewed, and every review fix is in (plans/COROUTINES.md, review outcomes section). Along the way: Bug 8 fixed (a comment opening a block body failed the parse, plans/KNOWN_BUGS.md), and the prelude now has a parses-clean guard test. Next arc: real HTTP servers on the concurrency substrate. This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state
 
 - Branch: `parser-refactor`, not merged to `main` (user chose not to merge yet). Every step is
   committed, tree clean.
-- Tests green: 339 compiler, 676 VM. Build clean. Adding any VM opcode means re-running
+- Tests green: 342 compiler, 676 VM. Build clean. Adding any VM opcode means re-running
   `cargo run --bin docgen` or the two doc-sync tests fail.
 - When merging to `main`, early verbose commit bodies can be squashed at merge time.
 

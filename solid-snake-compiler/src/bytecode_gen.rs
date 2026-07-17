@@ -2339,6 +2339,30 @@ mod codegen_tests {
     }
 
     #[test]
+    fn scheduler_run_from_a_task_is_a_no_op() {
+        // Only main may drive the scheduler loop: a task calling scheduler_run would dequeue its
+        // siblings and strand itself outside every list the moment one parked (found by the
+        // adversarial review). The guard makes the call return immediately, so the sibling still
+        // runs under main's loop, after the caller.
+        let (vm, out) = run_src(
+            "def naughty():\n    print(\"naughty: before\")\n    scheduler_run()\n    print(\"naughty: after\")\n\ndef other():\n    print(\"other\")\n\nspawn naughty()\nspawn other()\nscheduler_run()\nprint(\"main: done\")\n",
+        );
+        assert_eq!(out, "naughty: before\nnaughty: after\nother\nmain: done\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn comment_lines_may_open_a_block_body() {
+        // Whole-line comments between a block header and the first statement sit before the
+        // Indent token (the preprocessor measures indentation from the first code line), which
+        // used to fail the parse. Every block form takes leading comments, several in a row.
+        let (_, out) = run_src(
+            "def f(x: Int) -> Int:\n    # leading comment\n    # second consecutive comment\n    if x > 1:\n        # comment opening an if body\n        return x\n    while x < 1:\n        # comment opening a while body\n        x = x + 1\n    return x\n\nprint(f(0), f(2))\n",
+        );
+        assert_eq!(out, "1 2\n");
+    }
+
+    #[test]
     fn task_parks_at_pending_io_and_another_runs() {
         // The colorless seam under a scheduler: the reader's read pends, so it parks and the
         // compute task finishes first, then the reader resumes with its data. Same source, no

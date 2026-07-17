@@ -389,6 +389,10 @@ def __sched_enqueue(ctx: Int):
 # op completed. Runs in main (context 0), which is why yielding is switching to 0. Cell 4 marks
 # whose thread it is, so the seam parks tasks and lets main's own I/O keep poll-one behavior.
 def scheduler_run():
+    # Only main may run the loop. A task calling this would dequeue its siblings and strand
+    # itself outside every list the moment one of them parked, so it is a no-op for tasks.
+    if __global_get(4) != 0:
+        return
     __sched_ensure()
     let ready = __global_get_list(1)
     let parked_ops = __global_get_list(2)
@@ -409,6 +413,9 @@ def scheduler_run():
             else:
                 let idx = __poll(parked_ops, 0 - 1)
                 if __status() != 0:
+                    # A failed poll means the parked ops can never complete, so their tasks
+                    # can never resume. Say so instead of exiting as if all work finished.
+                    print("scheduler: poll failed, abandoning parked tasks:", len(parked_ops))
                     running = false
                 else:
                     let woken = parked_ctxs[idx]
@@ -430,6 +437,14 @@ def wait_op(op: Int):
         push(parked_ops, op)
         push(parked_ctxs, __global_get(4))
         __ctx_switch(0)
+        if __status() != 0:
+            # The switch was refused (a finalizer is running). Unpark so the lists stay
+            # honest, and fall through to waiting inline on this one op instead.
+            pop(parked_ops)
+            pop(parked_ctxs)
+            let solo: List[Int] = list()
+            push(solo, op)
+            let done = __poll(solo, 0 - 1)
     else:
         let ops: List[Int] = list()
         push(ops, op)

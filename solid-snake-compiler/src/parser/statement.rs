@@ -302,6 +302,7 @@ fn parse_block(
     stream: &mut TokenStream<'_>,
     ctx: &mut ParseContext,
 ) -> ParseResult<Vec<ASTNodeContainer>> {
+    stream.skip_comment_lines();
     let indent_span = stream.expect(&Token::Indent)?;
     parse_block_body(stream, ctx, indent_span)
 }
@@ -441,6 +442,7 @@ fn parse_type_body(
 ) -> ParseResult<(Vec<StructField>, Vec<ASTNodeContainer>)> {
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
+    stream.skip_comment_lines();
     stream.expect(&Token::Indent)?;
 
     let mut fields: Vec<StructField> = Vec::new();
@@ -497,6 +499,7 @@ pub(super) fn parse_match_expr(
     let scrutinee = parse_expr(stream, ctx)?;
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
+    stream.skip_comment_lines();
     stream.expect(&Token::Indent)?;
 
     let mut arms = Vec::new();
@@ -590,6 +593,7 @@ fn parse_enum_body(
 ) -> ParseResult<(Vec<EnumVariant>, Vec<ASTNodeContainer>)> {
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
+    stream.skip_comment_lines();
     stream.expect(&Token::Indent)?;
 
     let mut variants: Vec<EnumVariant> = Vec::new();
@@ -714,6 +718,7 @@ fn parse_protocol_def(
 
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
+    stream.skip_comment_lines();
     stream.expect(&Token::Indent)?;
 
     let mut methods: Vec<MethodSig> = Vec::new();
@@ -950,6 +955,7 @@ fn parse_fn_body(
 ) -> ParseResult<(Vec<ASTNodeContainer>, bool)> {
     stream.expect(&Token::Colon)?;
     stream.expect(&Token::Newline)?;
+    stream.skip_comment_lines();
     let indent_span = stream.expect(&Token::Indent)?;
     if consume_if(stream, &Token::Ellipsis).is_some() {
         skip_newlines(stream);

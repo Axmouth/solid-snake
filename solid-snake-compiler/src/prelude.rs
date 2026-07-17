@@ -30,3 +30,26 @@ pub fn prelude_ast() -> Vec<ASTNodeContainer> {
     let (nodes, _errors) = parse_program(&mut stream);
     nodes
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The prelude is embedded at build time and prepended to every program, and `prelude_ast`
+    /// tolerates parse errors by returning partial nodes. A parse error here therefore surfaces
+    /// as dozens of nonsense downstream errors (duplicate definitions, core functions undefined)
+    /// in every compile, which once misdirected debugging for a whole session. This test is the
+    /// loud failure: any prelude edit that does not parse clean fails here first, by name.
+    #[test]
+    fn prelude_parses_without_errors() {
+        let pre = preprocess_indentation(PRELUDE).expect("prelude indentation preprocesses");
+        let lexed: Vec<_> = lex(&pre.transformed);
+        let lex_errors: Vec<_> = lexed.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(lex_errors.is_empty(), "prelude lex errors: {lex_errors:?}");
+        let tokens: Vec<_> = lexed.into_iter().filter_map(Result::ok).collect();
+        let mut stream = TokenStream::new(tokens);
+        let (nodes, errors) = parse_program(&mut stream);
+        assert!(errors.is_empty(), "prelude parse errors: {errors:?}");
+        assert!(!nodes.is_empty(), "prelude parsed to no nodes");
+    }
+}

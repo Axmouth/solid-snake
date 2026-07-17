@@ -3,7 +3,7 @@
 Correctness bugs in the compiler's reference counting and lowering. Fixed entries each have a
 regression test in `bytecode_gen.rs`. Open entries are marked.
 
-## Bug 9 (OPEN): bare identifier statements are silently discarded, even undefined ones
+## Bug 9 (FIXED): bare identifier statements were silently discarded, even undefined ones
 
 A line consisting of identifiers (`derp derp derp`, or a single `nonexistent_variable`) compiles
 without any diagnostic and generates nothing, in user code and in the prelude alike. Two holes
@@ -12,9 +12,13 @@ statement boundary between them, and an expression statement referencing an unde
 never checked, so a typo of a function call (`cleanup` instead of `cleanup()`) or a stray pasted
 line disappears silently instead of erroring. Found while hunting misattribution specimens for
 the module design: a garbage line injected into a prelude function body changed nothing at all,
-which is how the hunt noticed. The fix wants two rules: expression statements must end at a
-statement boundary, and their expressions get the same name and type checking as any other,
-with the usual descriptive spans.
+which is how the hunt noticed. Fixed with the two rules the bug wanted: expression
+statements (and `let`, assignments, `return`) must end at a statement boundary, where a
+statement whose trailing expression is block-shaped (a `match` with indented arms) counts its
+consumed dedent as the boundary, and every expression statement now lowers through the ordinary
+flatten path with its result discarded, so undefined names and type faults surface exactly as
+they would in any other position. Regression tests `statements_require_their_own_line` and
+`bare_expression_statements_are_checked_not_dropped`.
 
 ## Bug 8 (FIXED): a comment opening a block body failed the parse
 

@@ -2363,6 +2363,47 @@ mod codegen_tests {
     }
 
     #[test]
+    fn statements_require_their_own_line() {
+        // Bug 9: several expressions on one line used to parse as separate silent statements,
+        // so a stray pasted line like `derp derp derp` vanished without a diagnostic.
+        let failure = crate::runner::compile("def f():\n    derp derp derp\n    print(1)\n\nf()\n")
+            .err()
+            .expect("garbage line must not compile");
+        let rendered = format!("{:?}", failure.errors);
+        assert!(
+            rendered.contains("end of the statement"),
+            "expected a statement-boundary error, got: {rendered}"
+        );
+
+        let failure = crate::runner::compile("let x = 1 let y = 2\nprint(x)\n")
+            .err()
+            .expect("two statements on one line must not compile");
+        let rendered = format!("{:?}", failure.errors);
+        assert!(
+            rendered.contains("end of the statement"),
+            "expected a statement-boundary error, got: {rendered}"
+        );
+    }
+
+    #[test]
+    fn bare_expression_statements_are_checked_not_dropped() {
+        // Bug 9's second hole: an expression statement was silently discarded without name or
+        // type checking, so `cleanup` (a typo of `cleanup()`) compiled to nothing.
+        let failure = crate::runner::compile("nonexistent_variable\nprint(2)\n")
+            .err()
+            .expect("an undefined name in statement position must not compile");
+        let rendered = format!("{:?}", failure.errors);
+        assert!(
+            rendered.contains("nonexistent_variable"),
+            "expected an undefined-name error, got: {rendered}"
+        );
+
+        // A defined name in statement position is legal: evaluated and discarded.
+        let (_, out) = run_src("let a = 7\na\nprint(a)\n");
+        assert_eq!(out, "7\n");
+    }
+
+    #[test]
     fn task_parks_at_pending_io_and_another_runs() {
         // The colorless seam under a scheduler: the reader's read pends, so it parks and the
         // compute task finishes first, then the reader resumes with its data. Same source, no

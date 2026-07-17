@@ -221,6 +221,21 @@ impl TokenStream<'_> {
         }
     }
 
+    /// Whether the last consumed token closed an indented block. A statement whose trailing
+    /// expression is block-shaped (a `match` with indented arms) ends by consuming the block's
+    /// `Dedent`, leaving no newline for a statement-boundary check to find, so the boundary is
+    /// the dedent itself.
+    pub fn prev_was_dedent(&self) -> bool {
+        self.pos > 0
+            && matches!(
+                self.tokens.get(self.pos - 1),
+                Some(Spanned {
+                    node: Token::Dedent,
+                    ..
+                })
+            )
+    }
+
     pub fn save(&self) -> usize {
         self.pos
     }

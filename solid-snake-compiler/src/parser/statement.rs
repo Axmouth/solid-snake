@@ -147,6 +147,8 @@ fn parse_var_decl(
         None
     };
 
+    expect_statement_end(stream)?;
+
     let span = Span {
         start: let_tok_span.start,
         end: expr.as_ref().map(|e| e.span.end).unwrap_or(ident_span.end),
@@ -159,6 +161,30 @@ fn parse_var_decl(
         span,
         statement_id: id,
     })
+}
+
+/// Require the statement to end here: the next token must close the line (newline, dedent, or
+/// end of input). Without this, several expressions on one line silently parse as separate
+/// statements, so a stray pasted line like `derp derp derp` becomes three no-ops (Bug 9).
+fn expect_statement_end(stream: &mut TokenStream<'_>) -> ParseResult<()> {
+    // A trailing block-shaped expression (a `match` with indented arms) consumes its own
+    // closing dedent, which is itself a statement boundary.
+    if stream.prev_was_dedent() {
+        return Ok(());
+    }
+    match stream.peek().map(|t| t.node) {
+        Some(Token::Newline) | Some(Token::Dedent) | None => Ok(()),
+        Some(_) => {
+            let tok = match stream.peek() {
+                Some(t) => t,
+                None => return Ok(()),
+            };
+            Err(ParseError::unexpected(
+                &tok,
+                "the end of the statement (each statement must be on its own line)",
+            ))
+        }
+    }
 }
 
 /// Parse a statement that begins with an expression: either an assignment `lhs = rhs` or a
@@ -193,6 +219,7 @@ fn parse_expr_or_assignment(
                 ));
             }
         };
+        expect_statement_end(stream)?;
         return Ok(ASTNodeContainer {
             node,
             span,
@@ -200,6 +227,7 @@ fn parse_expr_or_assignment(
         });
     }
 
+    expect_statement_end(stream)?;
     let span = expr.span;
     Ok(ASTNodeContainer {
         node: ASTNode::ExprStmt(expr),
@@ -884,6 +912,7 @@ fn parse_return_stmt(
         Some(Token::Newline) | Some(Token::Dedent) | None => None,
         _ => Some(parse_expr(stream, ctx)?),
     };
+    expect_statement_end(stream)?;
 
     let end = value.as_ref().map(|e| e.span.end).unwrap_or(ret_span.end);
     let span = Span {

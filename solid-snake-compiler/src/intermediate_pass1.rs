@@ -5688,12 +5688,14 @@ pub fn create_scopes_map_ast(
                     (ExprKind::Call { args, .. }, Some(builtin)) => {
                         lower_builtin_call(builtin, args, expr, ctx, node_c.statement_id);
                     }
-                    (ExprKind::Call { .. }, None) => {
-                        // A user-function call evaluated for effect: lower it and discard the
-                        // result into a throwaway temporary. A call to a function that returns
-                        // nothing leaves the temporary's type unresolved, so it is pinned to Int
-                        // afterwards: the destination register receives whatever the call
-                        // convention left there, nothing reads it, and an Int emits no release.
+                    // Any other expression statement is lowered and its result discarded into a
+                    // throwaway temporary, never silently dropped: a bare `nonexistent` must
+                    // report an undefined name like any other use of it (Bug 9), and a `match`
+                    // run for effect lowers its arm blocks. A call to a function that returns
+                    // nothing leaves the temporary's type unresolved, so it is pinned to Int
+                    // afterwards: the destination register receives whatever the call convention
+                    // left there, nothing reads it, and an Int emits no release.
+                    _ => {
                         let (temp, _) = fresh_temp_var(expr, ctx, None);
                         ctx.set_scope_id(temp.id(), ctx.current_scope);
                         let temp_id = temp.id();
@@ -5710,18 +5712,6 @@ pub fn create_scopes_map_ast(
                             Err(e) => ctx.errors.push_error(e),
                         }
                     }
-                    (ExprKind::Match { .. }, _) => {
-                        // A `match` run for effect (its arms are blocks): lower it, discarding any
-                        // arm value into a throwaway temporary.
-                        let (temp, _) = fresh_temp_var(expr, ctx, None);
-                        ctx.set_scope_id(temp.id(), ctx.current_scope);
-                        match flatten_expr_to_var(expr, ctx, temp, None, node_c.statement_id) {
-                            Ok((_, mut instrs)) => ctx.ir_output.append(&mut instrs),
-                            Err(e) => ctx.errors.push_error(e),
-                        }
-                    }
-                    // Other expression statements have no effect yet and emit no IR.
-                    _ => {}
                 }
             }
             ASTNode::FieldAssign {

@@ -55,6 +55,7 @@ pub fn lex_with_source(
                     LogosToken::Break => Token::Break,
                     LogosToken::Continue => Token::Continue,
                     LogosToken::Def => Token::Def,
+                    LogosToken::Import => Token::Import,
                     LogosToken::Spawn => Token::Spawn,
                     LogosToken::Return => Token::Return,
                     LogosToken::Arrow => Token::Arrow,

@@ -103,6 +103,7 @@ fn parse_statement(
                 }
             }
             Token::Return => parse_return_stmt(stream, ctx).map(Some),
+            Token::Import => parse_import_stmt(stream, ctx).map(Some),
             Token::Spawn => parse_spawn_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
@@ -160,6 +161,46 @@ fn parse_var_decl(
     Ok(ASTNodeContainer {
         node: ASTNode::VarDecl(name, annotation, expr),
         span,
+        statement_id: id,
+    })
+}
+
+/// Parse `import std.http`: the keyword and a dotted path of identifiers. Imports are resolved
+/// at compile time and shape the whole compilation's namespace, so they are legal only at the
+/// top level of a file, rejected inside any block by the nesting depth.
+fn parse_import_stmt(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let id = ctx.next_id();
+    let import_span = stream.expect(&Token::Import)?;
+
+    if ctx.depth > 0 {
+        return Err(ParseError::new(
+            import_span,
+            "'import' is only allowed at the top level of a file, not inside a block",
+        ));
+    }
+
+    let (first, first_span) = expect_identifier(stream, "module name")?;
+    let mut path = vec![first.to_string()];
+    let mut end = first_span.end;
+    while consume_if(stream, &Token::Dot).is_some() {
+        let (seg, seg_span) = expect_identifier(stream, "module path segment")?;
+        path.push(seg.to_string());
+        end = seg_span.end;
+    }
+    expect_statement_end(stream)?;
+
+    Ok(ASTNodeContainer {
+        node: ASTNode::Import { path },
+        span: Span {
+            start: import_span.start,
+            end,
+            line: import_span.line,
+            column: import_span.column,
+            source: import_span.source,
+        },
         statement_id: id,
     })
 }

@@ -116,6 +116,8 @@ pub enum LogosToken<'source> {
     Continue,
     #[token("def", word_callback)]
     Def,
+    #[token("import", word_callback)]
+    Import,
     #[token("spawn", word_callback)]
     Spawn,
     #[token("return", word_callback)]

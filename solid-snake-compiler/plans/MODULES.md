@@ -1,6 +1,6 @@
 # Static imports: assessment and design
 
-**Status: IN BUILD. Step 1 (source identity) is DONE; import syntax and resolution are next.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
+**Status: IN BUILD. Steps 1 (source identity) and 2 (import syntax and resolution) are DONE; promoting the prelude into the registry is next.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
 and the seed of standard library assembly. It fixes how `import std.http` should work, what
 "correctly" demands from the compiler, and the order to build it in. Meant to be read cold.
 
@@ -10,8 +10,13 @@ Everything below argues the choices. This is the resulting shape, in pipeline or
 
 1. **Surface.** `import std.http`, a dotted path, legal only at the top level of a file. Version 1
    is one flat namespace: importing makes the module's names visible everywhere, a name defined
-   twice anywhere in the included set is a hard compile error naming both definition sites, and
-   nothing shadows. `from` imports and qualified access come later without breaking this syntax.
+   twice anywhere in the included set is a hard compile error, and nothing shadows. Python's
+   conventions are the north star for the import surface: the endgame `import std.http` binds the
+   module for qualified access (`http.serve(...)`), with `as` aliases and `from std.http import
+   Request` alongside. V1's flat visibility therefore corresponds to Python's `from module import
+   *` and is explicitly transitional: when namespaces land, `import` tightens to Python
+   semantics, a deliberate breaking change made while pre-alpha rather than a novel convention
+   kept forever.
 2. **Registry.** Module name maps to a list of embedded source files, one file per module in v1.
    The prelude is the implicit always-included member. Every registry file has a parses-clean
    test, and a lex or parse error in any included file is a hard compile failure naming the file,
@@ -160,7 +165,11 @@ exactly where the id tables freeze after collection.
 
 What happens when two included modules both define `derp`: a hard compile error, never shadowing
 or last-one-wins. The declaration collectors already reject duplicates, the merge happens before
-collection, and the span's `SourceId` lets the error name both definition sites by file and line.
+collection, and the span's `SourceId` attributes the error to the colliding definition's file.
+Naming the first definition's site too needs the collectors to retain first-declaration spans
+(the overload and layout registries do not today) plus a two-span diagnostic, so it rides with
+the processing-stack milestone rather than v1; the v1 error is correctly attributed to the
+second site and names the colliding symbol.
 This covers every pairing the same way: user against module, module against module, module
 against prelude, including collisions through a module the program never directly imported, since
 wholesale inclusion puts every transitive name in the one namespace.

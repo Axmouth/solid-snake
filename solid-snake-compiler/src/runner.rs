@@ -112,6 +112,17 @@ pub fn compile_named(
         return Err(CompileFailure { errors, sources });
     }
 
+    // Resolve imports: the modules the program (transitively) names are parsed, registered in
+    // the source map, and included ahead of the user AST, dependency-first, each exactly once.
+    // A program with no imports gets an empty inclusion and compiles byte for byte as before.
+    let ast = match crate::modules::resolve_imports(&ast, &mut sources) {
+        Ok(mut included) => {
+            included.extend(ast);
+            included
+        }
+        Err(errors) => return Err(CompileFailure { errors, sources }),
+    };
+
     let mut ctx = analyze_ast_with_opts(&ast, opts);
 
     let main = ctx.main_function();
@@ -163,7 +174,13 @@ pub fn compile_named(
 /// strings, suitable for hosts without a terminal (the WASM demo). Use [`compile`] directly when
 /// rich span rendering is wanted (the CLI).
 pub fn run_to_string(src: &str) -> Result<String, Vec<String>> {
-    let compiled = match compile(src) {
+    run_to_string_with_opts(src, AnalysisOptions::default())
+}
+
+/// [`run_to_string`] with explicit analysis options, so tests can prove behavior identical in
+/// both fold modes through the full runner path (imports included).
+pub fn run_to_string_with_opts(src: &str, opts: AnalysisOptions) -> Result<String, Vec<String>> {
+    let compiled = match compile_with_opts(src, opts) {
         Ok(c) => c,
         Err(failure) => {
             return Err(failure

@@ -690,6 +690,10 @@ pub enum ASTNode {
     Continue,
     Break,
     Comment(String),
+    /// `import std.http`: makes the named module's declarations available. Resolved at compile
+    /// time from the embedded module registry, legal only at the top level of a file. The path
+    /// keeps its dotted segments (`["std", "http"]`).
+    Import { path: Vec<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -1054,6 +1058,7 @@ impl ASTNode {
                 format!("{}extend {}:\n{}", indentation, header, body)
             }
             ASTNode::Comment(comment) => format!("#{}", comment),
+            ASTNode::Import { path } => format!("{}import {}", indentation, path.join(".")),
         }
     }
 }

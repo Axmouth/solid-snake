@@ -7,6 +7,7 @@ pub mod parser;
 pub mod prelude;
 pub mod preprocessor;
 pub mod runner;
+pub mod modules;
 pub mod source_map;
 pub mod type_system;
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-18. Latest: green threads landed, adversarially reviewed, and every review fix is in (plans/COROUTINES.md, review outcomes section). Along the way: Bug 8 fixed (a comment opening a block body failed the parse, plans/KNOWN_BUGS.md), and the prelude now has a parses-clean guard test. Next arc: real HTTP servers on the concurrency substrate. This is a working status note for picking up cold next session. Trim
+Last updated 2026-07-19. Static imports v1 landed: import std.name resolves from the embedded registry (plans/MODULES.md, steps 1 and 2 done), spans carry SourceId so diagnostics attribute files correctly, Bugs 9 and 10 fixed. Latest: green threads landed, adversarially reviewed, and every review fix is in (plans/COROUTINES.md, review outcomes section). Along the way: Bug 8 fixed (a comment opening a block body failed the parse, plans/KNOWN_BUGS.md), and the prelude now has a parses-clean guard test. Next arc: real HTTP servers on the concurrency substrate. This is a working status note for picking up cold next session. Trim
 or remove sections as they stop being true.
 
 ## Branch and state

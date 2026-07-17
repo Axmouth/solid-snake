@@ -6259,6 +6259,10 @@ pub fn create_scopes_map_ast(
             ASTNode::ProtocolDef { .. } => {}
             ASTNode::ExtendDef { .. } => {}
             ASTNode::Comment(_comment ) => (),
+            // Imports were resolved (modules included, unknown names rejected) before analysis;
+            // the node itself generates nothing. Retained in the AST as the future per-file
+            // scope-set input (plans/MODULES.md).
+            ASTNode::Import { .. } => (),
         }
     }
 

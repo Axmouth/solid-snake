@@ -227,6 +227,30 @@ Rustc, Clang, and Roslyn all make the location datum self-describing, none attri
 processing context, and they quote locations far from where the walker stands for the same
 reason we will.
 
+### The processing stack: the second layer, not an alternative
+
+A file stack in the analysis context, pushed when processing crosses a frontier or enters a
+lowered instance and popped on return, was evaluated as a replacement for span-level attribution
+and turned out to be something better: the complementary half of a complete diagnostics story.
+The span answers where a piece of text lives. The stack answers what the compiler was doing when
+something broke. Neither can do the other's job: a stack (or any single stamp) cannot express a
+diagnostic whose spans sit in two files, and misattributes errors raised from spans recorded in
+another file, while a span cannot explain that an ICE with no usable span happened while
+compiling a particular std instance.
+
+The grown form of the stack is the instantiation backtrace, as in rustc's "required from here"
+chains: a type error inside a monomorphized std body also pointing at the user call site that
+requested the instantiation. That rendering quotes spans from two files in one diagnostic, which
+is exactly what self-describing spans enable, so the layers compose. The stack costs no new
+plumbing (the analysis context already threads everywhere, so it is a field, push sites at
+frontier and instantiation boundaries, and a guard type enforcing the pop), and per-symbol origin
+records fall out of the frontier table for the passes shaped like queries rather than walks.
+
+Sequencing: v1 ships the span field, because attribution correctness is the live bug and the span
+is the layer nothing else replaces. The processing stack is the named follow-up, landing with
+monomorphization backtraces as the diagnostics-quality milestone, consuming the frontier table
+and the self-describing spans already in place.
+
 ### Why provenance lives in the span, not in a context
 
 An alternative to the `SourceId` field: thread a context carrying the current file down the

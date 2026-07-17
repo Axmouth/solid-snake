@@ -2274,8 +2274,16 @@ pub fn analyze_ast_with_opts(ast: &[ASTNodeContainer], opts: AnalysisOptions) ->
     ctx.fold_constants = opts.fold_constants;
 
     // Prepend the prelude (library types and functions, such as `Range`/`range`) so it is analyzed
-    // and compiled with the program. Iteration syntax desugars to calls into it.
-    let mut combined = crate::prelude::prelude_ast();
+    // and compiled with the program. Iteration syntax desugars to calls into it. A prelude that
+    // fails to parse is a compiler build defect: one loud internal error, never partial inclusion
+    // (partial prelude nodes once cascaded into dozens of nonsense diagnostics, Bug 8).
+    let mut combined = match crate::prelude::prelude_ast() {
+        Ok(nodes) => nodes,
+        Err(msg) => {
+            ctx.errors.push_error(CompileError::internal_compiler_error(msg));
+            Vec::new()
+        }
+    };
     combined.extend_from_slice(ast);
 
     // Methods in type bodies and `extend` blocks become mangled top-level functions before any pass

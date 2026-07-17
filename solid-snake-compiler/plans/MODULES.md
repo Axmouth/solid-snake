@@ -1,6 +1,6 @@
 # Static imports: assessment and design
 
-**Status: IN BUILD. Steps 1 (source identity) and 2 (import syntax and resolution) are DONE; promoting the prelude into the registry is next.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
+**Status: BUILT (v1). Steps 1 through 3 are DONE: source identity, import syntax and resolution, and loud prelude failures. Step 4, std.http as the first real module, proceeds under plans/HTTP.md.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
 and the seed of standard library assembly. It fixes how `import std.http` should work, what
 "correctly" demands from the compiler, and the order to build it in. Meant to be read cold.
 
@@ -346,7 +346,10 @@ without touching v1 programs.
    registry with a trivial `std.testmod` fixture, DFS resolution with include-once and cycle
    tolerance, declarations-only enforcement for modules, loud module parse failures. Source tests
    for each rule and for collision errors naming both files.
-3. **Promote the prelude into the registry** as the implicit member, removing its silent error
-   path.
+3. **Promote the prelude into the registry. DONE in effect:** the silent error path is removed
+   (`prelude_ast` returns a loud single error naming the first prelude parse failure, surfaced
+   as an internal compiler error), the prelude registers first in every compilation's source
+   map, and parses-clean guards cover the prelude and every registry module. Folding the
+   prelude's inclusion path into `include_module` itself can ride with a later cleanup.
 4. **Ship it under the HTTP arc**, whose `std.http` is the first real module and whose acceptance
    criterion 0 (`plans/HTTP.md`) is the completion gate.

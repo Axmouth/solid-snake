@@ -39,8 +39,9 @@ dropped parse errors and returned partial nodes, so one comment misplaced in the
 as dozens of nonsense downstream errors (duplicate method definitions, core functions undefined),
 which misdirected debugging for a whole session. Fix: `skip_comment_lines` on the token stream
 steps over whole comment lines (one or many) before every indent expectation. Regression test
-`comment_lines_may_open_a_block_body`. The prelude silently tolerating its own parse errors is the
-remaining sharp edge: it should fail loudly, since the prelude is compiled in and always valid.
+`comment_lines_may_open_a_block_body`. The remaining sharp edge (the prelude silently tolerating
+its own parse errors) is closed too: `prelude_ast` now fails the compile with one internal error
+naming the first prelude parse error by line, never partial inclusion.
 
 ## Bug 7 (FIXED): constant folding carried stale constants across control-flow merges
 

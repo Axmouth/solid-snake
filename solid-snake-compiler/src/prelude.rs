@@ -16,33 +16,53 @@ use crate::preprocessor::preprocess_indentation;
 /// module system exists.
 pub const PRELUDE: &str = include_str!("prelude.ss");
 
-/// Parse the prelude into AST nodes to prepend to a user program. The prelude is fixed and valid, so
-/// parse failures yield an empty prelude rather than aborting; its own tests guard its correctness.
-pub fn prelude_ast() -> Vec<ASTNodeContainer> {
-    let Ok(pre) = preprocess_indentation(PRELUDE) else {
-        return Vec::new();
+/// Parse the prelude into AST nodes to prepend to a user program, failing loudly on any error.
+/// The prelude used to tolerate its own parse errors by returning partial nodes, which turned
+/// one misplaced line into dozens of nonsense downstream errors (Bug 8's cascade); a broken
+/// embedded prelude is a compiler build defect and must say so in one clear message.
+pub fn prelude_ast() -> Result<Vec<ASTNodeContainer>, String> {
+    let pre = match preprocess_indentation(PRELUDE) {
+        Ok(p) => p,
+        Err(errors) => return Err(format!("the embedded prelude failed preprocessing: {errors:?}")),
     };
     // Prelude spans carry the prelude's well-known id, so a diagnostic anchored in prelude code
     // renders against the prelude's own text instead of underlining unrelated user code. The
     // runner registers the prelude first in the source map, which is what makes this id agree.
-    let tokens: Vec<_> = lex_with_source(&pre.transformed, crate::ast::SourceId::PRELUDE)
-        .into_iter()
-        .filter_map(Result::ok)
-        .collect();
+    let lexed = lex_with_source(&pre.transformed, crate::ast::SourceId::PRELUDE);
+    let mut tokens = Vec::new();
+    for item in lexed {
+        match item {
+            Ok(t) => tokens.push(t),
+            Err(e) => return Err(format!("the embedded prelude failed to lex: {e:?}")),
+        }
+    }
     let mut stream = TokenStream::new(tokens);
-    let (nodes, _errors) = parse_program(&mut stream);
-    nodes
+    let (nodes, errors) = parse_program(&mut stream);
+    if !errors.is_empty() {
+        // One misplaced line cascades into many follow-on parse errors, so only the first is
+        // worth reading: it is where the actual mistake lives.
+        let first = errors
+            .err_iter()
+            .next()
+            .map(|e| format!("{:?} at prelude line {}", e.kind, e.span.line))
+            .unwrap_or_default();
+        return Err(format!(
+            "the embedded prelude failed to parse ({} errors), first: {}",
+            errors.error_count(),
+            first
+        ));
+    }
+    Ok(nodes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The prelude is embedded at build time and prepended to every program, and `prelude_ast`
-    /// tolerates parse errors by returning partial nodes. A parse error here therefore surfaces
-    /// as dozens of nonsense downstream errors (duplicate definitions, core functions undefined)
-    /// in every compile, which once misdirected debugging for a whole session. This test is the
-    /// loud failure: any prelude edit that does not parse clean fails here first, by name.
+    /// The prelude is embedded at build time and prepended to every program. `prelude_ast` now
+    /// fails loudly on any error (partial inclusion once cascaded into dozens of nonsense
+    /// diagnostics and misdirected debugging for a session), and this test makes any prelude
+    /// edit that does not parse clean fail first, by name, at test time.
     #[test]
     fn prelude_parses_without_errors() {
         let pre = preprocess_indentation(PRELUDE).expect("prelude indentation preprocesses");
@@ -61,7 +81,7 @@ mod tests {
     /// underlined unrelated user code (or reported coordinates past the user file's end).
     #[test]
     fn prelude_spans_carry_the_prelude_source_id() {
-        let nodes = prelude_ast();
+        let nodes = prelude_ast().expect("prelude parses");
         assert!(!nodes.is_empty());
         for node in &nodes {
             assert_eq!(

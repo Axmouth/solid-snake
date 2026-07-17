@@ -1,0 +1,99 @@
+# HTTP: a real server library on the concurrency substrate
+
+**Status: PLANNED, acceptance criteria locked.** The predecessor target (`plans/WEB_SERVER_TARGET.md`)
+is fully built: string processing, `Result` error handling, file I/O, TCP, and green threads all
+exist. What remains is the layer that makes an HTTP server something a user writes in a few honest
+lines instead of hand-parsing request bytes: `Request` and `Response` types, a correct parser over
+the streaming read contract, and a serve loop that dispatches to user code. This doc fixes the
+acceptance criteria and the design decisions before the build. Meant to be read cold.
+
+## What this arc is
+
+An `http` library layer, written in the language, landing as the first standard library module
+rather than growing the prelude. That sequencing is deliberate: http is large enough (a parser,
+types, a serve loop) that putting it in the always-included prelude would bloat every program and
+entrench a temporary home. So the arc starts with the smallest module mechanism that makes a real
+`std` possible, then builds http inside it. The library sits on `Listener`/`Connection`
+(`plans/TCP_NETWORKING.md`) and the green threads (`plans/COROUTINES.md`), and none of the http
+code touches the VM: if a change to Rust code seems needed, the design is wrong or a genuine
+substrate gap has been found, and either way it goes back to the plan first.
+
+## Step 0: minimal static imports
+
+The smallest thing that is right, not a placeholder. `import std.http` at the top of a program
+makes the module's declarations available and is an error anywhere but the top. Modules are
+resolved at compile time from sources embedded in the compiler exactly like the prelude (a real
+module search path can come later without changing the surface). A module can itself import, and
+the compiler includes each module once no matter how many import paths reach it.
+
+Version 1 keeps names flat: importing a module brings its public names into the program's single
+namespace, and a collision between an imported name and a user name (or between two imported
+modules) is a clear compile error naming both sources. Qualified access (`http.serve`) and
+selective import (`from std.http import Request`) are deferred until name resolution grows
+namespaces, and the syntax is chosen so they can arrive without breaking `import std.http`.
+Programs that import nothing compile byte-for-byte as today, which keeps every existing test and
+golden meaningful. The prelude stays what it is: the implicit core every program gets. The rule of
+thumb for what goes where is that the prelude holds what the language itself leans on (iterators,
+`Result`, string helpers, the I/O seam) and modules hold what a program opts into.
+
+## Acceptance criteria
+
+0. **Imports are real and minimal.** `import std.http` works as specified in Step 0: compile-time
+   resolution, single inclusion under diamond imports, flat names with clear collision errors,
+   import-free programs unchanged byte-for-byte. Proven by source tests for each of those and by
+   every existing golden staying identical.
+1. **The user-facing shape is small and colorless.** After `import std.http`, a complete
+   file-serving or routing server is expressible as: define a handler type, implement the
+   `Handler` protocol on it (`handle(self, req: Request) -> Response`), call
+   `http_serve(listener, handler)`. No callbacks, no state machines, no async coloring. Dispatch
+   works without first-class functions by making `http_serve` generic over the conforming handler
+   type, resolved by monomorphization, which is exactly what generic protocol conformance was
+   built for.
+2. **Requests parse correctly off a stream, not a string.** A request arriving split across any
+   number of reads (request line, headers, and body cut at arbitrary byte boundaries) parses
+   identically to one arriving whole. The parser reads until the header terminator, then reads
+   exactly `Content-Length` body bytes, and bytes after the body on the same connection are not
+   consumed. Proven with scripted connections delivering the same request in one, two, and
+   byte-by-byte chunks.
+3. **`Request` and `Response` are honest types.** `Request` carries method, target path, version,
+   headers as a string-keyed map with case-insensitive lookup, and body. `Response` carries status
+   code and body, allows setting headers, and serializes with the correct status text, a correct
+   `Content-Length`, and `Connection: close`. Convenience constructors cover the common statuses
+   (at least 200, 400, 404, 500).
+4. **Malformed input gets a response, never a trap.** A bad request line, a header without a colon,
+   an invalid `Content-Length`, or a connection that closes mid-request must produce a 400 (or a
+   clean connection drop when nothing arrived), and the server keeps serving. Oversized input is
+   bounded: the parser enforces a cap on the header block and on `Content-Length`, answering 431
+   or 413 instead of buffering without limit. A handler-side failure that the handler surfaces as
+   an `Err` becomes a 500. No malformed or hostile client input may trap the VM or kill the accept
+   loop, proven by scripted-connection tests for each case.
+5. **Concurrency carries through.** `http_serve` spawns a task per connection, and the out-of-order
+   proof from the green-thread arc holds at this layer: a scripted slow client that pends its
+   request does not delay a fast client's response, asserted from the sent log. The handler stays
+   single-threaded-looking throughout.
+6. **The example is the payoff.** `examples/http_server.ss` serves files from a directory over real
+   sockets with correct 200 and 404 behavior, replaces the hand-parsing in `examples/web_server.ss`,
+   reads like the README's idiom, and is covered by the golden harness in both fold modes. A real
+   end-to-end test drives it with genuine HTTP bytes over a real socket.
+7. **Honest limits recorded.** Version 1 is HTTP/1.1 with `Connection: close` on every response,
+   which is spec-correct: a server may always close. Keep-alive, chunked transfer encoding, TLS,
+   trailers, and pipelining are out of scope and listed as such where the library is documented,
+   each a deliberate deferral rather than an accident. Nothing in the parser design (notably the
+   unconsumed-bytes rule in criterion 2) may foreclose keep-alive later.
+
+## Design decisions to settle during the build
+
+These are recorded as open so the build starts with eyes open, and each gets resolved in this doc
+as it lands.
+
+- **Naming and organization.** Free functions prefixed `http_` versus leaning on methods, given
+  flat version 1 namespacing. The prefix earns its keep until qualified access exists, and the
+  choice should read well both flat and, later, qualified. This arc is the first real test case
+  for standard library assembly and should feed that plan.
+- **Header representation.** Case-insensitive lookup by lowercasing keys at parse time versus a
+  lookup helper. Lowercasing at parse is simpler and loses the original casing, which HTTP permits.
+- **The read buffer.** Where leftover bytes past the header terminator live between parse stages,
+  given strings are immutable byte blocks. Likely a small buffered-reader type over `Connection`.
+- **What `http_serve` returns.** It loops forever in the acceptor task, so the question is what the
+  main idiom looks like alongside `scheduler_run`, and whether a bounded-request variant is needed
+  for tests only or is worth exposing.

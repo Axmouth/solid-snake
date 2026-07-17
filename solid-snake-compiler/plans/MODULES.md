@@ -90,6 +90,32 @@ layer would buy separate caching of compiled modules, not parallelism, and is wo
 only if measured compile times demand it. Nothing in flattening forecloses it: the seam sits
 exactly where the id tables freeze after collection.
 
+### Collisions under the flat namespace
+
+What happens when two included modules both define `derp`: a hard compile error, never shadowing
+or last-one-wins. The declaration collectors already reject duplicates, the merge happens before
+collection, and the span's `SourceId` lets the error name both definition sites by file and line.
+This covers every pairing the same way: user against module, module against module, module
+against prelude, including collisions through a module the program never directly imported, since
+wholesale inclusion puts every transitive name in the one namespace.
+
+That last case is the flat model's real wart: two modules cannot even share a private helper
+name. It is acceptable for v1 because the registry is closed, compiler-embedded std code only, so
+we author both sides of every possible module collision and a test can assert the whole std
+namespace is collision-free as a suite invariant. Users collide only their own names against std,
+which the attributed error makes obvious and locally fixable. Public std names carry their module
+flavor (`http_serve`) and internals take the underscore convention, discipline that is not wasted
+later since public names must stay unique across std forever anyway or the namespacing transition
+would break programs.
+
+When namespacing lands, the flat rule is replaced by per-file visibility sets over one global
+symbol table: every declaration gets a symbol id regardless of name, each file resolves names
+through its own set (own declarations, imports' public names, the prelude), two modules may then
+both define `derp`, a file importing both gets an ambiguity error at the use site rather than at
+inclusion, and module privates stop occupying any shared space at all. Per-file resolution needs
+to know which file each node came from, which the span's `SourceId` already answers, so the
+source-identity work is also the first brick of namespacing.
+
 ### Visibility versus inclusion
 
 Refined imports (`from std.http import Request`, or compiling only what a program uses) look like

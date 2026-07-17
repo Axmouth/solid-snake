@@ -1,6 +1,6 @@
 # Static imports: assessment and design
 
-**Status: ASSESSED, design chosen, not yet built.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
+**Status: IN BUILD. Step 1 (source identity) is DONE; import syntax and resolution are next.** This is Step 0 of the HTTP arc (`plans/HTTP.md`)
 and the seed of standard library assembly. It fixes how `import std.http` should work, what
 "correctly" demands from the compiler, and the order to build it in. Meant to be read cold.
 

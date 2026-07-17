@@ -75,6 +75,48 @@ than invisible. `Arc` over `Rc` for the registry entries because the clone count
 not per span, so the atomic cost is nil, and it stays neutral to future parallel compilation and
 the WASM host.
 
+### The compilation model: keep flattening, and why
+
+Whether to keep combining everything into one AST deserves an explicit answer, because per-module
+compilation units with a link step (lower each module against symbolic references, then a resolve
+pass patching function and descriptor ids before optimization) is the road most compilers
+eventually walk. The answer for now is to keep flattening, for a structural reason rather than
+laziness: the natural parallelism unit here is the function, not the module. The pipeline is
+already two-phase, cheap serial declaration collection followed by expensive per-body lowering,
+and once global ids are assigned, function bodies lower independently of each other. Parallel
+lowering therefore needs no module boundary at all, just a worker pool over function bodies and a
+shared deduplicated worklist for monomorphization instances discovered mid-lowering. A relocation
+layer would buy separate caching of compiled modules, not parallelism, and is worth revisiting
+only if measured compile times demand it. Nothing in flattening forecloses it: the seam sits
+exactly where the id tables freeze after collection.
+
+### Visibility versus inclusion
+
+Refined imports (`from std.http import Request`, or compiling only what a program uses) look like
+one feature and are two. What names a file can see is a name-resolution feature, and when it
+arrives it should be per-file visibility sets filtering one global symbol table, never per-module
+scopes holding foreign AST. What code gets compiled is a reachability question, and import lists
+are the wrong pruning mechanism for it anyway: a library function legitimately calls helpers its
+importer never named. The correct split, which this design leaves open: inclusion stays wholesale
+at the AST level, and a reachability pass at lowering time walks the call graph from main and
+lowers only what is reached. Generic functions already behave exactly this way (instances lower
+only when used), so the pass extends an existing behavior to non-generic functions rather than
+inventing a mechanism, and it pays off even for wholesale imports of a large module. With that in
+place, selective import syntax becomes a pure visibility feature whenever namespacing lands.
+
+### Why provenance lives in the span, not in a context
+
+An alternative to the `SourceId` field: thread a context carrying the current file down the
+passes, consulted when constructing errors. Rejected because a context tracks the processing
+position while attribution needs the provenance of the datum, and the two part ways constantly:
+method hoisting relocates bodies before any pass runs, constant folding copies and merges spans
+across statements, desugaring fabricates nodes around moved ones. Context-carried provenance must
+be maintained through every such motion and misattributes silently when one site forgets, the
+same failure class as the rejected offset scheme. A field in the span survives arbitrary code
+motion because copying the data copies the attribution. The one place a passed-down handle is
+right is rendering, where the registry is handed to the reporter to resolve ids into names and
+text.
+
 ### Module registry and resolution
 
 Standard modules live as `.ss` files in the compiler tree (`src/std/http.ss`), embedded at build

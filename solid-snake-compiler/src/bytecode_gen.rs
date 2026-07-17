@@ -885,13 +885,27 @@ fn lower_body(
                 | Builtin::TcpAccept
                 | Builtin::TcpRecv
                 | Builtin::TcpSend
-                | Builtin::TcpClose => {
+                | Builtin::TcpClose
+                | Builtin::CtxNew
+                | Builtin::CtxSwitch
+                | Builtin::CtxLive
+                | Builtin::GlobalSet
+                | Builtin::GlobalGet
+                | Builtin::GlobalGetList
+                | Builtin::GlobalSetList => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
                         instructions.extend_from_slice(&instrs);
                         instructions
                             .push(UnprocessedInstruction::MoveU64(((i as u8 + 1).into(), reg.into())));
+                        // Builtins borrow their arguments, except spawn: the new task owns its
+                        // reference arguments (its own return-path drops release them), so they
+                        // get the same extra reference an ordinary call's arguments do. Argument
+                        // zero is the function id, never a reference.
+                        if *builtin == Builtin::CtxNew && i > 0 {
+                            emit_retain(arg.typ(), reg, &mut instructions);
+                        }
                     }
                     let func = match builtin {
                         Builtin::ReadLine => BuiltinFn::ReadLine,
@@ -930,6 +944,13 @@ fn lower_body(
                         Builtin::TcpRecv => BuiltinFn::TcpRecv,
                         Builtin::TcpSend => BuiltinFn::TcpSend,
                         Builtin::TcpClose => BuiltinFn::TcpClose,
+                        Builtin::CtxNew => BuiltinFn::CtxNew,
+                        Builtin::CtxSwitch => BuiltinFn::CtxSwitch,
+                        Builtin::CtxLive => BuiltinFn::CtxLive,
+                        Builtin::GlobalSet => BuiltinFn::GlobalSet,
+                        Builtin::GlobalGet => BuiltinFn::GlobalGet,
+                        Builtin::GlobalGetList => BuiltinFn::GlobalGetList,
+                        Builtin::GlobalSetList => BuiltinFn::GlobalSetList,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -2303,6 +2324,108 @@ mod codegen_tests {
             other => panic!("unexpected network: {other:?}"),
         }
         assert_eq!(vm.handles().live_count(), 0, "sockets and ops all closed");
+    }
+
+    #[test]
+    fn spawned_tasks_run_in_spawn_order() {
+        // Two spawned tasks queue before the scheduler starts (lazy state), then run to
+        // completion in order, and main resumes after the queue drains.
+        let (vm, out) = run_src(
+            "def shout(tag: String, n: Int):\n    print(tag, n)\n\nspawn shout(\"a\", 1)\nspawn shout(\"b\", 2)\nprint(\"before\")\nscheduler_run()\nprint(\"after\")\n",
+        );
+        assert_eq!(out, "before\na 1\nb 2\nafter\n");
+        assert_eq!(vm.handles().live_count(), 0, "finished contexts leave no handles");
+    }
+
+    #[test]
+    fn task_parks_at_pending_io_and_another_runs() {
+        // The colorless seam under a scheduler: the reader's read pends, so it parks and the
+        // compute task finishes first, then the reader resumes with its data. Same source, no
+        // callbacks, no state machine.
+        let (vm, out) = run_src_with_files_pending(
+            "def reader():\n    print(\"reader: start\")\n    let content = read_file(\"f.txt\").unwrap_or(\"?\")\n    print(\"reader:\", content)\n\ndef counter():\n    print(\"counter: done\")\n\nspawn reader()\nspawn counter()\nscheduler_run()\nprint(\"main: done\")\n",
+            &[("f.txt", "data")],
+            1,
+        );
+        assert_eq!(
+            out,
+            "reader: start\ncounter: done\nreader: data\nmain: done\n"
+        );
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn spawned_tasks_leave_heap_and_handles_clean() {
+        // Two waves of thirty tasks, each owning a reference argument. Thirty tasks queued
+        // up-front legitimately hold thirty live arguments at once, so the peak section count is
+        // real, but the second wave must reuse the first wave's slots: growth across waves is the
+        // leak signal (`heap_section_count` measures peak slots, freed ones included).
+        let (vm, out) = run_src(
+            "def eat(s: String):\n    let local = s + \"!\"\n\ndef wave():\n    let i = 0\n    while i < 30:\n        spawn eat(\"x\" + str(i))\n        i = i + 1\n    scheduler_run()\n\nwave()\nlet peak = 0\nwave()\nprint(\"done\")\n",
+        );
+        assert_eq!(out, "done\n");
+        assert!(
+            vm.heap_section_count() <= 75,
+            "expected the second wave to reuse the first wave's slots, peak {} sections",
+            vm.heap_section_count()
+        );
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn green_thread_server_serves_out_of_order() {
+        // The acceptance payoff: the spawn-per-connection server passes the same out-of-order
+        // proof as the hand-written event loop, with `serve` written as plain blocking-looking
+        // code. Connection A is accepted first but pends its request; B is ready and finishes
+        // first, shown by the sent log.
+        let src = r#"
+def serve(conn: Connection):
+    match conn.read(4096):
+        case Ok(request):
+            let parts = split(request, " ")
+            let path = "?"
+            if len(parts) >= 2:
+                path = parts[1]
+            conn.write("served " + path)
+        case Err(e):
+            print("read failed")
+    conn.close()
+
+def acceptor(server: Listener, count: Int):
+    let served = 0
+    while served < count:
+        match server.accept():
+            case Ok(conn):
+                spawn serve(conn)
+                served = served + 1
+            case Err(e):
+                served = count
+    server.close()
+
+match listen(0):
+    case Ok(server):
+        spawn acceptor(server, 2)
+        scheduler_run()
+        print("all served")
+    case Err(e):
+        print("no network")
+"#;
+        let (vm, out) = run_src_with_io(
+            src,
+            &[],
+            0,
+            &[("GET /slow HTTP/1.0\r\n\r\n", 3), ("GET /fast HTTP/1.0\r\n\r\n", 0)],
+        );
+        assert_eq!(out, "all served\n");
+        match vm.network() {
+            Network::Virtual(net) => {
+                assert_eq!(net.sent.len(), 2);
+                assert_eq!(String::from_utf8_lossy(&net.sent[0]), "served /fast");
+                assert_eq!(String::from_utf8_lossy(&net.sent[1]), "served /slow");
+            }
+            other => panic!("unexpected network: {other:?}"),
+        }
+        assert_eq!(vm.handles().live_count(), 0);
     }
 
     #[test]

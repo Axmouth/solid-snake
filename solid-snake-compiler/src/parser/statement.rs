@@ -103,6 +103,7 @@ fn parse_statement(
                 }
             }
             Token::Return => parse_return_stmt(stream, ctx).map(Some),
+            Token::Spawn => parse_spawn_stmt(stream, ctx).map(Some),
             Token::Elif => Err(ParseError::new(
                 tok.span,
                 "Unexpected 'elif' header without matching 'if'",
@@ -797,6 +798,43 @@ fn parse_extend_def(
         span,
         statement_id,
     })
+}
+
+/// Parse `spawn name(args)`: the spawned callee must be a plain named call, since the function
+/// reference resolves at compile time.
+fn parse_spawn_stmt(
+    stream: &mut TokenStream<'_>,
+    ctx: &mut ParseContext,
+) -> ParseResult<ASTNodeContainer> {
+    let statement_id = ctx.next_id();
+    let start_span = stream.expect(&Token::Spawn)?;
+    let call = parse_expr(stream, ctx)?;
+    let end = call.span.end;
+    match call.kind {
+        ExprKind::Call { callee, args } => match callee.kind {
+            ExprKind::Variable(name) => Ok(ASTNodeContainer {
+                node: ASTNode::Spawn {
+                    function: name.name().to_string(),
+                    args,
+                },
+                span: Span {
+                    start: start_span.start,
+                    end,
+                    line: start_span.line,
+                    column: start_span.column,
+                },
+                statement_id,
+            }),
+            _ => Err(ParseError::new(
+                call.span,
+                "spawn takes a plain function call, `spawn f(args)`",
+            )),
+        },
+        _ => Err(ParseError::new(
+            call.span,
+            "spawn takes a function call, `spawn f(args)`",
+        )),
+    }
 }
 
 /// Parse `for <var> in <iterable>:` followed by an indented block.

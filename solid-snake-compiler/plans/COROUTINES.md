@@ -1,5 +1,17 @@
 # Coroutine infrastructure: the green-thread milestone
 
+**Status: BUILT.** All six acceptance criteria hold. The VM gained contexts in the handle table
+(`Context` kind, biased packing so no handle collides with the reserved main zero), `CtxNew`/
+`CtxSwitch`/`CtxLive`, global cells (plain and retaining reference cells with occupancy bits,
+since section zero is a legitimate heap id), and the return-to-zero completion rule. The scheduler
+is prelude code over the cells, state created lazily at first spawn so spawn order versus
+`scheduler_run` does not matter. `spawn f(args)` lowers to CtxNew (arguments retained, owned by
+the task) plus `__sched_enqueue`. The seam parks a task on its op and yields to zero when the
+thread belongs to a task (cell 4), and stays poll-one for main. `examples/web_server.ss` serves
+concurrently with `serve` unchanged, proven against real racing clients and by the scripted
+out-of-order test `green_thread_server_serves_out_of_order`. Two-wave spawn tests pin resource
+balance. The plan below was written before the build and stands as designed.
+
 The colorless concurrency payoff the I/O design has been building toward: tasks as saved execution
 contexts, a userland scheduler over the existing op substrate, and `spawn`. Read
 `plans/IO_DESIGN.md` first, especially "The wakeup path, precisely" and "The minimal VM footprint".

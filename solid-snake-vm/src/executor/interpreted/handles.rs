@@ -36,6 +36,10 @@ pub enum HandleKind {
     /// One I/O operation in flight: created when a call reports Pending, waited on by `poll`,
     /// consumed by the result fetch. The libuv request to the resource's handle.
     Op,
+    /// A coroutine context: a saved execution state (frame stack, stack top, program counter).
+    /// The neutral primitive under green threads. The reserved handle value 0 names the main
+    /// context and never lives in the table.
+    Context,
 }
 
 /// The backing state of a live handle. `RealFile` owns an OS file. The virtual variants back the
@@ -61,6 +65,18 @@ pub enum Resource {
     /// tests can assert what the program sent.
     VirtualConn { incoming: Vec<u8>, pos: usize, pend_next: u32, sent: Vec<u8> },
     Op(OpState),
+    /// A suspended coroutine. `None` while the context is the one running (its state lives in the
+    /// executor), `Some` while suspended. The executor's switch installs and stashes these.
+    Context(Option<SavedContext>),
+}
+
+/// A context's saved execution state. Owned data, which is the whole reason stackful coroutines
+/// are cheap on this VM: suspending is moving these three fields, not copying machine stacks.
+#[derive(Debug)]
+pub struct SavedContext {
+    pub frame_stack: Vec<crate::executor::interpreted::implimentation::CallFrame>,
+    pub stack_top: usize,
+    pub program_counter: usize,
 }
 
 /// One scripted inbound connection for the virtual network: what it will deliver when read, and
@@ -124,12 +140,18 @@ pub struct HandleTable {
 
 /// Pack a slot index and generation into the opaque Int language code holds. The generation sits
 /// in the upper bits, kept below the sign bit so the value stays a positive Int in the language.
+/// The index is stored plus one, so no real handle is ever zero: zero is the reserved main
+/// context, and the first table slot must not collide with it.
 fn pack(index: usize, generation: u32) -> i64 {
-    ((generation as i64) << 32) | index as i64
+    ((generation as i64) << 32) | (index as i64 + 1)
 }
 
+/// The inverse of `pack`. A zero low word (the main sentinel, or a forged zero) maps to an index
+/// no table has, so lookups fail recoverably.
 fn unpack(handle: i64) -> (usize, u32) {
-    ((handle & 0xFFFF_FFFF) as usize, (handle >> 32) as u32)
+    let low = (handle & 0xFFFF_FFFF) as usize;
+    let index = low.checked_sub(1).unwrap_or(usize::MAX);
+    (index, (handle >> 32) as u32)
 }
 
 impl HandleTable {

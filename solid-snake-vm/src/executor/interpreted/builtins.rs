@@ -53,6 +53,13 @@ pub fn dispatch_builtin(
         Some(BuiltinFn::TcpRecv) => builtin_tcp_recv(executor),
         Some(BuiltinFn::TcpSend) => builtin_tcp_send(executor),
         Some(BuiltinFn::TcpClose) => builtin_tcp_close(executor),
+        Some(BuiltinFn::CtxNew) => builtin_ctx_new(executor),
+        Some(BuiltinFn::CtxSwitch) => builtin_ctx_switch(executor),
+        Some(BuiltinFn::CtxLive) => builtin_ctx_live(executor),
+        Some(BuiltinFn::GlobalSet) => builtin_global_set(executor),
+        Some(BuiltinFn::GlobalGet) => builtin_global_get(executor),
+        Some(BuiltinFn::GlobalGetList) => builtin_global_get_retained(executor),
+        Some(BuiltinFn::GlobalSetList) => builtin_global_set_retained(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -958,6 +965,151 @@ fn builtin_tcp_close(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     };
     executor.last_status = status;
     executor.registers_mut().raw[0] = 0;
+    Ok(())
+}
+
+/// `ctx_new`: create a coroutine context entering the function whose id is in R1, its arguments
+/// seeded from R2 upward into the new context's R1.., returning the context handle in R0. The
+/// spawn lowering emits retains for reference arguments, and the task's own return-path drops
+/// release them, the same balance as an ordinary call.
+fn builtin_ctx_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::implimentation::{CallFrame, CONTEXT_INITIAL_FRAMES};
+    use super::handles::{HandleKind, Resource, SavedContext, IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let fn_id = executor.registers().raw[1] as usize;
+    let (entry, nparams) = match (
+        executor.function_entry(fn_id),
+        executor.function_meta(fn_id).map(|m| m.nparams as usize),
+    ) {
+        (Some(entry), Some(n)) if n + 2 <= crate::executor::interpreted::implimentation::MAX_REGISTERS => {
+            (entry, n)
+        }
+        _ => {
+            executor.last_status = IO_STATUS_OTHER;
+            executor.registers_mut().raw[0] = 0;
+            return Ok(());
+        }
+    };
+
+    let mut root = CallFrame::new();
+    {
+        let caller = executor.registers();
+        root.registers.raw[1..1 + nparams].copy_from_slice(&caller.raw[2..2 + nparams]);
+        root.registers.ptr[1..1 + nparams].copy_from_slice(&caller.ptr[2..2 + nparams]);
+    }
+    let mut frames = Vec::with_capacity(CONTEXT_INITIAL_FRAMES);
+    frames.push(root);
+    frames.resize(CONTEXT_INITIAL_FRAMES, CallFrame::new());
+
+    let saved = SavedContext {
+        frame_stack: frames,
+        stack_top: 0,
+        program_counter: entry,
+    };
+    let (_, handles) = executor.io_parts();
+    let handle = handles.insert(HandleKind::Context, Resource::Context(Some(saved)));
+    executor.last_status = IO_STATUS_OK;
+    executor.registers_mut().raw[0] = handle as u64;
+    Ok(())
+}
+
+/// `ctx_switch`: switch execution to the context in R1 (0 = main). On failure nothing is
+/// disturbed and execution continues here with an error status.
+fn builtin_ctx_switch(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::IO_STATUS_OK;
+
+    let target = executor.registers().raw[1] as i64;
+    let status = match executor.switch_context(target) {
+        Ok(()) => IO_STATUS_OK,
+        Err(code) => code,
+    };
+    executor.last_status = status;
+    // On a successful switch this writes R0 of the *resumed* context's current frame, which is
+    // the frame that made its own switch call and treats R0 as clobbered, like any call return.
+    executor.registers_mut().raw[0] = 0;
+    Ok(())
+}
+
+/// `ctx_live`: whether the context in R1 has not finished, as 0/1 in R0.
+fn builtin_ctx_live(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    let handle = executor.registers().raw[1] as i64;
+    let live = executor.handles().is_live(handle);
+    executor.registers_mut().raw[0] = live as u64;
+    Ok(())
+}
+
+/// `global_set`: write R2 into global cell R1. Cells are plain words and never own references.
+fn builtin_global_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let slot = executor.registers().raw[1] as usize;
+    let value = executor.registers().raw[2] as i64;
+    executor.last_status = if executor.set_global_cell(slot, value) {
+        IO_STATUS_OK
+    } else {
+        IO_STATUS_OTHER
+    };
+    executor.registers_mut().raw[0] = 0;
+    Ok(())
+}
+
+/// `global_get`: read global cell R1 into R0. Also dispatched for the List-typed prelude
+/// signature, which is a trusted cast over the same cell.
+fn builtin_global_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let slot = executor.registers().raw[1] as usize;
+    let (value, status) = match executor.global_cell(slot) {
+        Some(v) => (v, IO_STATUS_OK),
+        None => (0, IO_STATUS_OTHER),
+    };
+    executor.last_status = status;
+    executor.registers_mut().raw[0] = value as u64;
+    Ok(())
+}
+
+/// `global_set` for a reference: the cell retains what it stores and keeps it alive for the rest
+/// of the program. Single-init by design, so a cell can never silently drop or leak a previous
+/// referent it would have had to release blindly.
+fn builtin_global_set_retained(
+    executor: &mut VmInterpretedExecutor,
+) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::adjust_refcount;
+    use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let slot = executor.registers().raw[1] as usize;
+    let section = executor.registers().raw[2] as i64;
+    if slot < 64 && !executor.global_ref_occupied(slot) && executor.global_cell(slot).is_some() {
+        adjust_refcount(executor, section as usize, 1)?;
+        executor.set_global_cell(slot, section);
+        executor.mark_global_ref(slot);
+        executor.last_status = IO_STATUS_OK;
+    } else {
+        executor.last_status = IO_STATUS_OTHER;
+    }
+    executor.registers_mut().raw[0] = 0;
+    Ok(())
+}
+
+/// `global_get` under a reference-typed compiler signature: the cell names a live heap section
+/// (the caller's keep-alive contract), and the returned value is a fresh reference, so the count
+/// goes up here and the caller's normal temp cleanup balances it.
+fn builtin_global_get_retained(
+    executor: &mut VmInterpretedExecutor,
+) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::adjust_refcount;
+    use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER};
+
+    let slot = executor.registers().raw[1] as usize;
+    if executor.global_ref_occupied(slot) {
+        let section = executor.global_cell(slot).unwrap_or(0);
+        adjust_refcount(executor, section as usize, 1)?;
+        executor.last_status = IO_STATUS_OK;
+        executor.registers_mut().raw[0] = section as u64;
+    } else {
+        executor.last_status = IO_STATUS_OTHER;
+        executor.registers_mut().raw[0] = 0;
+    }
     Ok(())
 }
 

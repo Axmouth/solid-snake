@@ -662,15 +662,14 @@ Deferred (additive, reuses the substrate, user code unchanged):
   state-machine transform is the colored path already rejected, and callbacks need first-class
   functions. So the ladder is: substrate proves the primitives, the PoC proves the reactor half,
   coroutines prove the seam, and only then does the `Scheduler` protocol name a real choice.
-- The context builtins (`__ctx_new`/`__ctx_switch`) land at the coroutine milestone, where the
-  scheduler consumes them immediately, not before: nothing earlier on the path needs them, and
-  primitives built ahead of any consumer calcify wrong. One early exception is worth its day: a
-  feasibility spike, a VM-level test that hand-builds two contexts and switches between them, no
-  compiler surface and no API commitment, purely to confirm a builtin can swap the live context on
-  the real dispatch path. Either answer is fine (the fallback is a single neutral SwitchContext
-  opcode), so the spike is optional de-risking, slotted before or alongside TCP.
-- The concurrency backend: a cooperative green-thread scheduler over `poll`, plus `spawn`. This is
-  where B's implicit surface fully lands. Nothing built now precludes it.
+- **DONE: the context builtins.** Built at the coroutine milestone as designed. The builtin-swap
+  question resolved cleanly: a builtin swaps the live context on the real dispatch path with no
+  opcode needed, because the loop pre-increments the counter, so a saved counter always resumes
+  just past its own switch call.
+- **DONE: the concurrency backend** (`plans/COROUTINES.md`). The cooperative green-thread
+  scheduler runs as prelude code over global cells, `spawn` is a compiler-lowered statement, and
+  the seam's yield branch is live. The web server serves concurrently with its I/O code unchanged,
+  which was the entire promise of this document.
 - A native thread pool under the capability for file offload.
 - io_uring or platform-specific fast paths.
 

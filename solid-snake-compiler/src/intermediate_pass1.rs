@@ -241,6 +241,16 @@ pub enum Builtin {
     TcpRecv,
     TcpSend,
     TcpClose,
+    /// Coroutine primitives and global cells (see `plans/COROUTINES.md`). `CtxNew` is produced
+    /// only by the `spawn` lowering (its first argument is the resolved function id), never bound
+    /// by name.
+    CtxNew,
+    CtxSwitch,
+    CtxLive,
+    GlobalSet,
+    GlobalGet,
+    GlobalGetList,
+    GlobalSetList,
 }
 
 impl Builtin {
@@ -291,6 +301,12 @@ impl Builtin {
             "tcp_recv" => Some(Builtin::TcpRecv),
             "tcp_send" => Some(Builtin::TcpSend),
             "tcp_close" => Some(Builtin::TcpClose),
+            "ctx_switch" => Some(Builtin::CtxSwitch),
+            "ctx_live" => Some(Builtin::CtxLive),
+            "global_set" => Some(Builtin::GlobalSet),
+            "global_get" => Some(Builtin::GlobalGet),
+            "global_get_list" => Some(Builtin::GlobalGetList),
+            "global_set_list" => Some(Builtin::GlobalSetList),
             _ => None,
         }
     }
@@ -334,6 +350,13 @@ impl Builtin {
             Builtin::TcpRecv => "__tcp_recv",
             Builtin::TcpSend => "__tcp_send",
             Builtin::TcpClose => "__tcp_close",
+            Builtin::CtxNew => "<spawn>",
+            Builtin::CtxSwitch => "__ctx_switch",
+            Builtin::CtxLive => "__ctx_live",
+            Builtin::GlobalSet => "__global_set",
+            Builtin::GlobalGet => "__global_get",
+            Builtin::GlobalGetList => "__global_get_list",
+            Builtin::GlobalSetList => "__global_set_list",
         }
     }
 
@@ -372,6 +395,13 @@ impl Builtin {
             Builtin::TcpRecv => Some(2),
             Builtin::TcpSend => Some(2),
             Builtin::TcpClose => Some(1),
+            Builtin::CtxNew => None,
+            Builtin::CtxSwitch => Some(1),
+            Builtin::CtxLive => Some(1),
+            Builtin::GlobalSet => Some(2),
+            Builtin::GlobalGet => Some(1),
+            Builtin::GlobalGetList => Some(1),
+            Builtin::GlobalSetList => Some(2),
         }
     }
 
@@ -406,6 +436,12 @@ impl Builtin {
             Builtin::FileRead | Builtin::TcpRecv => Some(IntermediateType::String),
             Builtin::OpResultStr => Some(IntermediateType::String),
             Builtin::TcpClose => None,
+            Builtin::CtxNew | Builtin::GlobalGet => Some(IntermediateType::Int),
+            Builtin::CtxLive => Some(IntermediateType::Boolean),
+            Builtin::CtxSwitch | Builtin::GlobalSet | Builtin::GlobalSetList => None,
+            Builtin::GlobalGetList => Some(IntermediateType::List {
+                inner: Box::new(IntermediateType::Int),
+            }),
             Builtin::FileClose => None,
             Builtin::FileExists => Some(IntermediateType::Boolean),
         }
@@ -5593,6 +5629,12 @@ pub fn create_scopes_map_ast(
                 let link = def_link_name(ctx, name, params);
                 lower_function_unit(ctx, &link, params, ret, body, node_c.statement_id);
             }
+            ASTNode::Spawn { function, args } => {
+                for a in args {
+                    create_scopes_map_expr(a, ctx, node_c.statement_id);
+                }
+                lower_spawn(function, args, ctx, node_c.span, node_c.statement_id);
+            }
             ASTNode::Return(value) => match value {
                 Some(expr) => {
                     create_scopes_map_expr(expr, ctx, node_c.statement_id);
@@ -6275,6 +6317,119 @@ pub fn create_scopes_map_ast(
         ctx.ir_output.extend_from_slice(&drop_instructions);
     }
     ctx.current_repeat = saved_repeat;
+}
+
+/// Lower `spawn f(args)`: resolve `f` to a concrete function at compile time (there are no
+/// first-class functions), create the context with `CtxNew` (function id first, then the task's
+/// arguments, retained by codegen since the task owns them), and hand the handle to the prelude
+/// scheduler with an ordinary call to `__sched_enqueue`.
+fn lower_spawn(
+    function: &str,
+    args: &[Expr],
+    ctx: &mut AnalysisContext,
+    span: Span,
+    statement_id: usize,
+) {
+    if args.len() > 6 {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!("spawn of '{function}' has {} arguments, at most 6 are supported", args.len()),
+            span,
+        ));
+        return;
+    }
+
+    // Resolve the callee the way a call site would: exact overload on the argument types, or the
+    // plain name. Generic templates and methods are not spawnable yet.
+    let arg_types: Vec<IntermediateType> =
+        args.iter().map(|a| infer_expr_type(a, ctx)).collect();
+    let link = ctx
+        .overloads
+        .get(function)
+        .and_then(|es| es.iter().find(|e| e.params == arg_types))
+        .map(|e| e.link.clone())
+        .unwrap_or_else(|| function.to_string());
+    let Some(sig) = ctx.function_table.get(&link).cloned() else {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!("spawn requires a concrete function, and '{function}' matching these argument types was not found"),
+            span,
+        ));
+        return;
+    };
+    if sig.params.len() != args.len() {
+        ctx.errors.push_error(CompileError::unexpected_error(
+            format!(
+                "'{function}' takes {} argument(s), spawn passes {}",
+                sig.params.len(),
+                args.len()
+            ),
+            span,
+        ));
+        return;
+    }
+
+    // The function id as a plain Int operand for CtxNew.
+    let id_temp = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    ctx.ir_output.push(IRInstruction {
+        kind: IRStmt::Assign {
+            target: id_temp.clone(),
+            value: IRExpr::Int(sig.id.raw() as i64),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    // The task's arguments, typed by the callee's parameters.
+    let mut builtin_args = vec![id_temp.clone()];
+    let mut temp_args = Vec::new();
+    for (arg, param_ty) in args.iter().zip(sig.params.iter()) {
+        let (temp, _) = fresh_temp_var(arg, ctx, Some(param_ty));
+        ctx.set_scope_id(temp.id(), ctx.current_scope);
+        match flatten_expr_to_var(arg, ctx, temp, Some(param_ty), statement_id) {
+            Ok((arg_var, mut instrs)) => {
+                ctx.ir_output.append(&mut instrs);
+                if arg_var.is_temp() {
+                    temp_args.push(arg_var.clone());
+                }
+                builtin_args.push(arg_var);
+            }
+            Err(e) => {
+                ctx.errors.push_error(e);
+                return;
+            }
+        }
+    }
+
+    let ctx_temp = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    ctx.ir_output.push(IRInstruction {
+        kind: IRStmt::CallBuiltin {
+            builtin: Builtin::CtxNew,
+            args: builtin_args,
+            dest: Some(ctx_temp.clone()),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+    // The construction references are released here. The task keeps its own (the CtxNew codegen
+    // retained one per reference argument), balanced by the task's return-path drops.
+    for t in temp_args {
+        ctx.ir_output
+            .push(IRInstruction::drop(t, span, statement_id, ctx.current_scope));
+    }
+
+    // Hand the context to the scheduler.
+    let done_temp = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    ctx.ir_output.push(IRInstruction {
+        kind: IRStmt::Call {
+            function_name: "__sched_enqueue".to_string(),
+            args: vec![ctx_temp],
+            dest: done_temp,
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
 }
 
 pub fn create_scopes_map_expr(expr: &Expr, ctx: &mut AnalysisContext, statement_id: usize) {

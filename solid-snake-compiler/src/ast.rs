@@ -683,6 +683,10 @@ pub enum ASTNode {
         is_stub: bool,
     },
     Return(Option<Expr>),
+    /// `spawn f(args)`: create a coroutine running `f` and hand it to the scheduler. The function
+    /// reference resolves at compile time (no first-class functions yet), so this is a statement
+    /// form the compiler lowers, not a call to a value.
+    Spawn { function: String, args: Vec<Expr> },
     Continue,
     Break,
     Comment(String),
@@ -951,6 +955,10 @@ impl ASTNode {
                     "{}{}def {}{}({}){}:\n{}",
                     decoration, indentation, name, generics, params, ret, body_text
                 )
+            }
+            ASTNode::Spawn { function, args } => {
+                let rendered = args.iter().map(|a| a.pretty()).collect::<Vec<_>>().join(", ");
+                format!("{}spawn {}({})", indentation, function, rendered)
             }
             ASTNode::Return(Some(expr)) => format!("{}return {}", indentation, expr.pretty()),
             ASTNode::Return(None) => format!("{}return", indentation),

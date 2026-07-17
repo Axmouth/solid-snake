@@ -151,6 +151,28 @@ pub enum BuiltinFn {
     /// Close the listener or connection in R1, deregistering it from the poller and killing the
     /// handle forever. Fallible on a stale handle. R0 is 0.
     TcpClose = 40,
+    /// Create a coroutine context entering the function whose id is in R1, with that function's
+    /// arguments seeded from R2 upward, returning the context handle in R0. The context does not
+    /// run until switched to. Fallible on a bad function id or too many parameters.
+    CtxNew = 41,
+    /// Switch execution to the context in R1 (0 = main). Both sides resume just after their own
+    /// switch call. Fallible on a stale, running, or self target, with nothing disturbed.
+    CtxSwitch = 42,
+    /// Whether the context in R1 is still live (not finished), as 0/1 in R0. Total.
+    CtxLive = 43,
+    /// Write R2 into global cell R1. Cells are plain words for prelude-level singletons and never
+    /// own references. Fallible on a bad slot.
+    GlobalSet = 44,
+    /// Read global cell R1 into R0. Fallible on a bad slot.
+    GlobalGet = 45,
+    /// GlobalGet under a List-typed compiler signature, so the prelude can name a stored list
+    /// again. Retains, so the returned reference balances normal cleanup. Trusted,
+    /// prelude-internal.
+    GlobalGetList = 46,
+    /// Store the list in R2 into global cell R1, retaining it so the cell itself keeps it alive
+    /// for the rest of the program. Single-init: fails if the cell is already nonzero, so a cell
+    /// never silently leaks or drops what it held. Trusted, prelude-internal.
+    GlobalSetList = 47,
 }
 
 impl BuiltinFn {

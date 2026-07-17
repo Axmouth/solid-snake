@@ -159,6 +159,11 @@ pub fn funcreturn(
     _: ReturnArgs,
 ) -> Result<(), VmExecutionError> {
     if executor.stack_top == 0 {
+        // A coroutine context's root function returned: the task is finished, control goes home
+        // to context zero. Main underflowing stays the error it always was.
+        if executor.current_ctx != 0 {
+            return executor.finish_current_context();
+        }
         return Err(VmExecutionError::StackUnderflow);
     }
 

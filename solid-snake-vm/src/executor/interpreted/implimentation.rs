@@ -1,4 +1,4 @@
-use super::handles::{FileSystem, HandleTable, Network};
+use super::handles::{FileSystem, HandleKind, HandleTable, Network, Resource, SavedContext};
 use super::opcode_decoder::RegisterValue;
 use crate::executor::ext::{VmExecutionError, VmExecutorExt};
 use crate::opcodes::{DecodedInstruction, OpCode};
@@ -11,6 +11,14 @@ use crate::opcodes::{DecodedInstruction, OpCode};
 /// modest deliberately: at 2^16 it reserved ~128 MiB up front, which is wasteful natively and
 /// prohibitive in a browser tab.
 pub const INITIAL_FRAMES_CAPACITY: usize = 1024;
+
+/// How many global cells exist. Small and fixed: cells are a thin primitive for prelude-level
+/// singletons, not a general global-variable story.
+pub const GLOBAL_CELLS: usize = 64;
+
+/// How many frames a fresh coroutine context starts with. Deliberately small (a task is cheap),
+/// the on-demand growth in `callfn` extends deep tasks.
+pub const CONTEXT_INITIAL_FRAMES: usize = 8;
 
 pub trait VmMemorySectionExt {
     fn is_empty(&self) -> bool;
@@ -484,6 +492,18 @@ pub struct VmInterpretedExecutor {
     /// The network capability behind the socket builtins. Denied by default, and the wasm build
     /// has no other option, so the browser never has sockets.
     network: Network,
+    /// Which coroutine context is running. Zero is main (the scheduler's home, never in the
+    /// table), anything else is a Context handle.
+    pub current_ctx: i64,
+    /// Main's execution state while another context runs.
+    main_stash: Option<SavedContext>,
+    /// Global cells: plain word storage for prelude-level singletons such as the scheduler's
+    /// lists. A plain cell never owns what it names. A reference cell (stored through the
+    /// retaining setter) owns one count of its referent for the rest of the program, and its
+    /// occupancy is tracked in `global_ref_bits`, since zero is a legitimate heap section id and
+    /// cannot double as an emptiness sentinel.
+    globals: Vec<i64>,
+    global_ref_bits: u64,
     /// The host-side handle table: what each I/O handle denotes and whether it is still valid.
     /// See `handles.rs` for why validity lives beneath everything a program can reach.
     handles: HandleTable,
@@ -514,6 +534,10 @@ impl VmInterpretedExecutor {
             input: InputSource::Empty,
             filesystem: FileSystem::Denied,
             network: Network::Denied,
+            current_ctx: 0,
+            main_stash: None,
+            globals: vec![0; GLOBAL_CELLS],
+            global_ref_bits: 0,
             handles: HandleTable::default(),
             program: Vec::new(),
         }
@@ -573,6 +597,99 @@ impl VmInterpretedExecutor {
     /// builtins and the poller.
     pub fn net_parts(&mut self) -> (&mut Network, &mut HandleTable) {
         (&mut self.network, &mut self.handles)
+    }
+
+    pub fn global_cell(&self, slot: usize) -> Option<i64> {
+        self.globals.get(slot).copied()
+    }
+
+    pub fn set_global_cell(&mut self, slot: usize, value: i64) -> bool {
+        match self.globals.get_mut(slot) {
+            Some(cell) => {
+                *cell = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a reference was stored into this cell through the retaining setter.
+    pub fn global_ref_occupied(&self, slot: usize) -> bool {
+        slot < 64 && (self.global_ref_bits >> slot) & 1 == 1
+    }
+
+    pub fn mark_global_ref(&mut self, slot: usize) {
+        if slot < 64 {
+            self.global_ref_bits |= 1 << slot;
+        }
+    }
+
+    /// Switch execution to another context: stash the running state (into the main slot for
+    /// context zero, into the table otherwise), install the target's saved state, and record the
+    /// new current. The program counter already points past the switch call when a builtin runs,
+    /// so both sides resume exactly after their own switch. Fails recoverably on a stale target,
+    /// a switch to the running context, or table corruption, with nothing disturbed.
+    pub fn switch_context(&mut self, target: i64) -> Result<(), i64> {
+        use super::handles::IO_STATUS_OTHER;
+
+        if target == self.current_ctx {
+            return Err(IO_STATUS_OTHER);
+        }
+        // Validate the outgoing slot before taking anything, so failure leaves state intact.
+        if self.current_ctx != 0 {
+            match self.handles.get_mut(self.current_ctx, HandleKind::Context) {
+                Ok(Resource::Context(slot)) if slot.is_none() => {}
+                _ => return Err(IO_STATUS_OTHER),
+            }
+        }
+        let incoming = if target == 0 {
+            self.main_stash.take().ok_or(IO_STATUS_OTHER)?
+        } else {
+            match self.handles.get_mut(target, HandleKind::Context) {
+                Ok(Resource::Context(slot)) => slot.take().ok_or(IO_STATUS_OTHER)?,
+                _ => return Err(IO_STATUS_OTHER),
+            }
+        };
+
+        let outgoing = SavedContext {
+            frame_stack: std::mem::take(&mut self.frame_stack),
+            stack_top: self.stack_top,
+            program_counter: self.program_counter,
+        };
+        if self.current_ctx == 0 {
+            self.main_stash = Some(outgoing);
+        } else if let Ok(Resource::Context(slot)) =
+            self.handles.get_mut(self.current_ctx, HandleKind::Context)
+        {
+            *slot = Some(outgoing);
+        }
+
+        self.frame_stack = incoming.frame_stack;
+        self.stack_top = incoming.stack_top;
+        self.program_counter = incoming.program_counter;
+        self.current_ctx = target;
+        Ok(())
+    }
+
+    /// A context's root function returned: the task is done. Its handle dies (generation bump),
+    /// its frames drop (the root's own return-path drops already released everything they held),
+    /// and control returns to context zero, resuming main right after whichever switch last gave
+    /// this task the thread.
+    pub fn finish_current_context(&mut self) -> Result<(), VmExecutionError> {
+        let finished = self.current_ctx;
+        if finished == 0 {
+            return Err(VmExecutionError::StackUnderflow);
+        }
+        let _ = self.handles.remove(finished, HandleKind::Context);
+        let main = self
+            .main_stash
+            .take()
+            .ok_or(VmExecutionError::StackUnderflow)?;
+        self.frame_stack = main.frame_stack;
+        self.stack_top = main.stack_top;
+        self.program_counter = main.program_counter;
+        self.current_ctx = 0;
+        Ok(())
     }
 
     /// Run a function to completion from inside another instruction, used to invoke a `Delete`

@@ -1,5 +1,5 @@
-# A single-connection HTTP server: bind, accept one connection at a time, read the request, serve
-# the requested file from the working directory, respond, close, repeat. Run it with the CLI:
+# A concurrent HTTP server on green threads: every connection is served by its own task, on one
+# thread, with no callbacks and no async keywords. Run it with the CLI:
 #
 #   cargo run -p solid-snake-compiler -- examples/web_server.ss
 #   curl http://127.0.0.1:18080/README.md
@@ -39,14 +39,22 @@ def serve(conn: Connection):
             print("read failed")
     conn.close()
 
+# The accept loop runs as a task so its blocking-looking accept parks in the scheduler rather
+# than the kernel, and every connection gets its own task. `serve` is unchanged from the
+# single-connection version: that is the colorless promise, concurrency arrived and no I/O code
+# was rewritten.
+def acceptor(server: Listener):
+    while true:
+        match server.accept():
+            case Ok(conn):
+                spawn serve(conn)
+            case Err(e):
+                print("accept failed")
+
 match listen(18080):
     case Ok(server):
         print("serving on http://127.0.0.1:18080")
-        while true:
-            match server.accept():
-                case Ok(conn):
-                    serve(conn)
-                case Err(e):
-                    print("accept failed")
+        spawn acceptor(server)
+        scheduler_run()
     case Err(e):
         print("cannot bind: no network capability")

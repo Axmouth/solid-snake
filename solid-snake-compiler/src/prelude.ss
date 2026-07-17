@@ -123,6 +123,39 @@ def __tcp_send(conn: Int, data: String) -> Int:
 def __tcp_close(handle: Int):
     ...
 
+# Coroutine primitives: a context is a saved execution state, handle 0 is main. Switching resumes
+# the target right after its own last switch. These are the whole VM surface under green threads;
+# the scheduler below is ordinary code. `spawn f(args)` is compiler-lowered to context creation
+# plus `__sched_enqueue`.
+@intrinsic.builtin("ctx_switch")
+def __ctx_switch(ctx: Int):
+    ...
+
+@intrinsic.builtin("ctx_live")
+def __ctx_live(ctx: Int) -> Bool:
+    ...
+
+# Global cells: plain word storage for prelude-level singletons. A cell never owns what it names,
+# so the owner must keep it alive through an ordinary binding (the scheduler's locals below).
+@intrinsic.builtin("global_set")
+def __global_set(slot: Int, value: Int):
+    ...
+
+@intrinsic.builtin("global_get")
+def __global_get(slot: Int) -> Int:
+    ...
+
+# Reading a cell that names a list, as a list again. Retains, so the returned reference balances
+# the caller's normal cleanup. Trusted, prelude-internal.
+@intrinsic.builtin("global_get_list")
+def __global_get_list(slot: Int) -> List[Int]:
+    ...
+
+# Storing a list into a cell: the cell retains it for the rest of the program. Single-init.
+@intrinsic.builtin("global_set_list")
+def __global_set_list(slot: Int, xs: List[Int]):
+    ...
+
 # An iterator yields a sequence of values of its element type. `for x in e` calls `e.iter()` for a
 # fresh iterator, then loops on `has_next`/`next`. A conforming type names its element in the
 # reference: `type Range(Iterator[Int])`, `type ArrayIter[T](Iterator[T])`.
@@ -328,13 +361,79 @@ def io_error(context: String) -> Error:
         return PermissionDenied
     return Invalid(context)
 
-# The runtime seam: what Pending means. Today it kernel-parks until this one op completes
-# (poll-one). A scheduler later replaces this reaction with yield-to-scheduler, and nothing above
-# it changes.
+# The cooperative scheduler. Cell layout: 0 = initialized flag, 1 = ready list, 2 = parked ops,
+# 3 = parked contexts (parallel to 2), 4 = the running task's context handle (0 when the thread
+# belongs to main). The cells own the lists (the retaining store), so the state exists from the
+# first spawn onward regardless of when scheduler_run is called.
+
+# Create the scheduler state once, lazily, so spawns before scheduler_run are queued, not lost.
+def __sched_ensure():
+    if __global_get(0) == 0:
+        let ready: List[Int] = list()
+        let parked_ops: List[Int] = list()
+        let parked_ctxs: List[Int] = list()
+        __global_set_list(1, ready)
+        __global_set_list(2, parked_ops)
+        __global_set_list(3, parked_ctxs)
+        __global_set(4, 0)
+        __global_set(0, 1)
+
+# Hand a spawned context to the scheduler. It runs when scheduler_run drains the queue.
+def __sched_enqueue(ctx: Int):
+    __sched_ensure()
+    let ready = __global_get_list(1)
+    push(ready, ctx)
+
+# Run tasks until none are ready and none are parked. The loop is the reactor: resume ready tasks,
+# and when everything is waiting, park in one __poll over every parked op and wake the task whose
+# op completed. Runs in main (context 0), which is why yielding is switching to 0. Cell 4 marks
+# whose thread it is, so the seam parks tasks and lets main's own I/O keep poll-one behavior.
+def scheduler_run():
+    __sched_ensure()
+    let ready = __global_get_list(1)
+    let parked_ops = __global_get_list(2)
+    let parked_ctxs = __global_get_list(3)
+    let running = true
+    while running:
+        if len(ready) > 0:
+            let ctx = ready[0]
+            let last = len(ready) - 1
+            set(ready, 0, ready[last])
+            pop(ready)
+            __global_set(4, ctx)
+            __ctx_switch(ctx)
+            __global_set(4, 0)
+        else:
+            if len(parked_ops) == 0:
+                running = false
+            else:
+                let idx = __poll(parked_ops, 0 - 1)
+                if __status() != 0:
+                    running = false
+                else:
+                    let woken = parked_ctxs[idx]
+                    let last = len(parked_ops) - 1
+                    set(parked_ops, idx, parked_ops[last])
+                    set(parked_ctxs, idx, parked_ctxs[last])
+                    pop(parked_ops)
+                    pop(parked_ctxs)
+                    push(ready, woken)
+
+# The runtime seam: what Pending means. Without a scheduler it kernel-parks until this one op
+# completes (poll-one), exactly the pre-coroutine behavior. With one active, the current task
+# parks on its op and yields, and the scheduler resumes it when the op completes. Callers never
+# change, which is the colorless promise kept.
 def wait_op(op: Int):
-    let ops: List[Int] = list()
-    push(ops, op)
-    let ready = __poll(ops, 0 - 1)
+    if __global_get(4) != 0:
+        let parked_ops = __global_get_list(2)
+        let parked_ctxs = __global_get_list(3)
+        push(parked_ops, op)
+        push(parked_ctxs, __global_get(4))
+        __ctx_switch(0)
+    else:
+        let ops: List[Int] = list()
+        push(ops, op)
+        let ready = __poll(ops, 0 - 1)
 
 # An open file. Methods follow the completion contract of the I/O design: an operation completes
 # immediately with its value, or reports Pending and hands back an op handle to wait on and fetch.

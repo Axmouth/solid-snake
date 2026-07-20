@@ -175,6 +175,48 @@ adversarial byte-at-a-time delivery. Recorded as a real limit; the fix (resume t
 search from where the last scan left off, and a buffer that appends without full recopy) waits on
 a mutable byte-buffer type, tracked with the keep-alive follow-up.
 
+## Hello-world performance assessment (informal, live)
+
+A minimal `Hello, World!` server measured live over real sockets. Not a committed test (numbers
+are machine-dependent), but the decomposition is the useful part. All responses verified correct.
+
+Where the time goes, per request (loopback, one connection per request since v1 is Connection:
+close):
+
+- **Server CPU: under 5us/request.** Measured from `/proc/<pid>/stat`: 2000 requests consumed
+  less than one 10ms clock tick of server CPU. The interpreter is not the bottleneck.
+- **TCP connect: ~21us** (connect-only round trip to the server).
+- **Syscall time: ~30us/request** (strace: ~8 syscalls per request, two accept4 with one EAGAIN,
+  fcntl, two epoll_ctl for register+deregister, recvfrom, sendto, close).
+- **Full request round trip: ~280us p50.** The gap above the measured pieces is cross-process
+  scheduler and wakeup latency: the client and server are separate processes, and each request
+  is a ping-pong (connect, request to response) whose latency is dominated by the OS scheduling
+  the two processes back and forth, not by any work either does.
+
+Throughput: ~3300 req/s from a sequential raw-socket client, ~3800 req/s from eight concurrent
+client processes. Concurrency barely raises it because the server is single-threaded: every
+connection is serviced on one OS thread, so the ~266us of per-request latency-bound work is the
+serialization point. (An earlier 925 req/s figure with 16 Python threads was the Python GIL
+starving the client, not the server; and an earlier ~1ms sequential figure was Python `urllib`
+per-call overhead, ~1230us, versus ~284us for a raw-socket client against the same server.)
+
+What this says about "is it slow": the server's own overhead is negligible. The per-request cost
+is TCP connection setup plus cross-process latency, both consequences of one connection per
+request. The two levers, in order:
+
+1. **Keep-alive** (recorded deferral): reusing a connection amortizes connect, both accept4, both
+   epoll_ctl, fcntl, and close across many requests, leaving ~2 syscalls (recvfrom, sendto) per
+   request and one cross-process round trip. This is the single largest win and the honest reason
+   v1 looks "slow" at connection-per-request. It waits on a mutable byte-buffer type (the parser's
+   O(n^2) buffer concat and terminator re-scan also want that type).
+2. **Multi-threaded scheduling**: the throughput ceiling (~3800 req/s) is one OS thread. Running
+   the green-thread scheduler on several OS threads (or a work-stealing runtime) would scale with
+   cores. A deeper architecture item, separate from the library.
+
+Minor server-side costs found and not worth fixing yet: accepted sockets do not set TCP_NODELAY
+(negligible for a single write then close), and mio issues a separate fcntl per accept rather than
+accept4 with SOCK_NONBLOCK.
+
 ## Hello-world throughput sanity check (informal, live)
 
 A minimal `Hello, World!` server (`Hello(Handler)` returning `http_ok`) measured live over real

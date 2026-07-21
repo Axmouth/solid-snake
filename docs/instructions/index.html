@@ -7639,26 +7639,31 @@
     },
     {
       "name": "StoreConstantArray",
-      "description": "Copies a constant string (identified by `const_id`) into a newly allocated, reference-counted heap section, storing the section index in `reg_ptr`. The section carries the shared object header followed by the content: [descriptor id u64][refcount u64][byte length u64][bytes], so it is managed by IncRef/DecRef like any other heap object. The refcount starts at 1.",
+      "description": "Copies the raw bytes of constant `const_id` into the heap section indexed by `reg_section`, starting at byte `offset`. Bytes only: it neither allocates nor writes any object header, so the constant is opaque bytes to this opcode and the machine holds no knowledge of what a string is. The caller allocates the section and writes any header it needs (for a string literal, the compiler emits an Allocate, the header stores, then this copy). This is the constant-pool-to-heap primitive.",
       "opcode": 1030,
-      "arg_bytes": 9,
+      "arg_bytes": 17,
       "args": [
         {
-          "name": "reg_ptr",
-          "description": "Register to store the resulting section index",
+          "name": "reg_section",
+          "description": "Register holding the target section index",
           "typ": "PtrRegister",
           "bytes": 1
         },
         {
+          "name": "offset",
+          "description": "Byte offset within the section to copy the constant's bytes to",
+          "typ": "U64",
+          "bytes": 8
+        },
+        {
           "name": "const_id",
-          "description": "Identifier of the constant string to store",
+          "description": "Identifier of the constant to copy",
           "typ": "U64",
           "bytes": 8
         }
       ],
       "tags": [
-        "Memory",
-        "Allocation"
+        "Memory"
       ]
     },
     {

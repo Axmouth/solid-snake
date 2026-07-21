@@ -123,12 +123,13 @@ impl_store_from_imm_with_offset!(StoreFromImmediateWithOffsetF64, f64);
 
 define_instruction!(
     StoreConstantArray,
-    "Copies a constant string (identified by `const_id`) into a newly allocated, reference-counted heap section, storing the section index in `reg_ptr`. The section carries the shared object header followed by the content: [descriptor id u64][refcount u64][byte length u64][bytes], so it is managed by IncRef/DecRef like any other heap object. The refcount starts at 1.",
+    "Copies the raw bytes of constant `const_id` into the heap section indexed by `reg_section`, starting at byte `offset`. Bytes only: it neither allocates nor writes any object header, so the constant is opaque bytes to this opcode and the machine holds no knowledge of what a string is. The caller allocates the section and writes any header it needs (for a string literal, the compiler emits an Allocate, the header stores, then this copy). This is the constant-pool-to-heap primitive.",
     [
-        (reg_ptr: PtrRegisterType, "Register to store the resulting section index"),
-        (const_id: u64, "Identifier of the constant string to store")
+        (reg_section: PtrRegisterType, "Register holding the target section index"),
+        (offset: u64, "Byte offset within the section to copy the constant's bytes to"),
+        (const_id: u64, "Identifier of the constant to copy")
     ],
-    [Memory, Allocation],
+    [Memory],
     store_constant_array_handler
 );
 
@@ -137,24 +138,24 @@ fn store_constant_array_handler(
     executor: &mut VmInterpretedExecutor,
     args: StoreConstantArrayArgs,
 ) -> Result<(), VmExecutionError> {
-    use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
-
-    let (reg_ptr, const_id) = args;
+    let (reg_section, offset, const_id) = args;
 
     let constant_bytes = executor
         .get_constant(const_id as usize)
         .ok_or(VmExecutionError::NullPointerException)?
         .to_vec();
-    let section_idx = alloc_rc_string(executor, &constant_bytes)?;
+    // The section index lives in the value register file, where `Allocate` and the header stores
+    // put it, so read it with `get_value` (the ptr register file is a separate, unrelated bank).
+    let section_idx: u64 = executor.registers().get_value(reg_section)?;
 
     debug!(
-        "StoreConstantArray: Store Constant {const_id} to R{reg_ptr} ({section_idx}), of size {} bytes, section index {section_idx}",
+        "StoreConstantArray: copy constant {const_id} ({} bytes) into section {section_idx} at offset {offset}",
         constant_bytes.len()
     );
 
-    executor
-        .registers_mut()
-        .set_value(reg_ptr, section_idx as u64)?;
+    let section = executor.heap_mut().section_mut(section_idx as usize)?;
+    let target = section.bytes_n_with_offset_mut(constant_bytes.len(), offset as usize)?;
+    target.copy_from_slice(&constant_bytes);
 
     Ok(())
 }

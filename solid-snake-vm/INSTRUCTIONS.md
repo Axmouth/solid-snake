@@ -5453,23 +5453,23 @@ Performs right bit shift on a i64 value from `val_reg` by amount in `shift_reg`,
 
 ## StoreConstantArray
 
-Copies a constant string (identified by `const_id`) into a newly allocated, reference-counted heap section, storing the section index in `reg_ptr`. The section carries the shared object header followed by the content: [descriptor id u64][refcount u64][byte length u64][bytes], so it is managed by IncRef/DecRef like any other heap object. The refcount starts at 1.
+Copies the raw bytes of constant `const_id` into the heap section indexed by `reg_section`, starting at byte `offset`. Bytes only: it neither allocates nor writes any object header, so the constant is opaque bytes to this opcode and the machine holds no knowledge of what a string is. The caller allocates the section and writes any header it needs (for a string literal, the compiler emits an Allocate, the header stores, then this copy). This is the constant-pool-to-heap primitive.
 
 **Opcode**: `0x0406`
 
-**Arg Bytes**: 9
+**Arg Bytes**: 17
 
 ### Instruction Details
 
 ### Arguments
 
-- **reg_ptr**: Register to store the resulting section index (Type: `PtrRegister`, Bytes: `1`)
-- **const_id**: Identifier of the constant string to store (Type: `U64`, Bytes: `8`)
+- **reg_section**: Register holding the target section index (Type: `PtrRegister`, Bytes: `1`)
+- **offset**: Byte offset within the section to copy the constant's bytes to (Type: `U64`, Bytes: `8`)
+- **const_id**: Identifier of the constant to copy (Type: `U64`, Bytes: `8`)
 
 ### Tags
 
 - Memory
-- Allocation
 
 ## DebugPrintU8
 

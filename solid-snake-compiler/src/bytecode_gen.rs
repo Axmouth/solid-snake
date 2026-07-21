@@ -567,15 +567,16 @@ fn lower_expr_to_bytecode_stage_one(
         // TODO StoreArrayImmediate?
         TypedIRExpr::String(val) => {
             // TODO: Allocate string constants once and reuse them.
-            // Store the raw bytes only. StoreConstantArray copies them onto the heap behind the
-            // shared object header ([descriptor id][refcount][byte length][bytes]) so the string
-            // is reference-counted like any other heap object. The compiler must not add headers.
-            constants.push(val.as_bytes().to_vec());
+            // The string object is built here, in the lowering: the compiler allocates it and writes
+            // the shared object header, then copies the literal's bytes into the content region. The
+            // machine holds no string layout, so `StoreConstantArray` copies raw bytes only (see
+            // plans/INSTRUCTION_SET_DOCTRINE.md).
+            let bytes = val.as_bytes().to_vec();
+            let byte_len = bytes.len();
+            constants.push(bytes);
             let const_id = (constants.len() - 1) as u64;
-            instructions.push(UnprocessedInstruction::StoreConstantArray((
-                target_reg.into(),
-                const_id,
-            )));
+            let instrs = emit_string_literal(target_reg, const_id, byte_len, reg_alloc)?;
+            instructions.extend(instrs);
         }
         TypedIRExpr::Binary { op, left, right } => {
             let (reg_left, instrs) = get_var_register(left.id(), reg_alloc)?;
@@ -1339,6 +1340,72 @@ fn maybe_spillage_table_init(
 /// operands' bytes, laid out under the shared object header just like a string literal:
 /// `[descriptor id][refcount][byte length][bytes]`, with the refcount starting at 1. The operands
 /// are read at the same offsets (length at `STRING_LENGTH_OFFSET`, bytes at `STRING_BYTES_OFFSET`).
+/// Materialize a string literal into `target_reg`: allocate a reference-counted string object and
+/// fill its header and content in the lowering, so the neutral ISA holds no string layout. The
+/// descriptor, refcount, and byte length are compile-time constants written here; `StoreConstantArray`
+/// then copies the literal's raw bytes into the content region. `byte_len` is the literal's byte
+/// length, known at compile time.
+pub fn emit_string_literal(
+    target_reg: u8,
+    const_id: u64,
+    byte_len: usize,
+    reg_alloc: &mut RegisterAllocator,
+) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+    use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
+        DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
+        STRING_LENGTH_OFFSET,
+    };
+
+    // Two scratch registers: a value to store and the field offset, reused across the header writes.
+    let scratch = reg_alloc.scratch_pool.take_n(2).ok_or_else(|| {
+        CompileError::internal_compiler_error("not enough scratch registers for string literal")
+    })?;
+    let [val, off] = match scratch.as_slice() {
+        [a, b] => [*a, *b],
+        _ => {
+            return Err(CompileError::internal_compiler_error(
+                "scratch pool returned the wrong number of registers",
+            ));
+        }
+    };
+
+    let mut instrs = vec![];
+
+    // Allocate header + content. The content length is known at compile time for a literal.
+    let total_size = (STRING_BYTES_OFFSET + byte_len) as u64;
+    instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), total_size)));
+    instrs.push(UnprocessedInstruction::Allocate((target_reg.into(), val.into())));
+
+    // Write one u64 header field: load the (constant) value, load its offset, store into the object.
+    let mut write_field = |field_offset: usize, value: u64| {
+        instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), value)));
+        instrs.push(UnprocessedInstruction::LoadImmediateU64((
+            off.into(),
+            field_offset as u64,
+        )));
+        instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
+            target_reg.into(),
+            val.into(),
+            off.into(),
+        )));
+    };
+    write_field(DESCRIPTOR_OFFSET, STRING_DESCRIPTOR_ID);
+    write_field(REFCOUNT_OFFSET, 1);
+    write_field(STRING_LENGTH_OFFSET, byte_len as u64);
+
+    // Copy the literal's bytes into the content region. The opcode copies raw bytes only.
+    instrs.push(UnprocessedInstruction::StoreConstantArray((
+        target_reg.into(),
+        STRING_BYTES_OFFSET as u64,
+        const_id,
+    )));
+
+    reg_alloc.scratch_pool.give_back(val);
+    reg_alloc.scratch_pool.give_back(off);
+
+    Ok(instrs)
+}
+
 pub fn emit_string_concat(
     target_reg: u8,
     lhs_reg: u8,

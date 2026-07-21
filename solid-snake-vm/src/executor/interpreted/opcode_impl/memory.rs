@@ -74,7 +74,9 @@ pub const MAP_EMPTY_KEY: u64 = u64::MAX;
 
 /// Allocate a reference-counted string section holding `bytes`, with the shared object header
 /// (`[descriptor id][refcount][byte length][bytes]`) and a refcount of 1. Returns the section index.
-/// Shared by string-literal materialization (`StoreConstantArray`) and the read builtins.
+/// Used by the string-producing builtins (the read builtins and the buffer's finish-into-string).
+/// String literals build their object in the compiler lowering instead, so the neutral ISA holds no
+/// string layout (see `plans/INSTRUCTION_SET_DOCTRINE.md`).
 pub fn alloc_rc_string(
     executor: &mut VmInterpretedExecutor,
     bytes: &[u8],

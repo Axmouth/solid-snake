@@ -3,37 +3,31 @@
 Last updated 2026-07-21. On branch `fix-bug-13-match-arm-value` (branched from `main`, which is at
 the merged std.http and growable-buffer work). Trim sections as they stop being true.
 
-## IN PROGRESS: Bug 13 fix on this branch (the working fix is UNCOMMITTED)
+## Bug 13 FIXED and committed on this branch, ready to merge to `main`
 
-Bug 13 (a block match-arm in value position yielded the wrong value) is FIXED and working, but the
-fix is not yet committed. State right now:
+Branch `fix-bug-13-match-arm-value` (commits 978f5f3 `--explain`, da5b2fc the fix, 84437d6 comment
+cleanup). 375 compiler + 683 VM green. The only remaining step is merging this branch to `main`
+(nothing else outstanding on the branch).
 
-- **The fix works.** `return match e: case X: let a = ...; trailing_expr` now yields
-  `trailing_expr`. Verified: e8=105, e10=circle 12/square 9, e13=12, lenum=6, a string+reference
-  payload case, and full suites (373 compiler, 683 VM) all green. Scratch cases are in the job
-  scratchpad (`$CLAUDE_JOB_DIR/tmp/.../scratchpad/e8.ss` etc.), easy to recreate from KNOWN_BUGS.
-- **What the fix is.** In `intermediate_pass1.rs`: `lower_match` gained a `value_position: bool`.
-  In value position a block arm splits off its trailing `ExprStmt` and flattens it into the match
-  `target`. The key subtlety the `--explain` tool revealed: `create_scopes_map_ast` appends the
-  block's scope-end drops (marked `statement_id == usize::MAX`) at its end, which freed the block's
-  locals BEFORE the trailing expression read them. The fix splits that trailing drop batch off and
-  emits it AFTER the tail flatten. The bare `match:` statement path (in the `ExprStmt` lowering)
-  calls `lower_match(..., value_position=false)` so statement matches still run arms for effect
-  (this is what the http tests need). Also fixed: `parse_statement` now routes literal/`(`/`[`/`-`/
-  `not`-led statements to expression parsing (a block arm value could start with a literal).
-- **REMAINING to finish and commit this branch:** (1) add regression tests in `bytecode_gen.rs`
-  near `expression_match_yields_a_value` (a value-position block arm with a leading let, both Int
-  and String result, plus a leak-check that a reference result across many iterations keeps the
-  heap flat, mirroring `match_binds_reference_payload_without_leaking`). (2) Clean up in-code
-  comment references to "Bug 9 / Bug 11 / Bug 13" (a reader does not know the tracker) into
-  self-contained why-explanations, per the prose directive. (3) Mark Bug 13 FIXED in
-  `plans/KNOWN_BUGS.md` (currently "PARTIALLY FIXED"), keeping the note that `if`/`else` as an
-  expression is a separate language decision (SYNTAX_POLISH), not part of this. (4) Commit, then
-  merge to `main`.
-- **User's suggested cleaner approach (future):** instead of the `statement_id == usize::MAX`
-  partition heuristic, put a per-drop flag on the drop instruction marking whether it must defer
-  past a value expression (reassignment/return/arm-value). More explicit than the marker. Worth a
-  refactor pass, not blocking.
+- **What it fixes.** `return match e: case X: let a = ...; trailing_expr` now yields
+  `trailing_expr` (previously the trailing expression was dropped and the match result left
+  unassigned, so it returned a stale value). Verified across Int, String, and reference-payload
+  arms, plus a leak check.
+- **How.** In `intermediate_pass1.rs`, `lower_match` gained `value_position: bool`. In value
+  position a block arm flattens its trailing `ExprStmt` into the match `target`. The subtlety the
+  `--explain` tool revealed: `create_scopes_map_ast` appends the block's scope-end drops (marked
+  `statement_id == usize::MAX`) at its end, freeing the block's locals BEFORE the trailing
+  expression read them. Fix splits that trailing drop batch off and emits it AFTER the tail
+  flatten. The bare `match:` statement path (in the `ExprStmt` lowering) calls
+  `lower_match(..., value_position=false)` so statement matches still run arms for effect (what the
+  http tests need). Also: `parse_statement` now routes literal/`(`/`[`/`-`/`not`-led statements to
+  expression parsing, so a block-arm value can start with a literal.
+- **Follow-up (future, not blocking), user's idea:** replace the `statement_id == usize::MAX`
+  trailing-drop partition heuristic with an explicit per-drop flag marking whether a drop must
+  defer past a value expression (reassignment/return/arm-value). Cleaner than the marker.
+- **Still a separate open item:** `if`/`else` as an expression (`let x = if c: 1 else: 2`) is a
+  language decision, not part of Bug 13 (SYNTAX_POLISH). Python-flavored languages often keep `if`
+  a statement.
 
 ## The `--explain` tool (committed this session, 978f5f3)
 

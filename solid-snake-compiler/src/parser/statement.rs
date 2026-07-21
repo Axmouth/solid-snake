@@ -53,6 +53,19 @@ fn parse_statement(
             Token::Identifier(_) => parse_expr_or_assignment(stream, ctx).map(Some),
             // A `match` used as a statement runs its arms for effect (an expression statement).
             Token::Match => parse_expr_or_assignment(stream, ctx).map(Some),
+            // A statement may also be a bare expression that does not begin with an identifier: a
+            // literal, a parenthesized or negated expression, an array, or a `not`. These reach
+            // `parse_expr_or_assignment`, which rejects a literal on the left of `=` there. This is
+            // what lets a block match-arm's value expression start with a literal, for example
+            // `case Ok(n): "got " + str(n)`.
+            Token::Int(_)
+            | Token::Float(_)
+            | Token::String(_)
+            | Token::Bool(_)
+            | Token::LParen
+            | Token::LBracket
+            | Token::Minus
+            | Token::Not => parse_expr_or_assignment(stream, ctx).map(Some),
             Token::If => parse_if_stmt(stream, ctx).map(Some),
             Token::While => parse_while_stmt(stream, ctx).map(Some),
             Token::For => parse_for_stmt(stream, ctx).map(Some),

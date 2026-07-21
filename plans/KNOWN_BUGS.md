@@ -57,22 +57,36 @@ intrinsic), not specific to the buffer, but the buffer widened the surface. Fix:
 arguments against the prelude declaration's parameter types when an intrinsic binding is resolved.
 Found by the arc 1a adversarial review.
 
-## Bug 13 (OPEN): a block match-arm in value position yields the wrong value
+## Bug 13 (PARTIALLY FIXED): a block match-arm in value position yields the wrong value
 
-A `match` used as an expression (`return match e: ...`) whose arm is a multi-statement block
-yields the arm's second-to-last value, silently ignoring the trailing expression. `case A: let z
-= 5; z + 100` yields `5`, not `105`. Single-expression arms are correct (`case Num(n): n` works),
-so the bug is specific to a block arm with statements before its result expression. This is a
-silent wrong answer, not a compile error, which makes it the dangerous kind: a recursive
-tree-walk written as `return match node: case Branch(a, b): let x = ...; let y = ...; combine(x,
-y)` returns `y` instead of `combine(x, y)`. Found while prototyping a lisp interpreter, where it
-made a depth function return 0.
+Three distinct issues surfaced together while prototyping a lisp interpreter. Their status differs:
 
-Related limitation, likely the same root: `if`/`else` is not usable as an expression at all (a
-`let x = if c: 1 else: 2` is a compile error, and an `if` directly as a match arm fails to
-compile). Whether `if` should be an expression is a language decision (`plans/SYNTAX_POLISH.md`);
-the block-arm value bug is a defect regardless. Workaround until fixed: use `match` as a statement
-with an explicit `return` in each arm rather than as an expression with multi-statement arms.
+1. **The lowering defect (OPEN).** A `match` used as an expression (`return match e: ...` or `let
+   x = match e: ...`) whose arm is a multi-statement block yields the arm's second-to-last value,
+   silently ignoring the trailing expression. `case A: let z = 5; z + 100` yields `5`, not `105`.
+   Single-expression arms are correct, so it is specific to block arms. Silent wrong answer, the
+   dangerous kind. An attempted fix (split the block, lower the leading statements for effect, then
+   flatten the trailing expression into the match target only in value position, distinguished by a
+   `value_position` flag threaded into `lower_match`) fixed the simple cases and passed the whole
+   suite, but introduced a register-allocation regression: when a **leading statement references a
+   match payload binding** (`case C(r): let a = 3 * r * r; a`), the binding reads as garbage, so the
+   result is wrong in a new way. The attempt was reverted. The likely correct approach is to lower
+   the trailing expression in the arm scope (the way the working single-expression arm does via
+   `flatten_expr_to_var`) rather than in the child block scope the attempt created, so the payload
+   binding's liveness is not disturbed. Next attempt should start there and test payload-binding
+   cases explicitly.
+2. **Expression statements could not start with a literal (FIXED).** A statement whose first token
+   was a string, number, `true`/`false`, `(`, `[`, `-`, or `not` failed to parse (only an
+   identifier or a keyword reached expression parsing). This is why a block arm value like `case
+   Ok(n): "got " + str(n)` would not even parse. Fixed: those tokens now route to
+   `parse_expr_or_assignment` in `parse_statement`.
+3. **`if`/`else` is not an expression (a language decision, not a bug).** `let x = if c: 1 else: 2`
+   is a compile error, and an `if` as a match-arm value fails. Whether `if` becomes an expression is
+   tracked in `plans/SYNTAX_POLISH.md`. Python-flavored languages often keep `if` a statement.
+
+Workaround for issue 1 until fixed: use `match` as a statement with an explicit `return` in each
+arm rather than as an expression with multi-statement arms. The lisp interpreter is written this
+way and is unaffected.
 
 ## Bug 10 (FIXED): type-mismatch diagnostics swapped expected and actual
 

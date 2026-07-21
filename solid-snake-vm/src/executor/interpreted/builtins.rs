@@ -257,7 +257,12 @@ fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
     let buf_desc = executor.registers().raw[1];
     let backing_desc = executor.registers().raw[2];
 
-    let backing = executor.heap_mut().alloc(ARRAY_DATA_OFFSET)?;
+    // Start the backing with a small capacity so the first append of a short string lands without a
+    // reallocation. A zero-capacity backing would be allocated only for the first push's grow to
+    // free it and allocate a real one, a guaranteed wasted allocation and free on every buffer. The
+    // string buffer is stride 1, so capacity is a byte count.
+    const INITIAL_CAP: usize = 16;
+    let backing = executor.heap_mut().alloc(ARRAY_DATA_OFFSET + INITIAL_CAP)?;
     write_header_u64(executor, backing, DESCRIPTOR_OFFSET, backing_desc)?;
     write_header_u64(executor, backing, REFCOUNT_OFFSET, 1)?;
     write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, 0)?;
@@ -266,7 +271,7 @@ fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
     write_header_u64(executor, buf, DESCRIPTOR_OFFSET, buf_desc)?;
     write_header_u64(executor, buf, REFCOUNT_OFFSET, 1)?;
     write_header_u64(executor, buf, GROWABLE_LEN_OFFSET, 0)?;
-    write_header_u64(executor, buf, GROWABLE_CAP_OFFSET, 0)?;
+    write_header_u64(executor, buf, GROWABLE_CAP_OFFSET, INITIAL_CAP as u64)?;
     write_header_u64(executor, buf, GROWABLE_BACKING_OFFSET, backing as u64)?;
     executor.registers_mut().raw[0] = buf as u64;
     Ok(())

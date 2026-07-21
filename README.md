@@ -116,8 +116,8 @@ cargo run --bin docgen
   from instruction definitions.
 - `solid-snake-bytecode-file-format`: the on-disk bytecode format.
 - `solid-snake-wasm`: a wasm build for running in the browser, sandboxed away from the real
-  machine. The demo page and how to run it locally are in `solid-snake-wasm/web/README.md`. It
-  system.
+  machine, so a program can never touch the actual filesystem or network. The demo page and how to
+  run it locally are in `solid-snake-wasm/web/README.md`.
 
 ## The VM underneath
 

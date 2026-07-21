@@ -71,8 +71,8 @@ type Reader:
     def done(self) -> Bool:
         return self.pos >= len(self.toks)
 
-# Parse one S-expression from the reader. A `(` opens a list until the matching `)`; anything else
-# is an atom, a number or a symbol.
+# Parse one S-expression from the reader. A `(` opens a list until the matching `)`, and
+# anything else is an atom, a number or a symbol.
 def parse(r: Reader) -> Expr:
     let t = r.advance()
     if t == "(":

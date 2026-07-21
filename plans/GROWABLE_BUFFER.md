@@ -186,25 +186,42 @@ Honest limits recorded:
   path also did. Closing it is the argument-typing work tracked in KNOWN_BUGS as the intrinsic-args
   gap, not part of this arc.
 
-Efficiency trade-offs the reviewers surfaced, deferred as follow-ups (the arc's win was asymptotic,
-killing the run-quadratic, not constant-factor):
+Efficiency findings the reviewers surfaced (the arc's win was asymptotic, killing the run-quadratic,
+not constant-factor). The first three are done, the rest are recorded follow-ups.
 
-- **A 2-operand `a + b` costs more than the old inline concat** (a buffer object, a backing, and a
-  result string versus one allocation), since the uniform buffer path replaced the special-cased
-  pairwise concat. The regression is constant-factor, not asymptotic. A 2-operand fast path would
-  recover it but reintroduces a concatenation-specific codegen path, against the uniformity the arc
-  chose. Open decision.
-- **`buf_new` allocates an empty backing that the first `buf_push` immediately frees.** A guaranteed
-  wasted allocation and free on every buffer, cheap to remove by starting the buffer with a deferred
-  or small backing. Helps every buffer user, not just concatenation.
-- **A string literal is now several instructions (allocate, header stores, blit) rather than one.**
-  Baking the full object image (header plus bytes, refcount preset) into the constant pool and
-  blitting it whole at offset zero would cut the per-literal instruction stream and is strictly more
-  neutral (the machine copies an opaque blob, writing no fields), without giving the ISA back any
-  string knowledge.
-- **The constant-bytes copy takes a temporary `Vec` to sidestep the constant-versus-heap borrow.**
-  The same borrow-workaround copy appears in `buf_push`, `buf_to_str`, and `growable_reserve`. Fixing
-  the ownership once removes all of them (the standing no-duplicate-copies debt from 1a).
+Done:
+
+- **A 2-operand fast path.** The uniform buffer build made the common pairwise `a + b` cost a buffer
+  object, a backing, and a finish allocation where the old inline concat took one. A `str_concat2`
+  builtin (one result allocation, both operands copied) now takes the two-operand case, with three or
+  more still building one buffer that amortizes its setup. This trades a little of the
+  concatenation-in-one-path uniformity for the common case's speed.
+- **`buf_new` no longer wastes a backing.** It started the backing at zero capacity, which the first
+  `buf_push` always freed and replaced. It now starts at a small capacity so a short append lands in
+  place, and growth past it still doubles as before.
+- **A string literal is three instructions, not twelve.** The full object image (header with refcount
+  1, then bytes) is baked into the constant pool and materialized with an allocate plus one blit of
+  the image. This is also strictly more neutral: the machine copies an opaque blob and writes no
+  fields, so the string layout lives entirely in the compiler-built constant.
+
+Deferred follow-ups:
+
+- **The borrow-workaround `Vec` copies.** Cross-section copies (in `Memcpy`, `buf_push`,
+  `buf_to_str`, `growable_reserve`, `str_concat2`, and the `StoreConstantArray` handler) lift bytes
+  through a temporary `Vec` because a shared borrow of the source and a mutable borrow of the
+  destination cannot coexist on the heap. A `VmHeap` method that copies between two sections with a
+  split borrow removes all of them at once. This is a heap-abstraction change touching every copy
+  site, so it earns its own focused pass with review rather than riding this arc. It is the standing
+  no-duplicate-copies debt from 1a.
+- **Presize a literal-only run.** When a buffer-built run's operands are all literals, their byte
+  lengths are known at compile time, so the buffer could be created at the summed capacity and never
+  reallocate. Marginal now that the two-operand case skips the buffer entirely and literal-only runs
+  usually fold, so low priority.
+- **A dead-store representation for reserved register slots.** Some lowerings assign a value that is
+  never read, kept only to hold a register slot for later. An explicit IR form for a reserved slot,
+  or dead-store elimination that keeps the slot while dropping the assignment, would cut those
+  instructions. A small, clear win and a general lowering-quality improvement, not specific to
+  strings.
 
 ## On character width (why this arc does not touch it)
 

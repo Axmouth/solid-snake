@@ -1430,6 +1430,16 @@ impl UseMap {
     }
 }
 
+/// An `@intrinsic.builtin` binding: the builtin it resolves to and the declared parameter types the
+/// prelude gave it. The parameter types are the source of truth for checking call arguments, so an
+/// ill-typed intrinsic call is caught at compile time rather than reaching the VM. Intrinsics are
+/// never generic, so these types are concrete.
+#[derive(Debug, Clone)]
+struct IntrinsicBinding {
+    builtin: Builtin,
+    param_types: Vec<IntermediateType>,
+}
+
 #[derive(Debug, Clone)]
 pub struct AnalysisContext {
     scopes: ScopeTree,
@@ -1483,7 +1493,7 @@ pub struct AnalysisContext {
     /// Prelude-declared builtin bindings (`@intrinsic.builtin` on a `...`-stubbed declaration):
     /// the declared surface name maps to the native builtin it lowers to. Consulted before
     /// `Builtin::from_name`, which keeps only the compiler-dispatched intrinsics.
-    intrinsic_bindings: HashMap<String, Builtin>,
+    intrinsic_bindings: HashMap<String, IntrinsicBinding>,
     /// Generic function templates, keyed by name. Instantiated per concrete type at call sites.
     generic_templates: HashMap<String, GenericTemplate>,
     /// Generic type templates, keyed by name. Instantiated per concrete type argument on use.
@@ -2662,7 +2672,19 @@ fn process_declaration_decorators(
         return true;
     }
 
-    ctx.intrinsic_bindings.insert(name.to_string(), builtin);
+    // Record the declared parameter types so an ill-typed call to this intrinsic is caught against
+    // the prelude signature. Intrinsics are never generic, so each resolves to a concrete type.
+    let param_types = params
+        .iter()
+        .map(|p| resolve_declared_type(ctx, &p.ty, p.span))
+        .collect();
+    ctx.intrinsic_bindings.insert(
+        name.to_string(),
+        IntrinsicBinding {
+            builtin,
+            param_types,
+        },
+    );
     true
 }
 
@@ -4327,14 +4349,20 @@ pub fn flatten_expr_to_var(
                     }
                 }
 
+                // An intrinsic call checks its arguments against the prelude declaration's parameter
+                // types, so an ill-typed call is a compile error rather than a value the VM would read
+                // as the wrong kind of object. Non-intrinsic builtins carry no declared types here.
+                let param_types = intrinsic_param_types(ctx, &fn_name);
+
                 let mut all_instrs = Vec::new();
                 let mut arg_vars = Vec::with_capacity(args.len());
                 let mut temp_args = Vec::new();
-                for arg in args {
-                    let (temp, _) = fresh_temp_var(arg, ctx, None);
+                for (i, arg) in args.iter().enumerate() {
+                    let hint = param_types.get(i);
+                    let (temp, _) = fresh_temp_var(arg, ctx, hint);
                     ctx.set_scope_id(temp.id(), ctx.current_scope);
                     let (arg_var, instrs) =
-                        flatten_expr_to_var(arg, ctx, temp.clone(), None, statement_id)?;
+                        flatten_expr_to_var(arg, ctx, temp.clone(), hint, statement_id)?;
                     all_instrs.extend(instrs);
                     if arg_var.is_temp() {
                         temp_args.push(arg_var.clone());
@@ -5445,6 +5473,17 @@ fn lower_match(
     Ok((target, instrs))
 }
 
+/// The declared parameter types of an `@intrinsic.builtin` call, or empty when the name is not an
+/// intrinsic binding (so its arguments carry no declared type to check against). Returned owned so
+/// the caller can borrow `ctx` mutably while flattening the arguments. The prelude declares each
+/// intrinsic under its canonical name, so a builtin's `name()` is a valid key here.
+fn intrinsic_param_types(ctx: &AnalysisContext, fn_name: &str) -> Vec<IntermediateType> {
+    ctx.intrinsic_bindings
+        .get(fn_name)
+        .map(|b| b.param_types.clone())
+        .unwrap_or_default()
+}
+
 /// Resolve a call name to a builtin, dispatching the collection operations that a map shares with a
 /// list (`set`, `len`) by the receiver type, and recognizing the map-only `has`. Returns `None` for
 /// anything that is not a builtin (a user function call). `map()` construction is handled separately.
@@ -5452,7 +5491,7 @@ fn builtin_for_call(fn_name: &str, args: &[Expr], ctx: &AnalysisContext) -> Opti
     // Prelude-declared bindings first: an `@intrinsic.builtin` declaration is the source of truth
     // for the names it binds, and `from_name` keeps only the compiler-dispatched intrinsics.
     if let Some(b) = ctx.intrinsic_bindings.get(fn_name) {
-        return Some(*b);
+        return Some(b.builtin);
     }
     let arg0_is_map = args
         .first()
@@ -5528,12 +5567,18 @@ fn lower_builtin_call(
         }
     }
 
+    // Check arguments against the intrinsic's declared parameter types, so an ill-typed effect-only
+    // call (for example `buf_push(b, 42)`) is a compile error rather than a value the VM would read
+    // as the wrong kind of object. Non-intrinsic builtins carry no declared types here.
+    let param_types = intrinsic_param_types(ctx, builtin.name());
+
     let mut arg_vars = Vec::with_capacity(args.len());
     let mut temp_args = Vec::new();
-    for arg in args {
-        let (temp, _) = fresh_temp_var(arg, ctx, None);
+    for (i, arg) in args.iter().enumerate() {
+        let hint = param_types.get(i);
+        let (temp, _) = fresh_temp_var(arg, ctx, hint);
         ctx.set_scope_id(temp.id(), ctx.current_scope);
-        match flatten_expr_to_var(arg, ctx, temp.clone(), None, statement_id) {
+        match flatten_expr_to_var(arg, ctx, temp.clone(), hint, statement_id) {
             Ok((arg_var, mut instrs)) => {
                 ctx.ir_output.append(&mut instrs);
                 if arg_var.is_temp() {
@@ -5942,8 +5987,8 @@ fn infer_call_type(callee: &Expr, args: &[Expr], ctx: &AnalysisContext) -> Inter
         };
     }
 
-    if let Some(builtin) = ctx.intrinsic_bindings.get(name) {
-        return builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
+    if let Some(binding) = ctx.intrinsic_bindings.get(name) {
+        return binding.builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
     }
     if let Some(builtin) = Builtin::from_name(name) {
         return builtin.ret_type().unwrap_or(IntermediateType::Indeterminate);
@@ -7119,6 +7164,29 @@ mod function_lowering_tests {
         let ctx = analyze_src(
             "@intrinsic.builtin(\"byte_at\")\ndef first_byte(s: String, i: Int) -> Int:\n    ...\nlet b = first_byte(\"A\", 0)\n",
         );
+        assert!(
+            !ctx.errors().is_fatal(),
+            "unexpected errors: {:?}",
+            ctx.errors()
+        );
+    }
+
+    #[test]
+    fn intrinsic_call_arg_type_mismatch_errors() {
+        // An intrinsic call is checked against its declared parameter types, so passing an Int where
+        // `buf_push(b: StrBuf, s: String)` declares a String is a compile error rather than a value
+        // the VM would read as a heap string (a trap or silent cross-section confusion).
+        let ctx = analyze_src("let b = str_buf()\nbuf_push(b, 42)\n");
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected a type-mismatch error for an ill-typed intrinsic argument"
+        );
+    }
+
+    #[test]
+    fn intrinsic_call_with_correct_arg_types_compiles() {
+        // The check must not reject a well-typed intrinsic call.
+        let ctx = analyze_src("let b = str_buf()\nbuf_push(b, \"hi\")\n");
         assert!(
             !ctx.errors().is_fatal(),
             "unexpected errors: {:?}",

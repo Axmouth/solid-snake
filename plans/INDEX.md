@@ -45,8 +45,13 @@ Mostly current and self-describing. Grouped by theme.
   touches the ISA. This is the doc to execute for the VM-neutrality thread.
 
 - **BUILTIN_FUNCS.md**. The in-VM calling convention for builtin and host functions (naming,
-  dispatch, the reserved-id path). Status: BUILT for the current builtins, and it is the wiring
-  that INSTRUCTION_SET_DOCTRINE's layers 2 and 4 sit on.
+  dispatch, the reserved-id path). Status: BUILT. Dispatch now runs through a per-executor
+  registry (BUILTIN_REGISTRY.md, BUILT), so a host can add or override a builtin without editing
+  the core.
+
+- **BUILTIN_REGISTRY.md**. The pluggable builtin registry: dispatch is a table lookup, the core
+  installs a default set, a host extends or overrides it. Status: BUILT (in-process Rust handlers;
+  the cross-language C-ABI stays NATIVE_EXTENTIONS's future).
 
 - **NATIVE_EXTENTIONS.md**. The cross-language native extension ABI: a C-ABI function shape, a
   register and memory-segment calling convention, async-by-default with an `op_id` plus `poll`

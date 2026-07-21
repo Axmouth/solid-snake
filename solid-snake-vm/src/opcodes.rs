@@ -181,6 +181,11 @@ impl BuiltinFn {
         FUNC_BUILTIN_FLAG | (self as u64)
     }
 
+    /// The low (index) bits of this builtin's id, its key in the builtin registry.
+    pub fn index(self) -> u64 {
+        self as u64
+    }
+
     /// Recover a builtin from the low (index) bits of a function id, if it names one.
     pub fn from_index(index: u64) -> Option<Self> {
         Self::try_from(index).ok()

@@ -1,3 +1,4 @@
+use super::builtins::{BuiltinHandler, BuiltinRegistry};
 use super::handles::{FileSystem, HandleKind, HandleTable, Network, Resource, SavedContext};
 use super::opcode_decoder::RegisterValue;
 use crate::executor::ext::{VmExecutionError, VmExecutorExt};
@@ -516,6 +517,10 @@ pub struct VmInterpretedExecutor {
     /// run re-entrantly from inside an opcode handler (a `Delete` finalizer during `DecRef`), where
     /// the bytecode is otherwise out of reach.
     program: Vec<DecodedInstruction>,
+    /// The native builtin table. The core installs a default set at construction, and a host may
+    /// add or override handlers through `register_builtin`, so the VM core does not hardcode which
+    /// builtins exist. See `plans/BUILTIN_REGISTRY.md`.
+    builtins: BuiltinRegistry,
 }
 
 impl VmInterpretedExecutor {
@@ -546,7 +551,22 @@ impl VmInterpretedExecutor {
             global_ref_bits: 0,
             handles: HandleTable::default(),
             program: Vec::new(),
+            builtins: BuiltinRegistry::with_defaults(),
         }
+    }
+
+    /// The builtin handler at an index, if one is installed. Read out before dispatch so the call
+    /// holds no borrow into the executor it mutates (handlers are `Copy` function pointers).
+    #[inline(always)]
+    pub fn builtin_handler(&self, index: u64) -> Option<BuiltinHandler> {
+        self.builtins.get(index)
+    }
+
+    /// Install a native builtin at a function-id index, adding a new builtin or overriding a
+    /// default. The pluggable-builtin seam: a host extends the VM without editing the core set.
+    /// See `plans/BUILTIN_REGISTRY.md`.
+    pub fn register_builtin(&mut self, index: u64, handler: BuiltinHandler) {
+        self.builtins.register(index, handler);
     }
 
     /// Install the type descriptor table (descriptor id -> metadata).

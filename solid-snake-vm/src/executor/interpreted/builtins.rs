@@ -7,59 +7,117 @@ use crate::executor::ext::VmExecutionError;
 use crate::executor::interpreted::implimentation::{VmHeapExt, VmInterpretedExecutor, VmMemorySectionExt};
 use crate::opcodes::BuiltinFn;
 
+/// A native builtin handler. It reads its arguments from the caller frame's registers (R1 and up)
+/// and the heap, writes its result into R0, and returns like an opcode handler. Function pointers
+/// are `Copy`, which keeps dispatch borrow-clean: the handler is read out of the registry before
+/// the call, so it never holds a borrow into the executor it is about to mutate.
+pub type BuiltinHandler = fn(&mut VmInterpretedExecutor) -> Result<(), VmExecutionError>;
+
+/// The executor's builtin table, indexed by builtin index (the id with `FUNC_BUILTIN_FLAG`
+/// stripped). The core installs a default set at construction, and a host may add or override
+/// handlers without editing the core, which is the pluggable-builtin seam. See
+/// `plans/BUILTIN_REGISTRY.md`.
+#[derive(Clone)]
+pub struct BuiltinRegistry {
+    handlers: Vec<Option<BuiltinHandler>>,
+}
+
+impl BuiltinRegistry {
+    /// The registry with every core builtin installed at its `BuiltinFn` index. `BuiltinFn` stays
+    /// the shared compiler-and-VM source of truth for default ids, so registering here keeps the
+    /// id ABI unchanged while moving dispatch off a hardcoded match. Each pair appears once, the
+    /// same information the former match arm carried.
+    pub fn with_defaults() -> Self {
+        let mut registry = BuiltinRegistry {
+            handlers: Vec::new(),
+        };
+        let defaults: &[(BuiltinFn, BuiltinHandler)] = &[
+            (BuiltinFn::Write, builtin_write),
+            (BuiltinFn::WriteStr, builtin_write_str),
+            (BuiltinFn::WriteByte, builtin_write_byte),
+            (BuiltinFn::ReadLine, builtin_read_line),
+            (BuiltinFn::ReadInt, builtin_read_int),
+            (BuiltinFn::ArrayLen, builtin_array_len),
+            (BuiltinFn::ArrayGet, builtin_array_get),
+            (BuiltinFn::ListGet, builtin_list_get),
+            (BuiltinFn::ListPush, builtin_list_push),
+            (BuiltinFn::ListPop, builtin_list_pop),
+            (BuiltinFn::ListSet, builtin_list_set),
+            (BuiltinFn::StrEq, builtin_str_eq),
+            (BuiltinFn::MapNew, builtin_map_new),
+            (BuiltinFn::MapSet, builtin_map_set),
+            (BuiltinFn::MapGet, builtin_map_get),
+            (BuiltinFn::MapHas, builtin_map_has),
+            (BuiltinFn::MapLen, builtin_map_len),
+            (BuiltinFn::StrByteAt, builtin_str_byte_at),
+            (BuiltinFn::StrSubstring, builtin_str_substring),
+            (BuiltinFn::IntToStr, builtin_int_to_str),
+            (BuiltinFn::FloatToStr, builtin_float_to_str),
+            (BuiltinFn::BoolToStr, builtin_bool_to_str),
+            (BuiltinFn::ParseInt, builtin_parse_int),
+            (BuiltinFn::Status, builtin_status),
+            (BuiltinFn::FileOpen, builtin_file_open),
+            (BuiltinFn::FileRead, builtin_file_read),
+            (BuiltinFn::FileWrite, builtin_file_write),
+            (BuiltinFn::FileClose, builtin_file_close),
+            (BuiltinFn::FileExists, builtin_file_exists),
+            (BuiltinFn::Poll, builtin_poll),
+            (BuiltinFn::LastOp, builtin_last_op),
+            (BuiltinFn::OpResultStr, builtin_op_result_str),
+            (BuiltinFn::OpResultInt, builtin_op_result_int),
+            (BuiltinFn::TcpListen, builtin_tcp_listen),
+            (BuiltinFn::TcpAccept, builtin_tcp_accept),
+            (BuiltinFn::TcpRecv, builtin_tcp_recv),
+            (BuiltinFn::TcpSend, builtin_tcp_send),
+            (BuiltinFn::TcpClose, builtin_tcp_close),
+            (BuiltinFn::CtxNew, builtin_ctx_new),
+            (BuiltinFn::CtxSwitch, builtin_ctx_switch),
+            (BuiltinFn::CtxLive, builtin_ctx_live),
+            (BuiltinFn::GlobalSet, builtin_global_set),
+            (BuiltinFn::GlobalGet, builtin_global_get),
+            (BuiltinFn::GlobalGetList, builtin_global_get_retained),
+            (BuiltinFn::GlobalSetList, builtin_global_set_retained),
+        ];
+        for (builtin, handler) in defaults {
+            registry.register(builtin.index(), *handler);
+        }
+        registry
+    }
+
+    /// Install a handler at a builtin index, adding a new builtin or replacing a default. A host
+    /// uses this to extend or override the core set. Indices outside the default range are the
+    /// host's to claim, per `plans/BUILTIN_REGISTRY.md`.
+    pub fn register(&mut self, index: u64, handler: BuiltinHandler) {
+        let index = index as usize;
+        if index >= self.handlers.len() {
+            self.handlers.resize(index + 1, None);
+        }
+        self.handlers[index] = Some(handler);
+    }
+
+    /// The handler at an index, if one is installed.
+    #[inline(always)]
+    pub fn get(&self, index: u64) -> Option<BuiltinHandler> {
+        self.handlers.get(index as usize).copied().flatten()
+    }
+}
+
+impl Default for BuiltinRegistry {
+    fn default() -> Self {
+        Self::with_defaults()
+    }
+}
+
 /// Dispatch a builtin by the index bits of its function id (the id with `FUNC_BUILTIN_FLAG`
-/// stripped). An index that names no builtin is an invalid call.
+/// stripped). The handler is read out of the executor's registry before the call so no borrow is
+/// held across it. An index that names no installed builtin is an invalid call.
 #[inline(always)]
 pub fn dispatch_builtin(
     executor: &mut VmInterpretedExecutor,
     index: u64,
 ) -> Result<(), VmExecutionError> {
-    match BuiltinFn::from_index(index) {
-        Some(BuiltinFn::Write) => builtin_write(executor),
-        Some(BuiltinFn::WriteStr) => builtin_write_str(executor),
-        Some(BuiltinFn::WriteByte) => builtin_write_byte(executor),
-        Some(BuiltinFn::ReadLine) => builtin_read_line(executor),
-        Some(BuiltinFn::ReadInt) => builtin_read_int(executor),
-        Some(BuiltinFn::ArrayLen) => builtin_array_len(executor),
-        Some(BuiltinFn::ArrayGet) => builtin_array_get(executor),
-        Some(BuiltinFn::ListGet) => builtin_list_get(executor),
-        Some(BuiltinFn::ListPush) => builtin_list_push(executor),
-        Some(BuiltinFn::ListPop) => builtin_list_pop(executor),
-        Some(BuiltinFn::ListSet) => builtin_list_set(executor),
-        Some(BuiltinFn::StrEq) => builtin_str_eq(executor),
-        Some(BuiltinFn::MapNew) => builtin_map_new(executor),
-        Some(BuiltinFn::MapSet) => builtin_map_set(executor),
-        Some(BuiltinFn::MapGet) => builtin_map_get(executor),
-        Some(BuiltinFn::MapHas) => builtin_map_has(executor),
-        Some(BuiltinFn::MapLen) => builtin_map_len(executor),
-        Some(BuiltinFn::StrByteAt) => builtin_str_byte_at(executor),
-        Some(BuiltinFn::StrSubstring) => builtin_str_substring(executor),
-        Some(BuiltinFn::IntToStr) => builtin_int_to_str(executor),
-        Some(BuiltinFn::FloatToStr) => builtin_float_to_str(executor),
-        Some(BuiltinFn::BoolToStr) => builtin_bool_to_str(executor),
-        Some(BuiltinFn::ParseInt) => builtin_parse_int(executor),
-        Some(BuiltinFn::Status) => builtin_status(executor),
-        Some(BuiltinFn::FileOpen) => builtin_file_open(executor),
-        Some(BuiltinFn::FileRead) => builtin_file_read(executor),
-        Some(BuiltinFn::FileWrite) => builtin_file_write(executor),
-        Some(BuiltinFn::FileClose) => builtin_file_close(executor),
-        Some(BuiltinFn::FileExists) => builtin_file_exists(executor),
-        Some(BuiltinFn::Poll) => builtin_poll(executor),
-        Some(BuiltinFn::LastOp) => builtin_last_op(executor),
-        Some(BuiltinFn::OpResultStr) => builtin_op_result_str(executor),
-        Some(BuiltinFn::OpResultInt) => builtin_op_result_int(executor),
-        Some(BuiltinFn::TcpListen) => builtin_tcp_listen(executor),
-        Some(BuiltinFn::TcpAccept) => builtin_tcp_accept(executor),
-        Some(BuiltinFn::TcpRecv) => builtin_tcp_recv(executor),
-        Some(BuiltinFn::TcpSend) => builtin_tcp_send(executor),
-        Some(BuiltinFn::TcpClose) => builtin_tcp_close(executor),
-        Some(BuiltinFn::CtxNew) => builtin_ctx_new(executor),
-        Some(BuiltinFn::CtxSwitch) => builtin_ctx_switch(executor),
-        Some(BuiltinFn::CtxLive) => builtin_ctx_live(executor),
-        Some(BuiltinFn::GlobalSet) => builtin_global_set(executor),
-        Some(BuiltinFn::GlobalGet) => builtin_global_get(executor),
-        Some(BuiltinFn::GlobalGetList) => builtin_global_get_retained(executor),
-        Some(BuiltinFn::GlobalSetList) => builtin_global_set_retained(executor),
+    match executor.builtin_handler(index) {
+        Some(handler) => handler(executor),
         None => Err(VmExecutionError::InvalidFunctionId),
     }
 }
@@ -1230,5 +1288,68 @@ mod tests {
         assert_ne!(id & FUNC_BUILTIN_FLAG, 0);
         assert_eq!(BuiltinFn::from_index(id & !FUNC_BUILTIN_FLAG), Some(BuiltinFn::Write));
         assert_ne!(id, NULL_FUNC_ID);
+    }
+
+    /// A host-supplied builtin: writes a recognizable marker into R0. Being a plain `fn` (not a
+    /// closure) is exactly the v1 handler contract.
+    fn marker_builtin(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+        executor.registers_mut().raw[0] = 0xABCD;
+        Ok(())
+    }
+
+    #[test]
+    fn host_can_register_a_new_builtin() {
+        // The pluggable seam: a host installs a builtin at an index the default set does not use,
+        // and dispatch reaches it. 9999 is far past the core range.
+        let mut vm = VmInterpretedExecutor::new(None);
+        assert!(
+            vm.builtin_handler(9999).is_none(),
+            "index must start unregistered"
+        );
+        vm.register_builtin(9999, marker_builtin);
+        dispatch_builtin(&mut vm, 9999).expect("dispatch host builtin");
+        assert_eq!(vm.registers().raw[0], 0xABCD);
+    }
+
+    #[test]
+    fn host_can_override_a_default_builtin() {
+        // Registering at an index the core already holds replaces it. `Status` normally writes the
+        // last status (0 here) into R0, so the marker proves the override took, not the original.
+        let mut vm = VmInterpretedExecutor::new(None);
+        let index = BuiltinFn::Status.index();
+        assert!(vm.builtin_handler(index).is_some(), "default must be present");
+        vm.register_builtin(index, marker_builtin);
+        dispatch_builtin(&mut vm, index).expect("dispatch overridden builtin");
+        assert_eq!(vm.registers().raw[0], 0xABCD);
+    }
+
+    #[test]
+    fn unregistered_index_is_an_invalid_call() {
+        let mut vm = VmInterpretedExecutor::new(None);
+        assert!(vm.builtin_handler(9998).is_none());
+        assert!(matches!(
+            dispatch_builtin(&mut vm, 9998),
+            Err(VmExecutionError::InvalidFunctionId)
+        ));
+    }
+
+    #[test]
+    fn every_default_builtin_is_registered() {
+        // The default set installs each BuiltinFn id, so no program that compiled against the ABI
+        // finds a hole where the old match had an arm.
+        let vm = VmInterpretedExecutor::new(None);
+        for builtin in [
+            BuiltinFn::Write,
+            BuiltinFn::MapNew,
+            BuiltinFn::Poll,
+            BuiltinFn::CtxNew,
+            BuiltinFn::GlobalSetList,
+            BuiltinFn::TcpListen,
+        ] {
+            assert!(
+                vm.builtin_handler(builtin.index()).is_some(),
+                "default builtin {builtin:?} not registered"
+            );
+        }
     }
 }

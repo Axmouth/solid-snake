@@ -21,6 +21,10 @@ CallFn(id):
 This keeps one call path and one calling convention for user functions, library functions, and host
 functions. It also means adding a host capability never adds an opcode.
 
+The dispatch inside `callfn` reads its handler from a per-executor registry rather than a hardcoded
+match, so the VM core does not bake in which builtins exist and a host can add or override one. That
+mechanism is BUILTIN_REGISTRY.md. This doc fixes the id partition and calling convention it sits on.
+
 ## Partitioning the id space
 
 Builtin ids are reserved by a fixed boundary, not adjusted per compilation. A per-compilation base

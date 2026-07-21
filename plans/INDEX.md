@@ -22,6 +22,8 @@ Mostly current and self-describing. Grouped by theme.
   growable backing plus programmable strings; stages 1a and 1b BUILT and reviewed).
 - **Modules and stdlib**: MODULES (compile-time AST imports, BUILT v1), HTTP (std.http, BUILT),
   WEB_SERVER_TARGET, ROADMAP_GENERICS_STDLIB, TEST_HARNESS, ASSESSMENTS (the futures ledger).
+- **Performance**: PROFILING (HTTP server profiling method and findings, single-core throughput and
+  memory, the harness in `tools/profiling/`).
 
 ## Runtime foundation (VM side), with build status
 

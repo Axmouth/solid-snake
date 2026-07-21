@@ -688,3 +688,23 @@ Deferred (additive, reuses the substrate, user code unchanged):
 
 Everything under "build now" is safe regardless of those: it is blocking-looking code over a swappable
 capability on a non-blocking readiness substrate, common to every candidate surface.
+
+## Scheduler invocation convention (design item)
+
+Today a concurrent program must end `main` with `scheduler_run()`, and a `spawn` without it silently
+does nothing. That is a real footgun: a server that binds and then hangs with no diagnostic, because
+the accept task was queued but never drained. The fix is to make the scheduler ambient rather than a
+call the programmer must remember.
+
+- **Implicit drain.** The compiler appends a scheduler drain to the end of `main` (after the user's
+  code), so a `spawn` always runs to completion without an explicit `scheduler_run()`. The explicit
+  call stays available for the case where a program wants to interleave its own code with the drain,
+  but the common case needs nothing.
+- **Elision when unused.** A whole-tree analysis that finds no `spawn` and no poll or async I/O in
+  the reachable program elides the scheduler machinery entirely, so a non-concurrent program pays
+  nothing. This is the same reachability question the doctrine already wants for dead builtins.
+- **Diagnostic fallback.** Until the implicit drain lands, a `spawn` in a program with no reachable
+  `scheduler_run()` should at least be a descriptive warning rather than a silent hang.
+
+This pairs with the "colorless, invisible surface" goal above: needing to call `scheduler_run()` by
+hand is exactly the kind of concurrency bookkeeping the surface is meant to hide.

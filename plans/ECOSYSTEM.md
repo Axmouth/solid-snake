@@ -19,6 +19,15 @@ visibility once the pieces they need exist.
   collections. Good stress test for the language surface and a compelling demo entry. Wants the
   growable buffer or decent string handling first (parsing and printing s-expressions), so it
   pairs naturally with the Bytes/buffer arc.
+- **A tested language guide (a book).** A tutorial and reference for the language, in the shape of
+  the Rust book: prose chapters with runnable code snippets. The snippets must be compiled and run
+  by the test suite (each with its expected output, like the golden examples), so the guide cannot
+  drift ahead of or behind the compiler. Extract the snippets from the book source and run them
+  through the same runner the goldens use, failing the build when a snippet stops compiling or its
+  output changes. This keeps documentation honest by construction and doubles as broad coverage of
+  the language surface. Wants a stable-enough surface to be worth writing against, so it trails the
+  core language arcs, but the harness (extract, compile, run, compare) is cheap and can start small
+  with a handful of chapters.
 
 Related non-plan item: the working branch `parser-refactor` should merge to `main` eventually
 (the name is long obsolete). Everything is committed and green. Do it as a clean checkpoint,

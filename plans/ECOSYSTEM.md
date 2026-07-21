@@ -1,7 +1,8 @@
 # Ecosystem and demo backlog
 
-Captured ideas for outward-facing surface and tooling, so they are not forgotten. None are
-started. Priority is lower than the language and runtime arcs, but they are cheap wins for
+Captured ideas for outward-facing surface and tooling. The web demo, the clickable examples
+gallery, the GitHub Pages workflow, and the Lisp interpreter example are now BUILT (see below);
+the rest remain ideas. Priority is lower than the language and runtime arcs, but they are cheap wins for
 visibility once the pieces they need exist.
 
 - **Web demo on GitHub Pages.** The compiler already has a WASM-friendly path (`run_to_string`

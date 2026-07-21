@@ -558,7 +558,7 @@ impl VmInterpretedExecutor {
     /// The builtin handler at an index, if one is installed. Read out before dispatch so the call
     /// holds no borrow into the executor it mutates (handlers are `Copy` function pointers).
     #[inline(always)]
-    pub fn builtin_handler(&self, index: u64) -> Option<BuiltinHandler> {
+    pub(crate) fn builtin_handler(&self, index: u64) -> Option<BuiltinHandler> {
         self.builtins.get(index)
     }
 

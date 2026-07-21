@@ -63,3 +63,31 @@ that needs them. Function pointers are `Copy`, which keeps dispatch a borrow-cle
 Correctness (the zero-behavior-change and borrow-safety of the copy-then-call), simplification and
 altitude (is the registry the right shape, or is it ceremony over a match), and an ABI-stability
 angle (does anything here let a program's baked-in builtin ids drift).
+
+## Review outcomes (three angles: correctness, simplification/altitude, ABI)
+
+Built, then reviewed from three angles. All findings were small hardening, none structural: the
+altitude reviewer affirmed the shape (a `Vec<Option<fn>>` on the executor, `with_defaults` as data
+rather than enum duplication, `index()` and `builtin_handler` earning their places). Applied:
+
+- Correctness: `get` and `register` reject a `u64` index that does not fit `usize` rather than
+  truncating (a real divergence on wasm32, where a malformed builtin id could otherwise wild
+  dispatch instead of trapping) or overflowing `index + 1`. Test
+  `a_too_wide_index_traps_instead_of_truncating`.
+- ABI: the move from an exhaustive `match` to a hand-listed slice dropped the compiler-enforced
+  guarantee that every `BuiltinFn` has a handler. Restored as a runtime guardrail:
+  `every_builtin_variant_resolves_to_a_handler` iterates all variants (via `EnumIter`), replacing
+  the former six-of-forty-five spot check. `with_defaults` also `debug_assert`s no default index
+  is installed twice.
+- ABI: host id allocation gained a rule. `BUILTIN_HOST_BASE` marks the boundary. A host adds a new
+  builtin at or above it so a future core builtin cannot collide, and registers below it only to
+  knowingly override a core builtin. Documented at `register` and here.
+- Altitude: `BuiltinRegistry` and its `register`/`get`/`with_defaults`, plus `builtin_handler`,
+  are now `pub(crate)`. The one public host seam is `register_builtin` (with the `pub`
+  `BuiltinHandler` type), so the registry's `Vec` representation no longer leaks into the public
+  contract. The dead `Default` impl was removed.
+
+Verified sound and not changed: borrow safety of the copy-then-call under re-entrant handlers, the
+byte-for-byte zero-behavior-change of the default set (all forty-five arms diffed name by name),
+and that no compiled artifact can reach a different handler (index equals discriminant end to end,
+`BuiltinFn` stays the sole id authority).

@@ -15,10 +15,11 @@ pub type BuiltinHandler = fn(&mut VmInterpretedExecutor) -> Result<(), VmExecuti
 
 /// The executor's builtin table, indexed by builtin index (the id with `FUNC_BUILTIN_FLAG`
 /// stripped). The core installs a default set at construction, and a host may add or override
-/// handlers without editing the core, which is the pluggable-builtin seam. See
+/// handlers without editing the core, which is the pluggable-builtin seam. Internal to the crate:
+/// a host reaches it only through `VmInterpretedExecutor::register_builtin`. See
 /// `plans/BUILTIN_REGISTRY.md`.
 #[derive(Clone)]
-pub struct BuiltinRegistry {
+pub(crate) struct BuiltinRegistry {
     handlers: Vec<Option<BuiltinHandler>>,
 }
 
@@ -27,7 +28,7 @@ impl BuiltinRegistry {
     /// the shared compiler-and-VM source of truth for default ids, so registering here keeps the
     /// id ABI unchanged while moving dispatch off a hardcoded match. Each pair appears once, the
     /// same information the former match arm carried.
-    pub fn with_defaults() -> Self {
+    pub(crate) fn with_defaults() -> Self {
         let mut registry = BuiltinRegistry {
             handlers: Vec::new(),
         };
@@ -79,32 +80,45 @@ impl BuiltinRegistry {
             (BuiltinFn::GlobalSetList, builtin_global_set_retained),
         ];
         for (builtin, handler) in defaults {
+            // Every default index is distinct, so a collision here is a copy-paste mistake in the
+            // list above, not an intentional override. Trip it in tests rather than silently
+            // last-write-win. The host override path (`register`) stays permissive by design.
+            debug_assert!(
+                registry.get(builtin.index()).is_none(),
+                "duplicate default builtin at index {}",
+                builtin.index()
+            );
             registry.register(builtin.index(), *handler);
         }
         registry
     }
 
     /// Install a handler at a builtin index, adding a new builtin or replacing a default. A host
-    /// uses this to extend or override the core set. Indices outside the default range are the
-    /// host's to claim, per `plans/BUILTIN_REGISTRY.md`.
-    pub fn register(&mut self, index: u64, handler: BuiltinHandler) {
-        let index = index as usize;
+    /// uses this to extend (indices at or above `BUILTIN_HOST_BASE`) or knowingly override a core
+    /// builtin (a default index). See `plans/BUILTIN_REGISTRY.md`. A `u64` index that does not fit
+    /// the platform's addressable table is rejected rather than truncated or overflowed, since only
+    /// a stock 0-based index is ever a real builtin.
+    pub(crate) fn register(&mut self, index: u64, handler: BuiltinHandler) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        let Some(len) = index.checked_add(1) else {
+            return;
+        };
         if index >= self.handlers.len() {
-            self.handlers.resize(index + 1, None);
+            self.handlers.resize(len, None);
         }
         self.handlers[index] = Some(handler);
     }
 
-    /// The handler at an index, if one is installed.
+    /// The handler at an index, if one is installed. A `u64` index wider than the platform's
+    /// `usize` (reachable only from corrupt or adversarial bytecode on a 32-bit target such as
+    /// wasm32) resolves to nothing rather than truncating into a valid slot, so a malformed builtin
+    /// id always traps as invalid instead of wild-dispatching.
     #[inline(always)]
-    pub fn get(&self, index: u64) -> Option<BuiltinHandler> {
-        self.handlers.get(index as usize).copied().flatten()
-    }
-}
-
-impl Default for BuiltinRegistry {
-    fn default() -> Self {
-        Self::with_defaults()
+    pub(crate) fn get(&self, index: u64) -> Option<BuiltinHandler> {
+        let index = usize::try_from(index).ok()?;
+        self.handlers.get(index).copied().flatten()
     }
 }
 
@@ -1334,22 +1348,38 @@ mod tests {
     }
 
     #[test]
-    fn every_default_builtin_is_registered() {
-        // The default set installs each BuiltinFn id, so no program that compiled against the ABI
-        // finds a hole where the old match had an arm.
+    fn every_builtin_variant_resolves_to_a_handler() {
+        // The former dispatch was an exhaustive match, so a new BuiltinFn variant without a
+        // handler was a compile error. The registry is a hand-listed slice instead, so this test
+        // is the replacement guardrail: every declared builtin id must resolve, or the compiler's
+        // id set and the VM's handler set have drifted (a silent InvalidFunctionId at runtime).
+        use strum::IntoEnumIterator;
         let vm = VmInterpretedExecutor::new(None);
-        for builtin in [
-            BuiltinFn::Write,
-            BuiltinFn::MapNew,
-            BuiltinFn::Poll,
-            BuiltinFn::CtxNew,
-            BuiltinFn::GlobalSetList,
-            BuiltinFn::TcpListen,
-        ] {
+        for builtin in BuiltinFn::iter() {
             assert!(
                 vm.builtin_handler(builtin.index()).is_some(),
-                "default builtin {builtin:?} not registered"
+                "builtin {builtin:?} (index {}) has no registered handler",
+                builtin.index()
             );
         }
+    }
+
+    #[test]
+    fn a_too_wide_index_traps_instead_of_truncating() {
+        // On a 32-bit target (wasm32) `index as usize` would truncate; a malformed id whose low
+        // bits alias a valid index must still trap as invalid, never wild-dispatch. Guard holds on
+        // 64-bit too: an index past usize resolves to nothing.
+        let mut vm = VmInterpretedExecutor::new(None);
+        let wide = (u32::MAX as u64) + 1 + BuiltinFn::Write.index();
+        if usize::try_from(wide).is_err() {
+            assert!(vm.builtin_handler(wide).is_none());
+            assert!(matches!(
+                dispatch_builtin(&mut vm, wide),
+                Err(VmExecutionError::InvalidFunctionId)
+            ));
+        }
+        // register rejects an unaddressable index rather than overflowing.
+        vm.register_builtin(u64::MAX, marker_builtin);
+        assert!(vm.builtin_handler(u64::MAX).is_none() || usize::try_from(u64::MAX).is_ok());
     }
 }

@@ -92,7 +92,8 @@ Keep, with a caveat:
 ## Order of execution
 
 1. Add reserved-id dispatch to the `callfn` handler (BUILTIN_FUNCS.md): the `FUNC_BUILTIN_FLAG`
-   test, a native-builtin table on the executor, and the NULL sentinel.
+   test, a native-builtin table on the executor, and the NULL sentinel. DONE, and the table is a
+   pluggable per-executor registry a host can extend (BUILTIN_REGISTRY.md).
 2. Move the byte `write` behind a reserved id and migrate `print` onto it, formatting in the
    lowering, retiring the typed print opcodes.
 3. Move the debug channel behind a reserved id, once the text assembler can emit builtin calls.

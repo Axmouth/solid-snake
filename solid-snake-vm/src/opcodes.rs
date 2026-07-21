@@ -1,6 +1,6 @@
 use num_enum::TryFromPrimitive;
 use solid_snake_vm_macros::DecodedInstructionEnum;
-use strum_macros::EnumString;
+use strum_macros::{EnumIter, EnumString};
 
 use crate::executor::ext::VmExecutionError;
 use crate::executor::interpreted::implimentation::{
@@ -27,6 +27,14 @@ pub const FUNC_BUILTIN_FLAG: u64 = 1 << 63;
 /// error rather than a wild jump.
 pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
 
+/// The boundary between core and host builtin indices. Indices below this are the core's, reserved
+/// for `BuiltinFn` and its banded growth. A host adding a new builtin claims an index at or above
+/// this base so a future core builtin can never collide with it, keeping host-extended programs
+/// stable across VM versions. Overriding an existing core builtin is the one intended reason to
+/// register below the base. The core set today occupies only the low tens of ids, so the base is
+/// set far above any plausible core ceiling while leaving most of the 2^63 index space to hosts.
+pub const BUILTIN_HOST_BASE: u64 = 1 << 32;
+
 /// The builtin function registry: a stable ABI shared by the compiler and the VM, like syscall
 /// numbers. The compiler emits `CallFn(BuiltinFn::X.id())` and the VM dispatches on the same index.
 /// Values are deliberate and must not be renumbered, only appended to. Categories are banded so the
@@ -36,7 +44,7 @@ pub const NULL_FUNC_ID: u64 = FUNC_BUILTIN_FLAG | (FUNC_BUILTIN_FLAG - 1);
 /// used to live here (`WriteInt`/`WriteFloat`/`WriteBool`, ids 1 through 3) are retired: `print`
 /// now formats in the language with `str` and writes with `write_str`, so those ids are unused. See
 /// `plans/INSTRUCTION_SET_DOCTRINE.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive, EnumIter)]
 #[repr(u64)]
 pub enum BuiltinFn {
     /// Write raw bytes to the output sink: R1 = heap section index, R2 = byte offset, R3 = length.

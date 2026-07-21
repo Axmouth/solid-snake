@@ -8,16 +8,16 @@
 # case-insensitively by lowercasing at parse time, which HTTP permits. Built on byte_at plus an
 # alphabet lookup because no byte-to-string primitive exists and header names are short.
 def http_lower(s: String) -> String:
-    let out = ""
+    let out = str_buf()
     let i = 0
     while i < len(s):
         let b = byte_at(s, i)
         if b >= 65 and b <= 90:
-            out = out + substring("abcdefghijklmnopqrstuvwxyz", b - 65, b - 64)
+            buf_push(out, substring("abcdefghijklmnopqrstuvwxyz", b - 65, b - 64))
         else:
-            out = out + char_at(s, i)
+            buf_push(out, char_at(s, i))
         i = i + 1
-    return out
+    return buf_str(out)
 
 # The first position of `needle` in `s` at or after `start`, or -1. The prelude's index_of finds
 # single characters; header parsing needs the two-byte and four-byte terminators.
@@ -53,14 +53,14 @@ def http_trim_left(s: String) -> String:
 # built from client-controlled bytes (a reflected request body) cannot terminate its line early
 # and inject headers or a premature body into the response.
 def http_strip_crlf(s: String) -> String:
-    let out = ""
+    let out = str_buf()
     let i = 0
     while i < len(s):
         let b = byte_at(s, i)
         if b != 13 and b != 10:
-            out = out + char_at(s, i)
+            buf_push(out, char_at(s, i))
         i = i + 1
-    return out
+    return buf_str(out)
 
 def http_status_text(status: Int) -> String:
     if status == 200:

@@ -2397,6 +2397,25 @@ mod codegen_tests {
     }
 
     #[test]
+    fn str_buf_building_is_linear_not_quadratic() {
+        // The point of the buffer: building a large string is linear. A per-character `+`
+        // accumulator reallocates the whole result every step, so N characters cost O(N^2) heap
+        // bytes churned; the buffer amortizes to O(N). The proxy for "linear" here is the heap
+        // peak: building 4000 characters through the buffer holds one growing backing plus small
+        // temporaries, a bounded number of live sections, not thousands. A quadratic `+` version
+        // would leave a trail of ever-larger intermediate strings.
+        let (vm, out) = run_src(
+            "let b = str_buf()\nlet i = 0\nwhile i < 4000:\n    buf_push(b, \"x\")\n    i = i + 1\nprint(buf_len(b))\n",
+        );
+        assert_eq!(out, "4000\n");
+        assert!(
+            vm.heap_section_count() <= 12,
+            "buffer building should hold a bounded working set, peak {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn str_buf_scoped_buffers_do_not_leak() {
         // A buffer created and dropped per call must release its object and backing every time:
         // heap peak stays flat across many iterations instead of growing by two sections each.

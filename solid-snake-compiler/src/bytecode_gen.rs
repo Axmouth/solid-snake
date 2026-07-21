@@ -900,7 +900,8 @@ fn lower_body(
                 | Builtin::BufPush
                 | Builtin::BufPushByte
                 | Builtin::BufToStr
-                | Builtin::BufLen => {
+                | Builtin::BufLen
+                | Builtin::ArrayClone => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -964,6 +965,7 @@ fn lower_body(
                         Builtin::BufPushByte => BuiltinFn::BufPushByte,
                         Builtin::BufToStr => BuiltinFn::BufToStr,
                         Builtin::BufLen => BuiltinFn::BufLen,
+                        Builtin::ArrayClone => BuiltinFn::ArrayClone,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -3378,6 +3380,40 @@ print("served", served)
             "let xs = list([\"a\"])\npush(xs, \"b\")\npush(xs, \"c\")\nprint(xs[0])\nprint(xs[2])\nprint(len(xs))\n",
         );
         assert_eq!(out, "a\nc\n3\n");
+    }
+
+    #[test]
+    fn list_from_named_array_does_not_alias_it() {
+        // Bug 11: `list(arr)` used to share the source array as the list's backing, so growing
+        // the list freed the still-live array. Now the list clones a uniquely-owned backing, so
+        // the source array survives a grow intact, for both value and reference elements.
+        let (vm, out) = run_src(
+            "let a = [1, 2, 3]\nlet xs = list(a)\npush(xs, 4)\nlet s = \"AAAAAAAA\" + \"BBBBBBBB\"\nprint(a[0], a[1], a[2])\nprint(len(xs), xs[3])\n",
+        );
+        assert_eq!(out, "1 2 3\n4 4\n");
+        assert_eq!(vm.handles().live_count(), 0);
+
+        let (vm2, out2) = run_src(
+            "let a = [\"aa\", \"bb\"]\nlet xs = list(a)\npush(xs, \"cc\")\nprint(a[0], a[1])\nprint(xs[0], xs[2], len(xs))\n",
+        );
+        assert_eq!(out2, "aa bb\naa cc 3\n");
+        assert_eq!(vm2.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn list_from_array_of_references_does_not_leak() {
+        // The clone retains reference elements, so the source array and the list each release
+        // their own count exactly once. Repeated construct-and-drop keeps the heap flat.
+        let (vm, out) = run_src(
+            "type Box:\n    v: Int\n\nlet i = 0\nwhile i < 50:\n    let a = [Box(i), Box(i)]\n    let xs = list(a)\n    push(xs, Box(i))\n    i = i + 1\nprint(\"done\")\n",
+        );
+        assert_eq!(out, "done\n");
+        assert!(
+            vm.heap_section_count() <= 40,
+            "list(arr) clone leaked, peak {} sections",
+            vm.heap_section_count()
+        );
+        assert_eq!(vm.handles().live_count(), 0);
     }
 
     #[test]

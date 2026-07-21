@@ -20,7 +20,7 @@ flatten path with its result discarded, so undefined names and type faults surfa
 they would in any other position. Regression tests `statements_require_their_own_line` and
 `bare_expression_statements_are_checked_not_dropped`.
 
-## Bug 11 (OPEN, critical): `list(arr)` shares the source array as its backing, so a grow frees it
+## Bug 11 (FIXED): `list(arr)` shared the source array as its backing, so a grow freed it
 
 `list(arr)` installs the source array itself as the new list's backing (the `list()` lowering in
 `intermediate_pass1.rs` passes `arr_var` as the `GROWABLE_BACKING_OFFSET` field, and `StructNew`

@@ -83,6 +83,7 @@ impl BuiltinRegistry {
             (BuiltinFn::BufPushByte, builtin_buf_push_byte),
             (BuiltinFn::BufToStr, builtin_buf_to_str),
             (BuiltinFn::BufLen, builtin_buf_len),
+            (BuiltinFn::ArrayClone, builtin_array_clone),
         ];
         for (builtin, handler) in defaults {
             // Every default index is distinct, so a collision here is a copy-paste mistake in the
@@ -358,6 +359,42 @@ fn builtin_buf_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
     let buf = executor.registers().raw[1] as usize;
     let len = read_header_u64(executor, buf, GROWABLE_LEN_OFFSET)?;
     executor.registers_mut().raw[0] = len;
+    Ok(())
+}
+
+/// `array_clone`: a fresh array section holding a copy of the array in R1, in R0. Reference
+/// elements are retained so the copy owns its own references independently of the source. Emitted
+/// by `list(arr)` so the new list has a solely-owned backing (Bug 11): sharing the source array as
+/// the backing let a grow free a still-live array.
+fn builtin_array_clone(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        adjust_refcount, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, REFCOUNT_OFFSET,
+    };
+    let src = executor.registers().raw[1] as usize;
+    let n = read_header_u64(executor, src, ARRAY_LENGTH_OFFSET)? as usize;
+    let desc = read_header_u64(executor, src, DESCRIPTOR_OFFSET)?;
+    let elem_is_ref = executor
+        .descriptor(desc as usize)
+        .and_then(|d| d.array_elem_ref)
+        .unwrap_or(false);
+
+    let new = executor.heap_mut().alloc(ARRAY_DATA_OFFSET + n * 8)?;
+    write_header_u64(executor, new, DESCRIPTOR_OFFSET, desc)?;
+    write_header_u64(executor, new, REFCOUNT_OFFSET, 1)?;
+    write_header_u64(executor, new, ARRAY_LENGTH_OFFSET, n as u64)?;
+    // Copy the element bytes wholesale, then, for a reference element type, retain each copied
+    // element so the clone holds its own count. The source keeps its counts, so both are balanced.
+    for j in 0..n {
+        let e = read_header_u64(executor, src, ARRAY_DATA_OFFSET + j * 8)?;
+        write_header_u64(executor, new, ARRAY_DATA_OFFSET + j * 8, e)?;
+    }
+    if elem_is_ref {
+        for j in 0..n {
+            let e = read_header_u64(executor, new, ARRAY_DATA_OFFSET + j * 8)? as usize;
+            adjust_refcount(executor, e, 1)?;
+        }
+    }
+    executor.registers_mut().raw[0] = new as u64;
     Ok(())
 }
 

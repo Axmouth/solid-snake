@@ -222,6 +222,7 @@ pub enum Builtin {
     BufPushByte,
     BufToStr,
     BufLen,
+    ArrayClone,
     Substring,
     /// The fallible-builtin convention (see `plans/BUILTINS.md`). A fallible builtin sets a status
     /// (0 = ok, nonzero = an error code) and returns a value; a prelude wrapper reads the status with
@@ -351,6 +352,7 @@ impl Builtin {
             Builtin::BufPushByte => "buf_push_byte",
             Builtin::BufToStr => "buf_to_str",
             Builtin::BufLen => "buf_len",
+            Builtin::ArrayClone => "<array_clone>",
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
             Builtin::Status => "__status",
@@ -401,6 +403,7 @@ impl Builtin {
             Builtin::BufPushByte => Some(2),
             Builtin::BufToStr => Some(1),
             Builtin::BufLen => Some(1),
+            Builtin::ArrayClone => Some(1),
             Builtin::Substring => Some(3),
             Builtin::ParseInt => Some(1),
             Builtin::Status => Some(0),
@@ -454,6 +457,7 @@ impl Builtin {
             Builtin::BufPushByte => None,
             Builtin::BufToStr => Some(IntermediateType::String),
             Builtin::BufLen => Some(IntermediateType::Int),
+            Builtin::ArrayClone => None,
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
             Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
@@ -3869,6 +3873,28 @@ pub fn flatten_expr_to_var(
                     scope_id: ctx.current_scope,
                 });
 
+                // Clone the source array into a fresh, uniquely-owned backing rather than sharing
+                // the array itself. A shared backing let a later grow free the still-live source
+                // array out from under its binding (Bug 11); the clone retains reference elements
+                // so both the array and the list own their references.
+                let backing = fresh_temp_of_type(
+                    ctx,
+                    IntermediateType::Array {
+                        inner: Box::new(inner.clone()),
+                    },
+                    expr.span,
+                );
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::CallBuiltin {
+                        builtin: Builtin::ArrayClone,
+                        args: vec![arr_var.clone()],
+                        dest: Some(backing.clone()),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
                 ctx.set_type(
                     target.id(),
                     IntermediateType::List {
@@ -3882,14 +3908,16 @@ pub fn flatten_expr_to_var(
                         descriptor: ctx.layout.list_descriptor_id(),
                         size: GROWABLE_HEADER_SIZE,
                         offsets: vec![GROWABLE_LEN_OFFSET, GROWABLE_CAP_OFFSET, GROWABLE_BACKING_OFFSET],
-                        args: vec![n.clone(), n.clone(), arr_var.clone()],
+                        args: vec![n.clone(), n.clone(), backing.clone()],
                     },
                     span: expr.span,
                     statement_id,
                     scope_id: ctx.current_scope,
                 });
 
-                // StructNew retained the backing array; drop the source temp to balance.
+                // StructNew retained the cloned backing; drop the clone temp to balance. The source
+                // array temp is dropped too when it is one (it is no longer the list's storage).
+                all_instrs.push(IRInstruction::drop(backing, expr.span, statement_id, ctx.current_scope));
                 if arr_var.is_temp() {
                     all_instrs.push(IRInstruction::drop(arr_var, expr.span, statement_id, ctx.current_scope));
                 }

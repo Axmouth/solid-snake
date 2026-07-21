@@ -20,6 +20,43 @@ flatten path with its result discarded, so undefined names and type faults surfa
 they would in any other position. Regression tests `statements_require_their_own_line` and
 `bare_expression_statements_are_checked_not_dropped`.
 
+## Bug 11 (OPEN, critical): `list(arr)` shares the source array as its backing, so a grow frees it
+
+`list(arr)` installs the source array itself as the new list's backing (the `list()` lowering in
+`intermediate_pass1.rs` passes `arr_var` as the `GROWABLE_BACKING_OFFSET` field, and `StructNew`
+retains it, so the array has refcount 2: the `arr` local and the list). Pushing past capacity
+reaches `growable_reserve`, which frees the old backing unconditionally on grow (sound only when
+the backing is solely owned). So a still-live user array is freed out from under its own binding.
+Runtime repro:
+
+```
+let arr = [1, 2, 3]
+let xs = list(arr)
+push(xs, 4)                 # grows, frees arr's storage
+let s = "AAAAAAAA" + "BBBBBBBB"   # reuses the freed section
+print(arr[0])              # prints 0x4141414141414141, reading foreign bytes
+```
+
+Without the intervening allocation it traps immediately (NullPointerException on `arr[0]`), and
+`arr` going out of scope double-releases the reused section. Pre-existing: the old `list_push`
+grow path had the same unconditional free; the growable-buffer arc did not introduce it but its
+shared `growable_reserve` now documents the sole-ownership precondition this violates. The buffer
+is immune (its backing is created inside `buf_new` and never escapes). Fix: `list(arr)` must copy
+the array into a fresh, uniquely owned backing (retaining reference elements so both the array and
+the list own their references), rather than sharing the array. Found by the arc 1a adversarial
+review.
+
+## Bug 12 (OPEN, moderate): intrinsic-builtin call arguments are not type-checked
+
+An `@intrinsic.builtin` binding checks only arity, never parameter types, so an ill-typed call to
+a prelude intrinsic compiles and reaches the VM. `buf_push(b, 42)` (declared `buf_push(b: StrBuf,
+s: String)`) compiles and traps with NullPointerException; worse, an `Int` that happens to alias a
+live heap section index makes the builtin read that section as a string and copy foreign bytes,
+silent type confusion with no trap. The gap is general (it affects `push`, `write_str`, and every
+intrinsic), not specific to the buffer, but the buffer widened the surface. Fix: type-check call
+arguments against the prelude declaration's parameter types when an intrinsic binding is resolved.
+Found by the arc 1a adversarial review.
+
 ## Bug 10 (FIXED): type-mismatch diagnostics swapped expected and actual
 
 `let oops: Int = "text"` reported "Expected 'String', but got 'Int'", backwards: the declaration

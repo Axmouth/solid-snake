@@ -244,7 +244,7 @@ impl LayoutRegistry {
     /// the protocol and function registries.
     pub fn descriptors(&self, finalizer_for: impl Fn(&str) -> Option<u64>) -> Vec<Descriptor> {
         use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
-            LIST_BACKING_OFFSET, LIST_SIZE, MAP_OBJ_SIZE,
+            ARRAY_DATA_OFFSET, GROWABLE_BACKING_OFFSET, GROWABLE_HEADER_SIZE, MAP_OBJ_SIZE,
         };
 
         // Descriptors are placed by id into a dense table, sized to the highest id handed out.
@@ -276,8 +276,8 @@ impl LayoutRegistry {
         // The one list descriptor, placed at its allocated id if any list was built.
         if let Some(list_id) = self.list_descriptor {
             descriptors[list_id] = Descriptor {
-                size: LIST_SIZE as u32,
-                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                size: GROWABLE_HEADER_SIZE as u32,
+                ref_field_offsets: vec![GROWABLE_BACKING_OFFSET as u32],
                 finalizer: None,
                 array_elem_ref: None,
                 is_map: false,
@@ -287,16 +287,20 @@ impl LayoutRegistry {
         // non-ref array freed without tracing.
         if let Some(id) = self.strbuf_descriptor {
             descriptors[id] = Descriptor {
-                size: LIST_SIZE as u32,
-                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                size: GROWABLE_HEADER_SIZE as u32,
+                ref_field_offsets: vec![GROWABLE_BACKING_OFFSET as u32],
                 finalizer: None,
                 array_elem_ref: None,
                 is_map: false,
             };
         }
         if let Some(id) = self.strbuf_backing_descriptor {
+            // Deliberately shaped as a non-ref array descriptor (`array_elem_ref: Some(false)`),
+            // so the tracing code treats the byte backing by array rules and never traces its
+            // bytes. There is no `IntermediateType` for bytes to key the array cache on, so it
+            // gets its own id rather than going through `get_or_create_array_descriptor`.
             descriptors[id] = Descriptor {
-                size: 24,
+                size: ARRAY_DATA_OFFSET as u32,
                 ref_field_offsets: Vec::new(),
                 finalizer: None,
                 array_elem_ref: Some(false),

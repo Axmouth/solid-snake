@@ -80,6 +80,7 @@ impl BuiltinRegistry {
             (BuiltinFn::GlobalSetList, builtin_global_set_retained),
             (BuiltinFn::BufNew, builtin_buf_new),
             (BuiltinFn::BufPush, builtin_buf_push),
+            (BuiltinFn::BufPushByte, builtin_buf_push_byte),
             (BuiltinFn::BufToStr, builtin_buf_to_str),
             (BuiltinFn::BufLen, builtin_buf_len),
         ];
@@ -144,15 +145,15 @@ pub fn dispatch_builtin(
 /// against the list's logical length and read from its backing array.
 fn builtin_list_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+        ARRAY_DATA_OFFSET, GROWABLE_BACKING_OFFSET, GROWABLE_LEN_OFFSET,
     };
     let list = executor.registers().raw[1] as usize;
     let index = executor.registers().raw[2];
-    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)?;
+    let len = read_header_u64(executor, list, GROWABLE_LEN_OFFSET)?;
     if index >= len {
         return Err(VmExecutionError::InvalidMemoryAccess);
     }
-    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list, GROWABLE_BACKING_OFFSET)? as usize;
     let elem = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + index as usize * 8)?;
     executor.registers_mut().raw[0] = elem;
     Ok(())
@@ -164,12 +165,12 @@ fn builtin_list_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
 fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
         adjust_refcount, growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET,
-        DESCRIPTOR_OFFSET, LIST_LEN_OFFSET,
+        DESCRIPTOR_OFFSET, GROWABLE_LEN_OFFSET,
     };
     let list = executor.registers().raw[1] as usize;
     let value = executor.registers().raw[2];
 
-    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)? as usize;
+    let len = read_header_u64(executor, list, GROWABLE_LEN_OFFSET)? as usize;
     let backing = growable_reserve(executor, list, 1, 8)?;
     let backing_desc = read_header_u64(executor, backing, DESCRIPTOR_OFFSET)?;
     let elem_is_ref = executor
@@ -183,7 +184,7 @@ fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
     if elem_is_ref {
         adjust_refcount(executor, value as usize, 1)?;
     }
-    write_header_u64(executor, list, LIST_LEN_OFFSET, (len + 1) as u64)?;
+    write_header_u64(executor, list, GROWABLE_LEN_OFFSET, (len + 1) as u64)?;
     Ok(())
 }
 
@@ -192,17 +193,17 @@ fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecu
 /// caller takes it). Popping an empty list traps.
 fn builtin_list_pop(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, GROWABLE_BACKING_OFFSET, GROWABLE_LEN_OFFSET,
     };
     let list = executor.registers().raw[1] as usize;
-    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)? as usize;
+    let len = read_header_u64(executor, list, GROWABLE_LEN_OFFSET)? as usize;
     if len == 0 {
         return Err(VmExecutionError::InvalidMemoryAccess);
     }
-    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list, GROWABLE_BACKING_OFFSET)? as usize;
     let elem = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + (len - 1) * 8)?;
     // Shrink both lengths so the popped slot is no longer traced or freed with the list.
-    write_header_u64(executor, list, LIST_LEN_OFFSET, (len - 1) as u64)?;
+    write_header_u64(executor, list, GROWABLE_LEN_OFFSET, (len - 1) as u64)?;
     write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len - 1) as u64)?;
     executor.registers_mut().raw[0] = elem;
     Ok(())
@@ -212,17 +213,17 @@ fn builtin_list_pop(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
 /// the old value and retains the new one, so counts stay balanced.
 fn builtin_list_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        adjust_refcount, release_cascade, ARRAY_DATA_OFFSET, DESCRIPTOR_OFFSET, LIST_BACKING_OFFSET,
-        LIST_LEN_OFFSET,
+        adjust_refcount, release_cascade, ARRAY_DATA_OFFSET, DESCRIPTOR_OFFSET, GROWABLE_BACKING_OFFSET,
+        GROWABLE_LEN_OFFSET,
     };
     let list = executor.registers().raw[1] as usize;
     let index = executor.registers().raw[2];
     let value = executor.registers().raw[3];
-    let len = read_header_u64(executor, list, LIST_LEN_OFFSET)?;
+    let len = read_header_u64(executor, list, GROWABLE_LEN_OFFSET)?;
     if index >= len {
         return Err(VmExecutionError::InvalidMemoryAccess);
     }
-    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list, GROWABLE_BACKING_OFFSET)? as usize;
     let backing_desc = read_header_u64(executor, backing, DESCRIPTOR_OFFSET)?;
     let elem_is_ref = executor
         .descriptor(backing_desc as usize)
@@ -249,8 +250,8 @@ fn builtin_list_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
 /// zero: the first append grows through the shared reserve.
 fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, LIST_BACKING_OFFSET,
-        LIST_CAP_OFFSET, LIST_LEN_OFFSET, LIST_SIZE, REFCOUNT_OFFSET,
+        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, GROWABLE_BACKING_OFFSET,
+        GROWABLE_CAP_OFFSET, GROWABLE_LEN_OFFSET, GROWABLE_HEADER_SIZE, REFCOUNT_OFFSET,
     };
     let buf_desc = executor.registers().raw[1];
     let backing_desc = executor.registers().raw[2];
@@ -260,12 +261,12 @@ fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
     write_header_u64(executor, backing, REFCOUNT_OFFSET, 1)?;
     write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, 0)?;
 
-    let buf = executor.heap_mut().alloc(LIST_SIZE)?;
+    let buf = executor.heap_mut().alloc(GROWABLE_HEADER_SIZE)?;
     write_header_u64(executor, buf, DESCRIPTOR_OFFSET, buf_desc)?;
     write_header_u64(executor, buf, REFCOUNT_OFFSET, 1)?;
-    write_header_u64(executor, buf, LIST_LEN_OFFSET, 0)?;
-    write_header_u64(executor, buf, LIST_CAP_OFFSET, 0)?;
-    write_header_u64(executor, buf, LIST_BACKING_OFFSET, backing as u64)?;
+    write_header_u64(executor, buf, GROWABLE_LEN_OFFSET, 0)?;
+    write_header_u64(executor, buf, GROWABLE_CAP_OFFSET, 0)?;
+    write_header_u64(executor, buf, GROWABLE_BACKING_OFFSET, backing as u64)?;
     executor.registers_mut().raw[0] = buf as u64;
     Ok(())
 }
@@ -276,7 +277,7 @@ fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
 /// one doubling still reallocates once.
 fn builtin_buf_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, LIST_LEN_OFFSET,
+        growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, GROWABLE_LEN_OFFSET,
         STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
     };
     let buf = executor.registers().raw[1] as usize;
@@ -294,7 +295,7 @@ fn builtin_buf_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
         .bytes_n_with_offset(n, STRING_BYTES_OFFSET)?
         .to_vec();
 
-    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)? as usize;
+    let len = read_header_u64(executor, buf, GROWABLE_LEN_OFFSET)? as usize;
     let backing = growable_reserve(executor, buf, n, 1)?;
     executor
         .heap_mut()
@@ -304,7 +305,27 @@ fn builtin_buf_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     // The backing's length field mirrors the byte count. Nothing traces it (the backing is a
     // non-ref array), but keeping it true keeps the layout honest for inspection.
     write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + n) as u64)?;
-    write_header_u64(executor, buf, LIST_LEN_OFFSET, (len + n) as u64)?;
+    write_header_u64(executor, buf, GROWABLE_LEN_OFFSET, (len + n) as u64)?;
+    Ok(())
+}
+
+/// `buf_push_byte`: append the low byte of R2 to the buffer in R1. No allocation: the byte is
+/// written straight into the backing after a one-element reserve. Byte in, not a byte view out.
+fn builtin_buf_push_byte(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, GROWABLE_LEN_OFFSET,
+    };
+    let buf = executor.registers().raw[1] as usize;
+    let byte = executor.registers().raw[2] as u8;
+
+    let len = read_header_u64(executor, buf, GROWABLE_LEN_OFFSET)? as usize;
+    let backing = growable_reserve(executor, buf, 1, 1)?;
+    executor
+        .heap_mut()
+        .section_mut(backing)?
+        .bytes_n_with_offset_mut(1, ARRAY_DATA_OFFSET + len)?[0] = byte;
+    write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
+    write_header_u64(executor, buf, GROWABLE_LEN_OFFSET, (len + 1) as u64)?;
     Ok(())
 }
 
@@ -312,11 +333,11 @@ fn builtin_buf_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
 /// and stays usable. Whole strings in, one string out: no byte-level view crosses the boundary.
 fn builtin_buf_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        alloc_rc_string, ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+        alloc_rc_string, ARRAY_DATA_OFFSET, GROWABLE_BACKING_OFFSET, GROWABLE_LEN_OFFSET,
     };
     let buf = executor.registers().raw[1] as usize;
-    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)? as usize;
-    let backing = read_header_u64(executor, buf, LIST_BACKING_OFFSET)? as usize;
+    let len = read_header_u64(executor, buf, GROWABLE_LEN_OFFSET)? as usize;
+    let backing = read_header_u64(executor, buf, GROWABLE_BACKING_OFFSET)? as usize;
     let bytes = if len == 0 {
         Vec::new()
     } else {
@@ -333,9 +354,9 @@ fn builtin_buf_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExec
 
 /// `buf_len`: the buffer's current length in bytes, in R0.
 fn builtin_buf_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
-    use crate::executor::interpreted::opcode_impl::memory::LIST_LEN_OFFSET;
+    use crate::executor::interpreted::opcode_impl::memory::GROWABLE_LEN_OFFSET;
     let buf = executor.registers().raw[1] as usize;
-    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)?;
+    let len = read_header_u64(executor, buf, GROWABLE_LEN_OFFSET)?;
     executor.registers_mut().raw[0] = len;
     Ok(())
 }
@@ -923,7 +944,7 @@ fn builtin_file_exists(executor: &mut VmInterpretedExecutor) -> Result<(), VmExe
 /// the set, or an empty set, is a recoverable error. Timeout reports status 1.
 fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+        ARRAY_DATA_OFFSET, GROWABLE_BACKING_OFFSET, GROWABLE_LEN_OFFSET,
     };
     use super::handles::{IO_STATUS_OK, IO_STATUS_OTHER, IO_STATUS_PENDING};
 
@@ -931,8 +952,8 @@ fn builtin_poll(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionE
     // real array section whose length tracks the list's, and no reference to it escapes, so list
     // growth (which frees the old backing) cannot leave anything dangling.
     let list_section = executor.registers().raw[1] as usize;
-    let len = read_header_u64(executor, list_section, LIST_LEN_OFFSET)? as usize;
-    let backing = read_header_u64(executor, list_section, LIST_BACKING_OFFSET)? as usize;
+    let len = read_header_u64(executor, list_section, GROWABLE_LEN_OFFSET)? as usize;
+    let backing = read_header_u64(executor, list_section, GROWABLE_BACKING_OFFSET)? as usize;
     let mut ops = Vec::with_capacity(len);
     for i in 0..len {
         let value = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + i * 8)? as i64;
@@ -1433,12 +1454,12 @@ mod tests {
     /// field), id 1 = the byte backing (a non-ref array, freed without tracing bytes).
     fn buffer_test_vm() -> VmInterpretedExecutor {
         use crate::executor::interpreted::implimentation::Descriptor;
-        use crate::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET;
+        use crate::executor::interpreted::opcode_impl::memory::GROWABLE_BACKING_OFFSET;
         let mut vm = VmInterpretedExecutor::new(None);
         vm.set_descriptors(vec![
             Descriptor {
                 size: 40,
-                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                ref_field_offsets: vec![GROWABLE_BACKING_OFFSET as u32],
                 finalizer: None,
                 array_elem_ref: None,
                 is_map: false,
@@ -1522,13 +1543,13 @@ mod tests {
         // The buffer's descriptor traces the backing field, so one release cascades to the
         // backing: both sections are gone afterwards, no leak and no double-free.
         use crate::executor::interpreted::opcode_impl::memory::{
-            release_cascade, LIST_BACKING_OFFSET,
+            release_cascade, GROWABLE_BACKING_OFFSET,
         };
         let mut vm = buffer_test_vm();
         let buf = make_buf(&mut vm);
         push_str(&mut vm, buf, "grow me past the first backing");
         let backing =
-            read_header_u64(&vm, buf, LIST_BACKING_OFFSET).expect("backing") as usize;
+            read_header_u64(&vm, buf, GROWABLE_BACKING_OFFSET).expect("backing") as usize;
 
         release_cascade(&mut vm, buf).expect("release");
         assert!(vm.heap().section(buf).is_err(), "buffer section must be freed");

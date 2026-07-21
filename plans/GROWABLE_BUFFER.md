@@ -181,3 +181,34 @@ buffers, and the reference-counting of the backing across grow and finish), effi
 growth and the linear-building claim), altitude (is the stride-generic helper the right shape or
 over-generalized for two users today), and consistency (the buffer follows the list's conventions
 for headers, tracing, and prelude wrappers).
+
+## Arc 1a review outcomes (three angles: correctness/adversarial, efficiency, altitude/consistency)
+
+Built, then reviewed from three angles. The arc itself is sound and behavior-preserving. Applied
+in close-out:
+
+- Efficiency and altitude both flagged that criterion 2's byte-append was dropped, leaving a
+  per-character heap string allocation in the http builders. Added `buf_push_byte(Int)` and rewrote
+  `http_lower`/`http_strip_crlf` to build from byte values with no per-char allocation.
+- Altitude: renamed the shared growable-header constants `LIST_*_OFFSET`/`LIST_SIZE` to
+  `GROWABLE_*`/`GROWABLE_HEADER_SIZE`, since the list and buffer share the shape (the backing
+  keeps its `ARRAY_*` names, since it genuinely is an array). Renamed `buf_str` to `buf_to_str` for
+  the `int_to_str` convention. Fixed a doc-comment splice where the str_buf lowering landed
+  mid-`map()` comment, and spelled the strbuf backing descriptor's size as `ARRAY_DATA_OFFSET` with
+  a comment on its deliberate non-ref-array shape. The prefixed buffer API (`buf_push`/`buf_len`
+  rather than generic `push`/`len`) is kept, with the rationale recorded in the prelude.
+- Correctness: guarded the first capacity doubling with `checked_mul` (the repo no-panic rule), and
+  documented `growable_reserve`'s sole-ownership precondition.
+
+Two pre-existing bugs the adversarial angle surfaced are recorded as Bug 11 (critical: `list(arr)`
+shares its backing, so a grow frees the live array) and Bug 12 (moderate: intrinsic call arguments
+are not type-checked). Neither was introduced by the arc, but Bug 11 lives at the seam the shared
+routine now documents, so it is the immediate next fix.
+
+Verified sound and unchanged: the grow arithmetic at every boundary (empty, exactly-at-cap,
+multi-doubling bulk append), the list refactor's byte-for-byte equivalence, buffer reference
+counting across grow and finish, and the complete threading of StrBuf through every reference-type
+site. Deferred as noted: the grow-path and buf_push temporary `Vec` copies (a shared 1b cleanup
+when the reserve is next touched), consolidating the four inline `is_reference` copies onto
+`layout::is_reference` (pre-existing debt), and the `buf_to_str`-in-a-loop re-quadratic footgun
+(documented in the prelude).

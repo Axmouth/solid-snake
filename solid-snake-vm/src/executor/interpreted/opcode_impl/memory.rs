@@ -48,14 +48,16 @@ pub const STRING_BYTES_OFFSET: usize = 24;
 pub const ARRAY_LENGTH_OFFSET: usize = 16;
 pub const ARRAY_DATA_OFFSET: usize = 24;
 
-/// Growable list layout, following the object header: logical length, capacity, then the backing
-/// array's section index. The backing array stores the elements; its own length field holds the
-/// logical count (so element tracing on free visits only valid slots), while the list's capacity
-/// records the allocated room. The backing is a traced reference field of the list.
-pub const LIST_LEN_OFFSET: usize = 16;
-pub const LIST_CAP_OFFSET: usize = 24;
-pub const LIST_BACKING_OFFSET: usize = 32;
-pub const LIST_SIZE: usize = 40;
+/// The growable-object header, following the shared object header: logical length, capacity, then
+/// the backing array's section index. The list defined this shape and the string buffer reuses it,
+/// so the names are `GROWABLE_*` rather than list-specific (`plans/GROWABLE_BUFFER.md`). The
+/// backing array stores the elements; its own length field holds the logical count (so element
+/// tracing on free visits only valid slots), while the capacity records the allocated room. The
+/// backing is a traced reference field of the growable object.
+pub const GROWABLE_LEN_OFFSET: usize = 16;
+pub const GROWABLE_CAP_OFFSET: usize = 24;
+pub const GROWABLE_BACKING_OFFSET: usize = 32;
+pub const GROWABLE_HEADER_SIZE: usize = 40;
 
 /// A hash map `[descriptor][refcount][size][cap][value_ref][entries]`. `size` is the number of
 /// occupied entries and `cap` the slot count (a power of two). `value_ref` is 1 when values are
@@ -138,15 +140,22 @@ fn write_u64_at(
 /// stride, and the old backing is freed without releasing elements for the same reason. The
 /// backing's own length field (the traced element count) is carried over unchanged; length
 /// bookkeeping belongs to the caller, this routine only moves storage.
+///
+/// Precondition: the object owns its backing solely (refcount 1). Freeing on grow is only sound
+/// under that. The buffer satisfies it by construction (its backing is allocated inside `buf_new`
+/// and never escapes). `list(arr)` does not: it shares the source array as the backing, so a grow
+/// frees a still-live array. That is a known bug in the `list(arr)` lowering, not here (see
+/// `plans/KNOWN_BUGS.md`, Bug 11), and the fix is copy-on-construction so the list owns a unique
+/// backing.
 pub fn growable_reserve(
     executor: &mut VmInterpretedExecutor,
     obj: usize,
     additional: usize,
     stride: usize,
 ) -> Result<usize, VmExecutionError> {
-    let len = read_u64_at(executor, obj, LIST_LEN_OFFSET)? as usize;
-    let cap = read_u64_at(executor, obj, LIST_CAP_OFFSET)? as usize;
-    let backing = read_u64_at(executor, obj, LIST_BACKING_OFFSET)? as usize;
+    let len = read_u64_at(executor, obj, GROWABLE_LEN_OFFSET)? as usize;
+    let cap = read_u64_at(executor, obj, GROWABLE_CAP_OFFSET)? as usize;
+    let backing = read_u64_at(executor, obj, GROWABLE_BACKING_OFFSET)? as usize;
 
     let needed = len
         .checked_add(additional)
@@ -155,7 +164,12 @@ pub fn growable_reserve(
         return Ok(backing);
     }
 
-    let mut new_cap = if cap == 0 { 4 } else { cap * 2 };
+    let mut new_cap = if cap == 0 {
+        4
+    } else {
+        cap.checked_mul(2)
+            .ok_or(VmExecutionError::InvalidMemoryAccess)?
+    };
     while new_cap < needed {
         new_cap = new_cap
             .checked_mul(2)
@@ -189,8 +203,8 @@ pub fn growable_reserve(
     // The elements moved to the new backing, so free the old section without releasing them.
     executor.heap_mut().free(backing)?;
 
-    write_u64_at(executor, obj, LIST_BACKING_OFFSET, new as u64)?;
-    write_u64_at(executor, obj, LIST_CAP_OFFSET, new_cap as u64)?;
+    write_u64_at(executor, obj, GROWABLE_BACKING_OFFSET, new as u64)?;
+    write_u64_at(executor, obj, GROWABLE_CAP_OFFSET, new_cap as u64)?;
     Ok(new)
 }
 

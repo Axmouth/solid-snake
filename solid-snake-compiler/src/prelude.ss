@@ -44,15 +44,25 @@ def substring(s: String, start: Int, stop: Int) -> String:
     ...
 
 # The string buffer: linear string building (plans/GROWABLE_BUFFER.md). Create one with
-# `str_buf()`, append whole strings, read the result out once at the end. Appending is amortized
-# constant per byte where repeated `+` re-copies the whole accumulator every step. Strings go in
-# and one string comes out; there is no byte-level view of the contents.
+# `str_buf()`, append whole strings or single bytes, read the result out once at the end.
+# Appending is amortized constant per byte where repeated `+` re-copies the whole accumulator
+# every step. Strings and bytes go in and one string comes out; there is no byte-level view of the
+# contents. The operations are prefixed (`buf_push`, `buf_len`) rather than the generic `push`/`len`
+# verbs because a buffer is a transient builder, not a general collection: appending a whole string
+# does not match `push`'s one-element meaning, and keeping the surface distinct keeps it out of the
+# collection machinery that stage 1b will reshape.
 @intrinsic.builtin("buf_push")
 def buf_push(b: StrBuf, s: String):
     ...
 
-@intrinsic.builtin("buf_str")
-def buf_str(b: StrBuf) -> String:
+# Append one byte (the low 8 bits of `x`), no allocation. The dual of `byte_at`, for building from
+# byte values without materializing a one-character string per byte.
+@intrinsic.builtin("buf_push_byte")
+def buf_push_byte(b: StrBuf, x: Int):
+    ...
+
+@intrinsic.builtin("buf_to_str")
+def buf_to_str(b: StrBuf) -> String:
     ...
 
 @intrinsic.builtin("buf_len")

@@ -19,7 +19,7 @@ Mostly current and self-describing. Grouped by theme.
 - **Errors and I/O**: ERROR_HANDLING (Result, Option, `?`, traps), FILE_IO, TCP_NETWORKING,
   IO_DESIGN (the single-threaded concurrency and reactor design), COROUTINES (green threads, BUILT).
 - **Collections and data**: MAP_ITERATION, NON_STRING_MAP_KEYS, GROWABLE_BUFFER (stride-generic
-  growable backing plus programmable strings, PLANNED, staged 1a native buffer / 1b programmable).
+  growable backing plus programmable strings; stage 1a BUILT and reviewed, stage 1b PLANNED).
 - **Modules and stdlib**: MODULES (compile-time AST imports, BUILT v1), HTTP (std.http, BUILT),
   WEB_SERVER_TARGET, ROADMAP_GENERICS_STDLIB, TEST_HARNESS, ASSESSMENTS (the futures ledger).
 

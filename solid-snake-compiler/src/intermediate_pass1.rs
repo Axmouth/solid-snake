@@ -219,6 +219,7 @@ pub enum Builtin {
     /// the prelude.
     BufNew,
     BufPush,
+    BufPushByte,
     BufToStr,
     BufLen,
     Substring,
@@ -293,7 +294,8 @@ impl Builtin {
             "write_byte" => Some(Builtin::WriteByte),
             "byte_at" => Some(Builtin::ByteAt),
             "buf_push" => Some(Builtin::BufPush),
-            "buf_str" => Some(Builtin::BufToStr),
+            "buf_push_byte" => Some(Builtin::BufPushByte),
+            "buf_to_str" => Some(Builtin::BufToStr),
             "buf_len" => Some(Builtin::BufLen),
             "substring" => Some(Builtin::Substring),
             "parse_int" => Some(Builtin::ParseInt),
@@ -346,7 +348,8 @@ impl Builtin {
             Builtin::ByteAt => "byte_at",
             Builtin::BufNew => "str_buf",
             Builtin::BufPush => "buf_push",
-            Builtin::BufToStr => "buf_str",
+            Builtin::BufPushByte => "buf_push_byte",
+            Builtin::BufToStr => "buf_to_str",
             Builtin::BufLen => "buf_len",
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
@@ -395,6 +398,7 @@ impl Builtin {
             Builtin::ByteAt => Some(2),
             Builtin::BufNew => Some(0),
             Builtin::BufPush => Some(2),
+            Builtin::BufPushByte => Some(2),
             Builtin::BufToStr => Some(1),
             Builtin::BufLen => Some(1),
             Builtin::Substring => Some(3),
@@ -447,6 +451,7 @@ impl Builtin {
             Builtin::ByteAt => Some(IntermediateType::Int),
             Builtin::BufNew => Some(IntermediateType::StrBuf),
             Builtin::BufPush => None,
+            Builtin::BufPushByte => None,
             Builtin::BufToStr => Some(IntermediateType::String),
             Builtin::BufLen => Some(IntermediateType::Int),
             Builtin::Substring => Some(IntermediateType::String),
@@ -3741,7 +3746,7 @@ pub fn flatten_expr_to_var(
             // object {len, cap, backing}; the backing array stores the elements and traces them.
             if fn_name == "list" {
                 use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
-                    LIST_BACKING_OFFSET, LIST_CAP_OFFSET, LIST_LEN_OFFSET, LIST_SIZE,
+                    GROWABLE_BACKING_OFFSET, GROWABLE_CAP_OFFSET, GROWABLE_LEN_OFFSET, GROWABLE_HEADER_SIZE,
                 };
 
                 // `list()` with no argument is an empty list; its element type comes from the
@@ -3813,8 +3818,8 @@ pub fn flatten_expr_to_var(
                         kind: IRStmt::StructNew {
                             dest: target.clone(),
                             descriptor: ctx.layout.list_descriptor_id(),
-                            size: LIST_SIZE,
-                            offsets: vec![LIST_LEN_OFFSET, LIST_CAP_OFFSET, LIST_BACKING_OFFSET],
+                            size: GROWABLE_HEADER_SIZE,
+                            offsets: vec![GROWABLE_LEN_OFFSET, GROWABLE_CAP_OFFSET, GROWABLE_BACKING_OFFSET],
                             args: vec![zero.clone(), zero.clone(), backing.clone()],
                         },
                         span: expr.span,
@@ -3875,8 +3880,8 @@ pub fn flatten_expr_to_var(
                     kind: IRStmt::StructNew {
                         dest: target.clone(),
                         descriptor: ctx.layout.list_descriptor_id(),
-                        size: LIST_SIZE,
-                        offsets: vec![LIST_LEN_OFFSET, LIST_CAP_OFFSET, LIST_BACKING_OFFSET],
+                        size: GROWABLE_HEADER_SIZE,
+                        offsets: vec![GROWABLE_LEN_OFFSET, GROWABLE_CAP_OFFSET, GROWABLE_BACKING_OFFSET],
                         args: vec![n.clone(), n.clone(), arr_var.clone()],
                     },
                     span: expr.span,
@@ -3891,8 +3896,6 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
-            // `map()` builds an empty string-keyed hash map; its key and value types come from the
-            // declared type (`let m: Map[String, Int] = map()`). The native builtin needs the value
             // `str_buf()` builds an empty string buffer. Like `map`, its descriptor ids (the
             // buffer object's and its byte backing's) are compiler knowledge injected as
             // arguments. Not generic, so no annotation is needed.
@@ -3942,6 +3945,8 @@ pub fn flatten_expr_to_var(
                 return Ok((target, all_instrs));
             }
 
+            // `map()` builds an empty string-keyed hash map; its key and value types come from the
+            // declared type (`let m: Map[String, Int] = map()`). The native builtin needs the value
             // reference-ness and the map descriptor id, passed as arguments.
             if fn_name == "map" {
                 if !args.is_empty() {

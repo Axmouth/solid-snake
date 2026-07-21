@@ -5,19 +5,19 @@
 # transfer encoding, and TLS are deliberate deferrals. Design: plans/HTTP.md.
 
 # Lowercase ASCII letters, leaving every other byte untouched. Header names are looked up
-# case-insensitively by lowercasing at parse time, which HTTP permits. Built on byte_at plus an
-# alphabet lookup because no byte-to-string primitive exists and header names are short.
+# case-insensitively by lowercasing at parse time, which HTTP permits. Built byte by byte through a
+# string buffer: an uppercase byte gets 32 added, every other byte passes through.
 def http_lower(s: String) -> String:
     let out = str_buf()
     let i = 0
     while i < len(s):
         let b = byte_at(s, i)
         if b >= 65 and b <= 90:
-            buf_push(out, substring("abcdefghijklmnopqrstuvwxyz", b - 65, b - 64))
+            buf_push_byte(out, b + 32)
         else:
-            buf_push(out, char_at(s, i))
+            buf_push_byte(out, b)
         i = i + 1
-    return buf_str(out)
+    return buf_to_str(out)
 
 # The first position of `needle` in `s` at or after `start`, or -1. The prelude's index_of finds
 # single characters; header parsing needs the two-byte and four-byte terminators.
@@ -58,9 +58,9 @@ def http_strip_crlf(s: String) -> String:
     while i < len(s):
         let b = byte_at(s, i)
         if b != 13 and b != 10:
-            buf_push(out, char_at(s, i))
+            buf_push_byte(out, b)
         i = i + 1
-    return buf_str(out)
+    return buf_to_str(out)
 
 def http_status_text(status: Int) -> String:
     if status == 200:

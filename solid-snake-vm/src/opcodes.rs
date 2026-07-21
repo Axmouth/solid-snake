@@ -188,6 +188,10 @@ pub enum BuiltinFn {
     /// Append the bytes of the string in R2 to the buffer in R1, growing through the shared
     /// stride-generic reserve. The string is only read, never retained.
     BufPush = 49,
+    /// Append the single byte (low 8 bits of R2) to the buffer in R1. Byte in, no allocation, the
+    /// dual of `byte_at` and the sibling of `write_byte`. Not a byte-level view of the contents,
+    /// only a byte-level append.
+    BufPushByte = 52,
     /// The buffer's current contents as a fresh immutable string, in R0. The buffer is unchanged
     /// and stays usable; there is no byte-level view in either direction, only whole strings in
     /// and one string out.

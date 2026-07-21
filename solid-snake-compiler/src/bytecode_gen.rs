@@ -898,6 +898,7 @@ fn lower_body(
                 | Builtin::GlobalSetList
                 | Builtin::BufNew
                 | Builtin::BufPush
+                | Builtin::BufPushByte
                 | Builtin::BufToStr
                 | Builtin::BufLen => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
@@ -960,6 +961,7 @@ fn lower_body(
                         Builtin::GlobalSetList => BuiltinFn::GlobalSetList,
                         Builtin::BufNew => BuiltinFn::BufNew,
                         Builtin::BufPush => BuiltinFn::BufPush,
+                        Builtin::BufPushByte => BuiltinFn::BufPushByte,
                         Builtin::BufToStr => BuiltinFn::BufToStr,
                         Builtin::BufLen => BuiltinFn::BufLen,
                         Builtin::Print => unreachable!(),
@@ -2388,9 +2390,9 @@ mod codegen_tests {
     #[test]
     fn str_buf_builds_across_growth_and_stays_usable() {
         // The buffer grows through several doubling boundaries, reads back byte-identical, and
-        // stays usable after buf_str (which copies out rather than consuming).
+        // stays usable after buf_to_str (which copies out rather than consuming).
         let (vm, out) = run_src(
-            "let b = str_buf()\nlet i = 0\nwhile i < 100:\n    buf_push(b, \"ab\")\n    i = i + 1\nprint(buf_len(b))\nlet s = buf_str(b)\nprint(len(s))\nbuf_push(b, \"!\")\nprint(buf_len(b))\nprint(substring(s, 0, 4))\n",
+            "let b = str_buf()\nlet i = 0\nwhile i < 100:\n    buf_push(b, \"ab\")\n    i = i + 1\nprint(buf_len(b))\nlet s = buf_to_str(b)\nprint(len(s))\nbuf_push(b, \"!\")\nprint(buf_len(b))\nprint(substring(s, 0, 4))\n",
         );
         assert_eq!(out, "200\n200\n201\nabab\n");
         assert_eq!(vm.handles().live_count(), 0);
@@ -2416,11 +2418,22 @@ mod codegen_tests {
     }
 
     #[test]
+    fn str_buf_push_byte_builds_without_per_char_strings() {
+        // buf_push_byte appends a byte value with no intermediate string. http_lower now uses it,
+        // so lowercasing is byte-in, byte-out. This pins both the builtin and that shape.
+        let (vm, out) = run_src(
+            "let b = str_buf()\nbuf_push(b, \"ab\")\nbuf_push_byte(b, 67)\nbuf_push_byte(b, 68)\nprint(buf_to_str(b), buf_len(b))\n",
+        );
+        assert_eq!(out, "abCD 4\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
     fn str_buf_scoped_buffers_do_not_leak() {
         // A buffer created and dropped per call must release its object and backing every time:
         // heap peak stays flat across many iterations instead of growing by two sections each.
         let (vm, out) = run_src(
-            "def build(n: Int) -> String:\n    let b = str_buf()\n    let i = 0\n    while i < n:\n        buf_push(b, \"x\")\n        i = i + 1\n    return buf_str(b)\n\nlet i = 0\nwhile i < 60:\n    let s = build(20)\n    i = i + 1\nprint(\"done\")\n",
+            "def build(n: Int) -> String:\n    let b = str_buf()\n    let i = 0\n    while i < n:\n        buf_push(b, \"x\")\n        i = i + 1\n    return buf_to_str(b)\n\nlet i = 0\nwhile i < 60:\n    let s = build(20)\n    i = i + 1\nprint(\"done\")\n",
         );
         assert_eq!(out, "done\n");
         assert!(

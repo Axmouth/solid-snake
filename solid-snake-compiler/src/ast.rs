@@ -1431,7 +1431,8 @@ impl IntermediateType {
         }
 
         // `self` is the declared or already-established type the hint is applied against, and
-        // `other` the incoming one, so `self` is what was expected (Bug 10 had these reversed).
+        // `other` the incoming one, so `self` is what was expected. These were once reversed, which
+        // reported the value's type as the expected one.
         Err(CompileError::type_mismatch(
             format!("{:?}", self),
             format!("{:?}", other),

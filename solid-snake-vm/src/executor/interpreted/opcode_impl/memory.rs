@@ -144,9 +144,8 @@ fn write_u64_at(
 /// Precondition: the object owns its backing solely (refcount 1). Freeing on grow is only sound
 /// under that. The buffer satisfies it by construction (its backing is allocated inside `buf_new`
 /// and never escapes). `list(arr)` does not: it shares the source array as the backing, so a grow
-/// frees a still-live array. That is a known bug in the `list(arr)` lowering, not here (see
-/// `plans/KNOWN_BUGS.md`, Bug 11), and the fix is copy-on-construction so the list owns a unique
-/// backing.
+/// frees a still-live array. The `list(arr)` lowering satisfies the precondition by cloning the
+/// source array into a fresh, uniquely-owned backing rather than sharing it.
 pub fn growable_reserve(
     executor: &mut VmInterpretedExecutor,
     obj: usize,

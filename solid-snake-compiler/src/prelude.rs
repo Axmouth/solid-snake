@@ -18,7 +18,7 @@ pub const PRELUDE: &str = include_str!("prelude.ss");
 
 /// Parse the prelude into AST nodes to prepend to a user program, failing loudly on any error.
 /// The prelude used to tolerate its own parse errors by returning partial nodes, which turned
-/// one misplaced line into dozens of nonsense downstream errors (Bug 8's cascade); a broken
+/// one misplaced line into dozens of nonsense downstream errors; a broken
 /// embedded prelude is a compiler build defect and must say so in one clear message.
 pub fn prelude_ast() -> Result<Vec<ASTNodeContainer>, String> {
     let pre = match preprocess_indentation(PRELUDE) {

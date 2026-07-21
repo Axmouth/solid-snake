@@ -201,7 +201,7 @@ pub enum BuiltinFn {
     /// Clone the array in R1 into a fresh, uniquely-owned array section (in R0) with the same
     /// elements, retaining each reference element so the copy owns its own references. Emitted by
     /// the `list(arr)` lowering so the list gets a backing it solely owns, which the growable
-    /// reserve requires before it may free on grow (fixes Bug 11). Compiler-internal, not a
+    /// reserve requires before it may free on grow. Compiler-internal, not a
     /// prelude intrinsic.
     ArrayClone = 53,
 }

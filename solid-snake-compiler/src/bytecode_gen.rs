@@ -2481,7 +2481,7 @@ mod codegen_tests {
 
     #[test]
     fn statements_require_their_own_line() {
-        // Bug 9: several expressions on one line used to parse as separate silent statements,
+        // Several expressions on one line used to parse as separate silent statements,
         // so a stray pasted line like `derp derp derp` vanished without a diagnostic.
         let failure = crate::runner::compile("def f():\n    derp derp derp\n    print(1)\n\nf()\n")
             .err()
@@ -2504,7 +2504,7 @@ mod codegen_tests {
 
     #[test]
     fn type_mismatch_reports_declared_as_expected() {
-        // Bug 10: the mismatch message had expected and actual reversed, reporting the value's
+        // The mismatch message once had expected and actual reversed, reporting the value's
         // type as what was expected. The declaration's type is the expectation.
         let failure = crate::runner::compile("let x: Int = \"text\"\n")
             .err()
@@ -2544,7 +2544,7 @@ mod codegen_tests {
 
     #[test]
     fn bare_expression_statements_are_checked_not_dropped() {
-        // Bug 9's second hole: an expression statement was silently discarded without name or
+        // An expression statement was once silently discarded without name or
         // type checking, so `cleanup` (a typo of `cleanup()`) compiled to nothing.
         let failure = crate::runner::compile("nonexistent_variable\nprint(2)\n")
             .err()
@@ -3417,7 +3417,7 @@ print("served", served)
 
     #[test]
     fn list_from_named_array_does_not_alias_it() {
-        // Bug 11: `list(arr)` used to share the source array as the list's backing, so growing
+        // `list(arr)` once shared the source array as the list's backing, so growing
         // the list freed the still-live array. Now the list clones a uniquely-owned backing, so
         // the source array survives a grow intact, for both value and reference elements.
         let (vm, out) = run_src(

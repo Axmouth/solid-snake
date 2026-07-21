@@ -364,8 +364,8 @@ fn builtin_buf_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecuti
 
 /// `array_clone`: a fresh array section holding a copy of the array in R1, in R0. Reference
 /// elements are retained so the copy owns its own references independently of the source. Emitted
-/// by `list(arr)` so the new list has a solely-owned backing (Bug 11): sharing the source array as
-/// the backing let a grow free a still-live array.
+/// by `list(arr)` so the new list has a solely-owned backing: sharing the source array as the
+/// backing would let a grow free a still-live array.
 fn builtin_array_clone(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
         adjust_refcount, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, REFCOUNT_OFFSET,

@@ -2319,7 +2319,7 @@ pub fn analyze_ast_with_opts(ast: &[ASTNodeContainer], opts: AnalysisOptions) ->
     // Prepend the prelude (library types and functions, such as `Range`/`range`) so it is analyzed
     // and compiled with the program. Iteration syntax desugars to calls into it. A prelude that
     // fails to parse is a compiler build defect: one loud internal error, never partial inclusion
-    // (partial prelude nodes once cascaded into dozens of nonsense diagnostics, Bug 8).
+    // (partial prelude nodes once cascaded into dozens of nonsense diagnostics).
     let mut combined = match crate::prelude::prelude_ast() {
         Ok(nodes) => nodes,
         Err(msg) => {
@@ -3875,7 +3875,7 @@ pub fn flatten_expr_to_var(
 
                 // Clone the source array into a fresh, uniquely-owned backing rather than sharing
                 // the array itself. A shared backing let a later grow free the still-live source
-                // array out from under its binding (Bug 11); the clone retains reference elements
+                // array out from under its binding; the clone retains reference elements
                 // so both the array and the list own their references.
                 let backing = fresh_temp_of_type(
                     ctx,
@@ -5123,7 +5123,7 @@ fn lower_match(
                 // In value position, the block's trailing expression is the arm's value: lower the
                 // leading statements for effect, then flatten the trailing expression into `target`.
                 // A statement match runs the whole block for effect. Without this the trailing
-                // expression was dropped and the match result left unassigned (Bug 13).
+                // expression was dropped and the match result left unassigned.
                 let tail_expr = if value_position {
                     match stmts.split_last() {
                         Some((last, _)) => match &last.node {
@@ -5902,7 +5902,7 @@ pub fn create_scopes_map_ast(
                     }
                     // Any other expression statement is lowered and its result discarded into a
                     // throwaway temporary, never silently dropped: a bare `nonexistent` must
-                    // report an undefined name like any other use of it (Bug 9). A call to a
+                    // report an undefined name like any other use of it. A call to a
                     // function that returns nothing leaves the temporary's type unresolved, so it
                     // is pinned to Int afterwards: the destination register receives whatever the
                     // call convention left there, nothing reads it, and an Int emits no release.

@@ -220,7 +220,7 @@ fn parse_import_stmt(
 
 /// Require the statement to end here: the next token must close the line (newline, dedent, or
 /// end of input). Without this, several expressions on one line silently parse as separate
-/// statements, so a stray pasted line like `derp derp derp` becomes three no-ops (Bug 9).
+/// statements, so a stray pasted line like `derp derp derp` would become three silent no-ops.
 fn expect_statement_end(stream: &mut TokenStream<'_>) -> ParseResult<()> {
     // A trailing block-shaped expression (a `match` with indented arms) consumes its own
     // closing dedent, which is itself a statement boundary.

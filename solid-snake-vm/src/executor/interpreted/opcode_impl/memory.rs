@@ -110,6 +110,90 @@ fn read_u64_at(
     Ok(u64::from_be_bytes(arr))
 }
 
+/// Write a u64 into a heap section at a byte offset.
+fn write_u64_at(
+    executor: &mut VmInterpretedExecutor,
+    section_idx: usize,
+    offset: usize,
+    value: u64,
+) -> Result<(), VmExecutionError> {
+    executor
+        .heap_mut()
+        .section_mut(section_idx)?
+        .bytes_n_with_offset_mut(size_of::<u64>(), offset)?
+        .copy_from_slice(&value.to_be_bytes());
+    Ok(())
+}
+
+/// Ensure the growable object at `obj` (the shared `[len][cap][backing]` layout the list defined)
+/// has room for `additional` more elements of `stride` bytes each, growing the backing when
+/// needed. Returns the possibly new backing section index.
+///
+/// This is the one grow routine every growable collection shares, parameterized by element stride:
+/// the list is this at stride 8, the byte buffer at stride 1, and a future fixed-size-struct
+/// collection at stride N (see `plans/GROWABLE_BUFFER.md`). Growth doubles the capacity (starting
+/// at 4) until the need fits, so a bulk append larger than one doubling still lands in a single
+/// reallocation. The occupied region moves as one bulk byte copy: storage moves wholesale and
+/// ownership of the elements moves with it, so there is no per-element retain or release at any
+/// stride, and the old backing is freed without releasing elements for the same reason. The
+/// backing's own length field (the traced element count) is carried over unchanged; length
+/// bookkeeping belongs to the caller, this routine only moves storage.
+pub fn growable_reserve(
+    executor: &mut VmInterpretedExecutor,
+    obj: usize,
+    additional: usize,
+    stride: usize,
+) -> Result<usize, VmExecutionError> {
+    let len = read_u64_at(executor, obj, LIST_LEN_OFFSET)? as usize;
+    let cap = read_u64_at(executor, obj, LIST_CAP_OFFSET)? as usize;
+    let backing = read_u64_at(executor, obj, LIST_BACKING_OFFSET)? as usize;
+
+    let needed = len
+        .checked_add(additional)
+        .ok_or(VmExecutionError::InvalidMemoryAccess)?;
+    if needed <= cap {
+        return Ok(backing);
+    }
+
+    let mut new_cap = if cap == 0 { 4 } else { cap * 2 };
+    while new_cap < needed {
+        new_cap = new_cap
+            .checked_mul(2)
+            .ok_or(VmExecutionError::InvalidMemoryAccess)?;
+    }
+    let data_bytes = new_cap
+        .checked_mul(stride)
+        .and_then(|b| b.checked_add(ARRAY_DATA_OFFSET))
+        .ok_or(VmExecutionError::InvalidMemoryAccess)?;
+
+    let backing_desc = read_u64_at(executor, backing, DESCRIPTOR_OFFSET)?;
+    let backing_len = read_u64_at(executor, backing, ARRAY_LENGTH_OFFSET)?;
+    // The occupied bytes, lifted out before the new section is borrowed mutably.
+    let occupied = executor
+        .heap()
+        .section(backing)?
+        .bytes_n_with_offset(len * stride, ARRAY_DATA_OFFSET)?
+        .to_vec();
+
+    let new = executor.heap_mut().alloc(data_bytes)?;
+    write_u64_at(executor, new, DESCRIPTOR_OFFSET, backing_desc)?;
+    write_u64_at(executor, new, REFCOUNT_OFFSET, 1)?;
+    write_u64_at(executor, new, ARRAY_LENGTH_OFFSET, backing_len)?;
+    if !occupied.is_empty() {
+        executor
+            .heap_mut()
+            .section_mut(new)?
+            .bytes_n_with_offset_mut(occupied.len(), ARRAY_DATA_OFFSET)?
+            .copy_from_slice(&occupied);
+    }
+    // The elements moved to the new backing, so free the old section without releasing them.
+    executor.heap_mut().free(backing)?;
+
+    write_u64_at(executor, obj, LIST_BACKING_OFFSET, new as u64)?;
+    write_u64_at(executor, obj, LIST_CAP_OFFSET, new_cap as u64)?;
+    Ok(new)
+}
+
 define_instruction!(
     IncRef,
     "Increments the reference count in the header of the object whose section index is in `reg_target`.",

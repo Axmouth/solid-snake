@@ -154,48 +154,28 @@ fn builtin_list_get(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     Ok(())
 }
 
-/// `list_push`: append the value in R2 to the list in R1, growing the backing array (doubling its
-/// capacity) when it is full. A reference element is retained, since the list now holds it.
+/// `list_push`: append the value in R2 to the list in R1, growing the backing array through the
+/// shared stride-generic reserve (the list is the stride-8 user, see `plans/GROWABLE_BUFFER.md`).
+/// A reference element is retained, since the list now holds it.
 fn builtin_list_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
     use crate::executor::interpreted::opcode_impl::memory::{
-        adjust_refcount, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET,
-        LIST_BACKING_OFFSET, LIST_CAP_OFFSET, LIST_LEN_OFFSET, REFCOUNT_OFFSET,
+        adjust_refcount, growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET,
+        DESCRIPTOR_OFFSET, LIST_LEN_OFFSET,
     };
     let list = executor.registers().raw[1] as usize;
     let value = executor.registers().raw[2];
 
     let len = read_header_u64(executor, list, LIST_LEN_OFFSET)? as usize;
-    let cap = read_header_u64(executor, list, LIST_CAP_OFFSET)? as usize;
-    let backing = read_header_u64(executor, list, LIST_BACKING_OFFSET)? as usize;
+    let backing = growable_reserve(executor, list, 1, 8)?;
     let backing_desc = read_header_u64(executor, backing, DESCRIPTOR_OFFSET)?;
     let elem_is_ref = executor
         .descriptor(backing_desc as usize)
         .and_then(|d| d.array_elem_ref)
         .unwrap_or(false);
 
-    if len < cap {
-        write_header_u64(executor, backing, ARRAY_DATA_OFFSET + len * 8, value)?;
-        // The backing array's length tracks valid elements so element tracing stays correct.
-        write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
-    } else {
-        let new_cap = if cap == 0 { 4 } else { cap * 2 };
-        let new = executor
-            .heap_mut()
-            .alloc(ARRAY_DATA_OFFSET + new_cap * 8)?;
-        write_header_u64(executor, new, DESCRIPTOR_OFFSET, backing_desc)?;
-        write_header_u64(executor, new, REFCOUNT_OFFSET, 1)?;
-        write_header_u64(executor, new, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
-        for j in 0..len {
-            let e = read_header_u64(executor, backing, ARRAY_DATA_OFFSET + j * 8)?;
-            write_header_u64(executor, new, ARRAY_DATA_OFFSET + j * 8, e)?;
-        }
-        write_header_u64(executor, new, ARRAY_DATA_OFFSET + len * 8, value)?;
-        // The elements moved to the new backing, so free the old section without releasing them.
-        executor.heap_mut().free(backing)?;
-        write_header_u64(executor, list, LIST_BACKING_OFFSET, new as u64)?;
-        write_header_u64(executor, list, LIST_CAP_OFFSET, new_cap as u64)?;
-    }
-
+    write_header_u64(executor, backing, ARRAY_DATA_OFFSET + len * 8, value)?;
+    // The backing array's length tracks valid elements so element tracing stays correct.
+    write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + 1) as u64)?;
     if elem_is_ref {
         adjust_refcount(executor, value as usize, 1)?;
     }

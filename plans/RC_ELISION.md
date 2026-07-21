@@ -174,10 +174,17 @@ assumption, and the melding is three layers, from safest to most optimized:
    owned). First measurement on the http hello server: 61 of 83 reference parameters are borrowable,
    including the whole parse path (`self` receivers, `Connection.write` data, `Request.header`
    name), while `unwrap_or`'s fallback correctly stays owned since it can be returned.
-2. **Flip codegen on both sides.** Skip caller retains into Borrowed positions and callee drops of
-   Borrowed params. Exclude Borrowed positions from move candidates. Prove with residual equivalence,
-   the full suites, goldens, and the vm-counters delta on the http path. This is the
-   soundness-critical step and gets the same two-angle review the move elision got.
+2. **Flip codegen on both sides. DONE.** One summary map computed in `lower_program` drives both
+   sides, so the two-sided contract is agreed by construction: the caller skips the retain into a
+   Borrowed position and keeps its own drop, the callee skips the drop of a Borrowed parameter, and
+   Borrowed positions leave the move-candidate set (with the current function's own Borrowed
+   parameters excluded from candidacy defensively, though the fixpoint already forces anything they
+   alias, spawn, or hand to an Owned position to be Owned). Measured per http request: incref 102 to
+   81 to 43 across no-elision, move-elision, and borrow-elision builds, decref 172 to 151 to 113,
+   and the per-request residual `allocations + incref - decref` is identical between the move and
+   borrow builds at 23.70, so the balance is preserved. All suites and goldens green in both fold
+   modes. One pinned test changed as intended: a value passed to two read-only callees now finalizes
+   at the owner's scope end rather than at the consuming call, the documented borrow timing.
 3. **Refine.** Alias-aware escape inside callees, a task-entry wrapper so spawn targets can borrow,
    dominance-based move elision, return-value moves, and the orphan-temp direct free that attacks
    the per-request allocation count.

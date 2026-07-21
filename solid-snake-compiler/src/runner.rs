@@ -267,7 +267,8 @@ pub fn rc_report(ir_functions: &[TypedIrFunction]) -> String {
 
     // The borrow analysis: per-function parameter modes, listed for every function with at least one
     // reference parameter, sorted for a stable report. See plans/RC_ELISION.md.
-    let modes = analyze_param_modes(ir_functions);
+    let func_refs: Vec<&TypedIrFunction> = ir_functions.iter().collect();
+    let modes = analyze_param_modes(&func_refs);
     let mut ref_params = 0usize;
     let mut borrowed = 0usize;
     let mut lines: Vec<String> = Vec::new();

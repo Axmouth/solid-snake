@@ -115,7 +115,8 @@ cargo run --bin docgen
 - `solid-snake-vm-macros`: the declarative macros that generate opcode bindings, encoding, and dispatch
   from instruction definitions.
 - `solid-snake-bytecode-file-format`: the on-disk bytecode format.
-- `solid-snake-wasm`: a wasm build of the VM for running in the browser, sandboxed away from the real
+- `solid-snake-wasm`: a wasm build for running in the browser, sandboxed away from the real
+  machine. The demo page and how to run it locally are in `solid-snake-wasm/web/README.md`. It
   system.
 
 ## The VM underneath

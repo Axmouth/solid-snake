@@ -2067,6 +2067,25 @@ mod codegen_tests {
     }
 
     #[test]
+    fn continue_releases_the_iterations_references() {
+        // `continue` jumps past the body's scope-end drops, so it must release the iteration's live
+        // references itself. The continued iteration's resource finalizes at the continue, in order.
+        let (_, out) = run_src(&format!(
+            "{RES_TYPE}let i = 0\nwhile i < 4:\n    let r = Res(i)\n    i = i + 1\n    if i == 2:\n        continue\n    print(\"use\", r.id)\n"
+        ));
+        assert_eq!(out, "use 0\nD 0\nD 1\nuse 2\nD 2\nuse 3\nD 3\n");
+    }
+
+    #[test]
+    fn break_releases_the_iterations_references() {
+        // Same for `break`: the final iteration's references release before leaving the loop.
+        let (_, out) = run_src(&format!(
+            "{RES_TYPE}let i = 0\nwhile i < 5:\n    let r = Res(i)\n    i = i + 1\n    if i == 3:\n        break\nprint(\"done\")\n"
+        ));
+        assert_eq!(out, "D 0\nD 1\nD 2\ndone\n");
+    }
+
+    #[test]
     fn rc_aliasing_last_use_is_movable() {
         // `let b = a` with `a` dead afterward is a move of the reference into `b`. `a` is a parameter
         // so it is not a folded constant (a literal aliasing would fold away and emit no retain).

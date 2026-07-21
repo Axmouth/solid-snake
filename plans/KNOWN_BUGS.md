@@ -71,16 +71,23 @@ declared without a return-type annotation (its inferred return is indeterminate)
 loose typing the dedicated paths had, narrowed here rather than fully closed. Found by the arc 1a
 adversarial review, reconfirmed as the residual channel by the arc 1b and Bug 12 reviews.
 
-## Bug 14 (OPEN, moderate): `continue` skips drops of references created earlier in the loop body
+## Bug 14 (FIXED): `continue` and `break` skipped drops of references created in the loop body
 
-A `continue` inside a `while` jumps to the next iteration without releasing reference-typed values
-created earlier in that iteration's body, so each continued iteration leaks them (a finalizer-bearing
-resource created before the `continue` never runs its finalizer on the continued path). The normal
-fall-through end of the body drops them correctly, so this is drop placement on the `continue` jump
-path, the same family as the early-return drops that `emit_return_param_drops` handles for `return`.
+A `continue` inside a `while` jumped to the next iteration without releasing reference-typed values
+created earlier in that iteration's body, so each continued iteration leaked them (a finalizer-bearing
+resource created before the `continue` never ran its finalizer on the continued path). `break` had
+the same defect on the loop-exit path. The normal fall-through end of the body dropped them
+correctly, so this was drop placement on the jump paths, the same family as the early-return drops.
 Pre-existing, found by the reference-count elision adversarial review by differential comparison
-against the pre-elision build (both leak identically, so the elision is unrelated). Fix direction:
-emit the current iteration's scope-end drops before the `continue` jump, mirroring the return path.
+against the pre-elision build (both leaked identically, so the elision was unrelated).
+
+Fixed by `loop_exit_drops`: the loop lowering tracks the innermost loop's body scope alongside its
+labels, and `break` and `continue` walk the scope chain from the statement's scope up to and
+including that body scope, releasing every reference-typed variable declared before the statement,
+then jump. Disjoint from the fall-through path, whose scope-end drops the jump never reaches, so no
+double release. Pinned by finalizer-oracle tests for both statements, and the extra drop on the jump
+path also disqualifies affected variables from move elision through the existing single-drop guard,
+so the two features compose conservatively.
 
 ## Bug 13 (FIXED): a block match-arm in value position yielded the wrong value
 

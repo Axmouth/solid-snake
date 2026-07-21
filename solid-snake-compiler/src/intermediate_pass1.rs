@@ -1457,6 +1457,10 @@ pub struct AnalysisContext {
     label_allocator: LabelAllocator,
     loop_break_labels: Vec<Label>,
     loop_continue_labels: Vec<Label>,
+    /// The innermost enclosing loop's body scope, pushed with the loop labels. `break` and
+    /// `continue` walk the scope chain up to it (inclusive) to release the iteration's live
+    /// references before jumping, the loop-exit counterpart of the early-return drops.
+    loop_body_scopes: Vec<usize>,
     var_reads: HashSet<usize>,
     var_assigns: HashMap<usize, usize>,
     /// Signatures of all functions, keyed by name, populated before lowering so calls can
@@ -1587,6 +1591,7 @@ impl AnalysisContext {
             label_allocator: LabelAllocator::new(),
             loop_break_labels: Vec::new(),
             loop_continue_labels: Vec::new(),
+            loop_body_scopes: Vec::new(),
             var_reads: HashSet::new(),
             var_assigns: HashMap::new(),
             function_table: HashMap::new(),
@@ -5725,6 +5730,50 @@ fn return_param_drops(
     drops
 }
 
+/// The drops a `break` or `continue` must emit before its jump: every reference-typed variable
+/// declared before the statement in the scopes from the current one up to and including the
+/// innermost loop's body scope. Without these the jump skips the body's scope-end drops, leaking
+/// each continued or broken iteration's references. The loop-exit counterpart of
+/// `return_param_drops`, and disjoint from the fall-through path, whose own scope-end drops the
+/// jump never reaches.
+fn loop_exit_drops(ctx: &AnalysisContext, span: Span, stmt_id: usize) -> Vec<IRInstruction> {
+    let Some(&body_scope) = ctx.loop_body_scopes.last() else {
+        return Vec::new();
+    };
+    let mut drops = Vec::new();
+    let mut scope = ctx.current_scope;
+    loop {
+        for v in ctx.scopes.scopes[scope]
+            .vars
+            .values()
+            .filter(|v| !v.moved && v.declared_at < stmt_id)
+        {
+            let typ = ctx.get_type(v.id);
+            if matches!(typ, IntermediateType::Custom { .. }
+                    | IntermediateType::String
+                    | IntermediateType::Array { .. }
+                    | IntermediateType::List { .. }
+                    | IntermediateType::Map { .. }
+                    | IntermediateType::StrBuf) {
+                let var = IRVar::Var {
+                    metadata: v.metadata(typ, span),
+                };
+                drops.push(IRInstruction::drop_scope_end(var, span, scope));
+            }
+        }
+        if scope == body_scope {
+            break;
+        }
+        match ctx.scopes.scopes[scope].parent_index {
+            Some(parent) => scope = parent,
+            // The statement sits outside the loop's scope chain, which the label stack should
+            // preclude, so there is nothing further to release.
+            None => break,
+        }
+    }
+    drops
+}
+
 /// Lower one function definition into an IR function unit: bind its parameters as locals of a fresh
 /// scope, lower its body, and record the unit. Shared by ordinary function lowering and by
 /// monomorphized generic instances.
@@ -6681,6 +6730,7 @@ pub fn create_scopes_map_ast(
                                 // Push labels
                                 ctx.loop_break_labels.push(end_label.clone());
                                 ctx.loop_continue_labels.push(start_label.clone());
+                                ctx.loop_body_scopes.push(loop_scope);
 
                                 // Lower loop body
                                 create_scopes_map_ast(body, ctx, Some(repeated.unwrap_or(node_c.statement_id)));
@@ -6688,6 +6738,7 @@ pub fn create_scopes_map_ast(
                                 // Pop labels
                                 ctx.loop_break_labels.pop();
                                 ctx.loop_continue_labels.pop();
+                                ctx.loop_body_scopes.pop();
                                 ctx.current_scope = saved_scope;
 
                                 // Unconditional jump back to start
@@ -6708,9 +6759,13 @@ pub fn create_scopes_map_ast(
                             }
             ASTNode::Break => {
                                 let span = node_c.span;
-                                if let Some(label) = ctx.loop_break_labels.last() {
+                                if let Some(label) = ctx.loop_break_labels.last().cloned() {
+                                    // Release this iteration's live references before leaving the
+                                    // loop, since the jump skips the body's scope-end drops.
+                                    let drops = loop_exit_drops(ctx, span, node_c.statement_id);
+                                    ctx.ir_output.extend(drops);
                                     ctx.ir_output.push(IRInstruction::jump(
-                                        label.clone(),
+                                        label,
                                         span,
                                         node_c.statement_id,
                                         ctx.current_scope,
@@ -6722,9 +6777,13 @@ pub fn create_scopes_map_ast(
                             }
             ASTNode::Continue => {
                                 let span = node_c.span;
-                                if let Some(label) = ctx.loop_continue_labels.last() {
+                                if let Some(label) = ctx.loop_continue_labels.last().cloned() {
+                                    // Release this iteration's live references before jumping to the
+                                    // next, since the jump skips the body's scope-end drops.
+                                    let drops = loop_exit_drops(ctx, span, node_c.statement_id);
+                                    ctx.ir_output.extend(drops);
                                     ctx.ir_output.push(IRInstruction::jump(
-                                        label.clone(),
+                                        label,
                                         span,
                                         node_c.statement_id,
                                         ctx.current_scope,

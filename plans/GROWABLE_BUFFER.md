@@ -136,6 +136,76 @@ and the buffer, shrinking the native floor further. The recommendation is the mi
 fuller push separately, since the higher helpers are correctness-sensitive and better moved one at
 a time under test.
 
+## Stage 1b build and review outcomes
+
+Built in three steps and reviewed from four angles (correctness, adversarial, altitude/consistency,
+efficiency). All acceptance criteria met, 376 compiler plus 683 VM tests and every golden green in
+both fold modes.
+
+What landed:
+
+- **Literals build in the lowering.** `StoreConstantArray` is now a header-agnostic
+  constant-pool-to-heap blit: it copies a constant's raw bytes into a caller-owned section at a byte
+  offset, and holds no string layout. The compiler's `emit_string_literal` emits the `Allocate`, the
+  three header stores, and the blit. The one subtlety found in build was that the opcode must read
+  its section index from the value register file (`get_value`), where `Allocate` and the header
+  stores put it, not the separate pointer register bank.
+- **Concatenation is a `StrBuf` build.** String `+` desugars in `flatten_expr_to_var` to one buffer
+  that each operand is appended to and finished into a string. A whole run collapses into a single
+  buffer, so it is linear rather than a chain of pairwise allocations. The dedicated
+  `emit_string_concat` codegen was removed.
+- **Fold path preserved.** With folding on, a run of only string literals folds to one literal in the
+  desugar (the review caught that the desugar had otherwise preempted the general folder). With
+  folding off, the same run builds through the buffer. Both produce identical output, pinned by a
+  test that opt-mode literal concatenation compiles to the same bytecode as the single literal.
+
+Applied from review:
+
+- Restored the opt-mode literal fold and added its missing test (correctness).
+- Extracted the shared `emit_buf_new` so the descriptor injection lives in one place, used by both
+  the `str_buf()` builtin lowering and the concat desugar (altitude).
+- Corrected the `is_string_concat` comment: a known non-string operand is caught by the buffer
+  build's string coercion, but an operand that stays indeterminate (an unannotated function return)
+  is still read as a string, the same loose typing the old path had, not widened here (adversarial).
+
+Honest limits recorded:
+
+- **The builtin layer still owns the string header.** `alloc_rc_string` in the VM still writes the
+  full string header, and the read builtins and the buffer's finish-into-string use it. So after 1b
+  there are two owners of the layout: the compiler for literals, and the VM builtins for
+  builtin-produced strings. This is within the doctrine (layer-two builtins may be native, and 1b
+  criterion 3 keeps raw alloc and byte store in the native floor), but it means "the machine no
+  longer knows what a string is" is true only of the `StoreConstantArray` opcode path.
+- **The desugar is compiler-orchestrated primitives, not a library call.** It builds the
+  `BufNew`/`BufPush`/`BufToStr` sequence directly rather than calling a prelude function, because the
+  run-collapse (`a + b + c` into one buffer) is exactly the optimization a fixed-arity prelude
+  `concat(a, b)` could not express. Concatenation lives in library primitives, orchestrated in the
+  compiler.
+- **The indeterminate-operand type hole is pre-existing.** An operand whose type inference leaves
+  open (an unannotated function return) is coerced to a string and read as one, which the old concat
+  path also did. Closing it is the argument-typing work tracked in KNOWN_BUGS as the intrinsic-args
+  gap, not part of this arc.
+
+Efficiency trade-offs the reviewers surfaced, deferred as follow-ups (the arc's win was asymptotic,
+killing the run-quadratic, not constant-factor):
+
+- **A 2-operand `a + b` costs more than the old inline concat** (a buffer object, a backing, and a
+  result string versus one allocation), since the uniform buffer path replaced the special-cased
+  pairwise concat. The regression is constant-factor, not asymptotic. A 2-operand fast path would
+  recover it but reintroduces a concatenation-specific codegen path, against the uniformity the arc
+  chose. Open decision.
+- **`buf_new` allocates an empty backing that the first `buf_push` immediately frees.** A guaranteed
+  wasted allocation and free on every buffer, cheap to remove by starting the buffer with a deferred
+  or small backing. Helps every buffer user, not just concatenation.
+- **A string literal is now several instructions (allocate, header stores, blit) rather than one.**
+  Baking the full object image (header plus bytes, refcount preset) into the constant pool and
+  blitting it whole at offset zero would cut the per-literal instruction stream and is strictly more
+  neutral (the machine copies an opaque blob, writing no fields), without giving the ISA back any
+  string knowledge.
+- **The constant-bytes copy takes a temporary `Vec` to sidestep the constant-versus-heap borrow.**
+  The same borrow-workaround copy appears in `buf_push`, `buf_to_str`, and `growable_reserve`. Fixing
+  the ownership once removes all of them (the standing no-duplicate-copies debt from 1a).
+
 ## On character width (why this arc does not touch it)
 
 A string's characters are variable-width under UTF-8 (one to four bytes per code point), which is

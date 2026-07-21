@@ -75,10 +75,10 @@ Keep, with a caveat:
   so they are semantically redundant. They are defensible as a peephole optimization (one
   instruction instead of load-immediate plus add), so keep them as an optimization rather than
   promoting them to builtins. Not worth churn in either direction.
-- `StoreConstantArray` is the only constant-pool-to-heap primitive, so it stays, but it currently
-  bakes in the string object header layout. That ABI knowledge should move into the builtin
-  lowering (an `Allocate` plus header stores plus a raw constant-bytes copy), leaving the opcode to
-  copy bytes only. Medium priority, tracked in the memory plans.
+- `StoreConstantArray` is the only constant-pool-to-heap primitive, so it stays. It used to bake in
+  the string object header layout; that ABI knowledge now lives in the compiler's literal lowering
+  (an `Allocate` plus header stores plus this raw constant-bytes copy), and the opcode copies bytes
+  only into a caller-owned section at a caller-given offset. Done in GROWABLE_BUFFER.md stage 1b.
 
 ## What this doctrine does not fix
 
@@ -107,10 +107,13 @@ Arc 3 (BUILTIN_REGISTRY.md) executed the reserved-id host-function layer: dispat
 registry, so adding a host capability never touches the ISA. What the doctrine still names as ISA
 shape, and where each piece now lives:
 
-- **`StoreConstantArray` bakes in the string header layout, and int/float/bool formatting is
-  native.** Both are string knowledge, so both fold into GROWABLE_BUFFER.md stage 1b, where the
-  literal lowering takes over the header (leaving the opcode a raw byte copy) and formatting moves
-  to language code over the buffer. Not a standalone task: it rides 1b.
+- **`StoreConstantArray`'s string-header knowledge: moved (done in stage 1b).** The literal lowering
+  now writes the header and the opcode copies raw bytes only, so the opcode holds no string layout.
+  What did **not** move in 1b, deliberately (the minimal-1b scope was literals plus concatenation):
+  int/float/bool formatting is still native, and `alloc_rc_string` still owns the string header for
+  the builtin layer (the read builtins and the buffer's finish-into-string). Moving formatting to
+  language code over the buffer, and giving the builtins a single shared layout owner, are the
+  open follow-ons here.
 - **The `DebugPrint*` family (eleven opcodes) is still in the ISA.** It is emitted only by the VM's
   text assembler (the demos), never by the compiler, so moving it out is blocked on the text
   assembler learning to emit registry-based builtin calls (it only knows the address-based
@@ -123,5 +126,9 @@ shape, and where each piece now lives:
   pairs naturally with 1b's string-literal work since both concern the string layout moving into
   lowering.
 
-Net: task 46 is mostly absorbed by arc 1b, leaving only the `DebugPrint` deferral as standalone.
-When 1b lands, revisit task 46 to confirm nothing but the assembler-blocked `DebugPrint` remains.
+Net after 1b landed: the `StoreConstantArray` header move is done. Still open here are the
+formatting move (int/float/bool to language code over the buffer), giving the string builtins a
+single shared layout owner instead of `alloc_rc_string` duplicating it, the `WriteStr`/`WriteByte`
+collapse onto raw `Write`, and the assembler-blocked `DebugPrint` deferral. The `WriteStr`/`WriteByte`
+collapse still pairs naturally with the formatting move, since both concern the string layout in
+lowering.

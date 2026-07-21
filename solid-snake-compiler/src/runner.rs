@@ -255,12 +255,52 @@ pub fn run_streaming(
 /// the per-function retain-category counts, so the movable share of the emitted retain traffic is
 /// visible before any elision is applied. Changes no codegen.
 pub fn rc_report(ir_functions: &[TypedIrFunction]) -> String {
-    use crate::bytecode_gen::{analyze_rc_elision, RcElisionReport};
+    use crate::bytecode_gen::{analyze_param_modes, analyze_rc_elision, ParamMode, RcElisionReport};
+    use std::fmt::Write as _;
+
     let mut report = RcElisionReport::default();
     for func in ir_functions {
         report.add(&analyze_rc_elision(&func.body));
     }
-    report.line()
+    let mut out = report.line();
+    out.push('\n');
+
+    // The borrow analysis: per-function parameter modes, listed for every function with at least one
+    // reference parameter, sorted for a stable report. See plans/RC_ELISION.md.
+    let modes = analyze_param_modes(ir_functions);
+    let mut ref_params = 0usize;
+    let mut borrowed = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    let mut names: Vec<&TypedIrFunction> = ir_functions.iter().collect();
+    names.sort_by(|a, b| a.name.cmp(&b.name));
+    for f in names {
+        let f_modes = &modes[&f.name];
+        let mut parts: Vec<String> = Vec::new();
+        for (p, mode) in f.params.iter().zip(f_modes) {
+            if crate::bytecode_gen::is_rc(&p.typ) {
+                ref_params += 1;
+                let word = match mode {
+                    ParamMode::Borrowed => {
+                        borrowed += 1;
+                        "borrowed"
+                    }
+                    ParamMode::Owned => "owned",
+                };
+                parts.push(format!("{} {}", p.name, word));
+            }
+        }
+        if !parts.is_empty() {
+            lines.push(format!("  fn {}: {}", f.name, parts.join(", ")));
+        }
+    }
+    let _ = write!(
+        out,
+        "rc-borrow (static): {borrowed} of {ref_params} reference params borrowable"
+    );
+    for line in lines {
+        let _ = write!(out, "\n{line}");
+    }
+    out
 }
 
 pub fn explain(source: &str, ir_functions: &[TypedIrFunction]) -> String {

@@ -164,12 +164,20 @@ assumption, and the melding is three layers, from safest to most optimized:
 
 ## Order of execution
 
-1. **Summaries plus report, no codegen change.** Compute per-function parameter modes with the
-   fixpoint, extend `--rc-report` to print them, pin the classification with tests (the measure-first
-   pattern that caught the loop-carried bug in move elision).
+1. **Summaries plus report, no codegen change. DONE.** `analyze_param_modes` computes per-function
+   parameter modes with the escape fixpoint (seeds from returns, stores, reassignment, aliasing,
+   spawn capture, and an exhaustive per-builtin escape table with no wildcard, so a new builtin
+   forces a decision rather than silently reading as read-only). `--rc-report` prints every
+   function's modes, and eight tests pin the classification per category (read-only borrowed,
+   returned owned, field-stored owned, reassigned owned, list-pushed owned beside buf-pushed
+   borrowed, transitive escape and transitive borrow, recursion staying borrowed, spawn target
+   owned). First measurement on the http hello server: 61 of 83 reference parameters are borrowable,
+   including the whole parse path (`self` receivers, `Connection.write` data, `Request.header`
+   name), while `unwrap_or`'s fallback correctly stays owned since it can be returned.
 2. **Flip codegen on both sides.** Skip caller retains into Borrowed positions and callee drops of
    Borrowed params. Exclude Borrowed positions from move candidates. Prove with residual equivalence,
-   the full suites, goldens, and the vm-counters delta on the http path.
+   the full suites, goldens, and the vm-counters delta on the http path. This is the
+   soundness-critical step and gets the same two-angle review the move elision got.
 3. **Refine.** Alias-aware escape inside callees, a task-entry wrapper so spawn targets can borrow,
    dominance-based move elision, return-value moves, and the orphan-temp direct free that attacks
    the per-request allocation count.

@@ -18,7 +18,8 @@ Mostly current and self-describing. Grouped by theme.
   NATIVE_BACKEND, KNOWN_BUGS (the fixed-bug ledger, Bugs 1 through 10).
 - **Errors and I/O**: ERROR_HANDLING (Result, Option, `?`, traps), FILE_IO, TCP_NETWORKING,
   IO_DESIGN (the single-threaded concurrency and reactor design), COROUTINES (green threads, BUILT).
-- **Collections and data**: MAP_ITERATION, NON_STRING_MAP_KEYS.
+- **Collections and data**: MAP_ITERATION, NON_STRING_MAP_KEYS, GROWABLE_BUFFER (stride-generic
+  growable backing plus programmable strings, PLANNED, staged 1a native buffer / 1b programmable).
 - **Modules and stdlib**: MODULES (compile-time AST imports, BUILT v1), HTTP (std.http, BUILT),
   WEB_SERVER_TARGET, ROADMAP_GENERICS_STDLIB, TEST_HARNESS, ASSESSMENTS (the futures ledger).
 

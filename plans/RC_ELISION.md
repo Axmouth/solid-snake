@@ -129,7 +129,8 @@ everywhere else the borrow wins, so the composition is strictly better and never
   mode. One summary map drives both sides in one compilation, and `--rc-report` should print each
   function's modes so tests can pin them (the same oracle pattern the move elision used).
 - **Separate compilation later.** Bytecode-level linking (IMPORT.md) must serialize summaries into
-  the module format, or boundaries fall back to all-Owned. Whole-program holds today.
+  the module format, or boundaries fall back to all-Owned. Whole-program holds today. The fuller
+  melding is its own section below.
 - **Multicore later.** A borrow is valid only within the frame-synchronous world. Cross-core sends
   are moves of `Owned<T>` (DESIGN_NOTES), and a send is an escape, so the models compose.
 - **Closures later.** If first-class functions ever land, a capture is an escape. The static call
@@ -140,6 +141,26 @@ everywhere else the borrow wins, so the composition is strictly better and never
   rather than dropped). Plus the leak suite, byte-identical goldens in both fold modes, and pinned
   per-mode tests: a read-only param is Borrowed, a stored or returned or reassigned param is Owned, a
   spawn target is all-Owned.
+
+## Dynamic loading and module boundaries (how elision melds with IMPORT.md)
+
+Dynamically loaded bytecode modules (load-time linking, hot reload) break the whole-program
+assumption, and the melding is three layers, from safest to most optimized:
+
+1. **The hard border.** Module-boundary calls use the fixed callee-owns convention, always. Inside a
+   module, full elision applies and is invisible from outside, so each side is correct regardless of
+   what the other side does. This is the safest assumption made structural rather than assumed, and
+   it makes hot reload safe by construction: a reloaded module can change its internals freely while
+   its exports keep the fixed convention. No metadata is needed for correctness.
+2. **Move elision needs nothing.** It is caller-local against the universal callee-owns convention,
+   so it survives dynamic loading and reload untouched.
+3. **Metadata as the opt-in optimization layer.** Cross-border borrows need to know the other side,
+   so per-function parameter-mode summaries ship in the bytecode module format
+   (BYTECODE_FILE_FORMAT.md) as a versioned ABI section. The safe realization: an exported function
+   carries two entry points, the conventional one and a borrowed-convention fast path, and the
+   load-time linker binds a caller to the fast path only when the summaries verify. A reload whose
+   summaries changed re-binds affected callers to the conventional entry. A mismatch therefore costs
+   performance, never correctness, which extends the oracle-not-gate rule to the linker.
 
 ## Order of execution
 

@@ -23,8 +23,9 @@ Mostly current and self-describing. Grouped by theme.
 - **Modules and stdlib**: MODULES (compile-time AST imports, BUILT v1), HTTP (std.http, BUILT),
   WEB_SERVER_TARGET, ROADMAP_GENERICS_STDLIB, TEST_HARNESS, ASSESSMENTS (the futures ledger).
 - **Performance**: PROFILING (HTTP server profiling method and findings, single-core throughput and
-  memory, the harness in `tools/profiling/`), RC_ELISION (the ownership-oracle model, move elision
-  BUILT, borrow elision PLANNED with the edge-case ledger).
+  memory, the harness in `tools/profiling/`), RC_ELISION (the ownership-oracle model, move and
+  borrow elision BUILT with the edge-case ledger), INLINING (the assessment that inlining plus
+  unrolling plus fusion is the dispatch-count lever, VISION).
 
 ## Runtime foundation (VM side), with build status
 

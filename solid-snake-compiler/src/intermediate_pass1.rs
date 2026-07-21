@@ -3372,8 +3372,12 @@ fn fresh_temp_var(
 /// Whether a `+` is string concatenation. It is when one operand is known to be a string and the
 /// other is a string or not yet inferable (a match value, say, whose type the inference pass leaves
 /// open). It is not when either side is a known non-string type, so numeric `+` falls through to the
-/// general binary lowering. A genuinely mixed `"a" + 5` is rejected by type checking before codegen,
-/// so admitting the string-with-indeterminate case cannot silently mis-lower a real type error.
+/// general binary lowering. A `+` with a known non-string operand (`"a" + 5`, a call or index that
+/// resolves to a non-string) is caught: the buffer build coerces each operand to `String`, so the
+/// mismatch is reported. This does not cover an operand whose type stays indeterminate through
+/// lowering, such as an unannotated function's return: that is coerced to a string and read as one,
+/// the same loose-typing behavior the dedicated concat path had before this desugar. It is not
+/// widened here, and closing it is the argument-typing work tracked separately.
 fn is_string_concat(left: &Expr, right: &Expr, ctx: &AnalysisContext) -> bool {
     use IntermediateType::{Indeterminate, String};
     matches!(
@@ -3410,6 +3414,53 @@ fn collect_string_concat_operands<'a>(
 /// library-style lowering over the buffer rather than a dedicated machine path, and a whole run
 /// builds in one buffer, so it is linear rather than a chain of pairwise allocations. See
 /// plans/GROWABLE_BUFFER.md.
+/// Emit `str_buf()`: an empty string buffer built by the `BufNew` builtin into `dest`, which is set
+/// to `StrBuf`. The buffer object's and its byte backing's descriptor ids are compiler knowledge
+/// injected as arguments. Shared by the `str_buf()` builtin lowering and the string-concatenation
+/// desugar so the descriptor-injection shape lives in one place.
+fn emit_buf_new(
+    ctx: &mut AnalysisContext,
+    dest: &IRVar,
+    statement_id: usize,
+    span: Span,
+) -> Vec<IRInstruction> {
+    let buf_desc = ctx.layout.strbuf_descriptor_id();
+    let backing_desc = ctx.layout.strbuf_backing_descriptor_id();
+    let buf_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    let backing_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    ctx.set_type(dest.id(), IntermediateType::StrBuf, span);
+    vec![
+        IRInstruction {
+            kind: IRStmt::Assign {
+                target: buf_desc_arg.clone(),
+                value: IRExpr::Int(buf_desc as i64),
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        },
+        IRInstruction {
+            kind: IRStmt::Assign {
+                target: backing_desc_arg.clone(),
+                value: IRExpr::Int(backing_desc as i64),
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        },
+        IRInstruction {
+            kind: IRStmt::CallBuiltin {
+                builtin: Builtin::BufNew,
+                args: vec![buf_desc_arg, backing_desc_arg],
+                dest: Some(dest.clone()),
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        },
+    ]
+}
+
 fn lower_string_concat_run(
     operands: &[&Expr],
     ctx: &mut AnalysisContext,
@@ -3417,43 +3468,9 @@ fn lower_string_concat_run(
     statement_id: usize,
     span: Span,
 ) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
-    let mut instrs = Vec::new();
-
-    // buf = str_buf(): the buffer object and its byte backing carry compiler-known descriptor ids,
-    // injected as arguments exactly as the `str_buf()` builtin lowering does.
-    let buf_desc = ctx.layout.strbuf_descriptor_id();
-    let backing_desc = ctx.layout.strbuf_backing_descriptor_id();
+    // buf = str_buf(): the buffer collects each operand's bytes and is finished into a string.
     let buf = fresh_temp_of_type(ctx, IntermediateType::StrBuf, span);
-    let buf_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
-    instrs.push(IRInstruction {
-        kind: IRStmt::Assign {
-            target: buf_desc_arg.clone(),
-            value: IRExpr::Int(buf_desc as i64),
-        },
-        span,
-        statement_id,
-        scope_id: ctx.current_scope,
-    });
-    let backing_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
-    instrs.push(IRInstruction {
-        kind: IRStmt::Assign {
-            target: backing_desc_arg.clone(),
-            value: IRExpr::Int(backing_desc as i64),
-        },
-        span,
-        statement_id,
-        scope_id: ctx.current_scope,
-    });
-    instrs.push(IRInstruction {
-        kind: IRStmt::CallBuiltin {
-            builtin: Builtin::BufNew,
-            args: vec![buf_desc_arg, backing_desc_arg],
-            dest: Some(buf.clone()),
-        },
-        span,
-        statement_id,
-        scope_id: ctx.current_scope,
-    });
+    let mut instrs = emit_buf_new(ctx, &buf, statement_id, span);
 
     // Append each operand's bytes. `buf_push` only reads the string, so operands are not retained;
     // a temporary operand is released once its bytes are copied.
@@ -3749,6 +3766,36 @@ pub fn flatten_expr_to_var(
             if *op == BinaryOp::Add && is_string_concat(left, right, ctx) {
                 let mut operands = Vec::new();
                 collect_string_concat_operands(expr, ctx, &mut operands);
+
+                // With folding on, a run of only string literals folds to one literal at compile
+                // time. This preserves the literal-concatenation folding the general constant folder
+                // did before this desugar existed, since the desugar preempts the folder by lowering
+                // string `+` before it becomes a foldable binary node. A non-literal operand falls to
+                // the buffer build, and with folding off every run builds through the buffer.
+                if ctx.fold_constants {
+                    let literals: Option<Vec<&str>> = operands
+                        .iter()
+                        .map(|e| match &e.kind {
+                            ExprKind::String(s) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(parts) = literals {
+                        let joined = parts.concat();
+                        ctx.set_type(target.id(), IntermediateType::String, expr.span);
+                        let instr = IRInstruction {
+                            span: expr.span,
+                            kind: IRStmt::Assign {
+                                target: target.clone(),
+                                value: IRExpr::String(joined.into_boxed_str()),
+                            },
+                            statement_id,
+                            scope_id: ctx.current_scope,
+                        };
+                        return Ok((target, vec![instr]));
+                    }
+                }
+
                 return lower_string_concat_run(&operands, ctx, target, statement_id, expr.span);
             }
 
@@ -4088,42 +4135,7 @@ pub fn flatten_expr_to_var(
                         expr.span,
                     ));
                 }
-                let buf_desc = ctx.layout.strbuf_descriptor_id();
-                let backing_desc = ctx.layout.strbuf_backing_descriptor_id();
-
-                let mut all_instrs = Vec::new();
-                let buf_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
-                all_instrs.push(IRInstruction {
-                    kind: IRStmt::Assign {
-                        target: buf_desc_arg.clone(),
-                        value: IRExpr::Int(buf_desc as i64),
-                    },
-                    span: expr.span,
-                    statement_id,
-                    scope_id: ctx.current_scope,
-                });
-                let backing_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
-                all_instrs.push(IRInstruction {
-                    kind: IRStmt::Assign {
-                        target: backing_desc_arg.clone(),
-                        value: IRExpr::Int(backing_desc as i64),
-                    },
-                    span: expr.span,
-                    statement_id,
-                    scope_id: ctx.current_scope,
-                });
-
-                ctx.set_type(target.id(), IntermediateType::StrBuf, expr.span);
-                all_instrs.push(IRInstruction {
-                    kind: IRStmt::CallBuiltin {
-                        builtin: Builtin::BufNew,
-                        args: vec![buf_desc_arg, backing_desc_arg],
-                        dest: Some(target.clone()),
-                    },
-                    span: expr.span,
-                    statement_id,
-                    scope_id: ctx.current_scope,
-                });
+                let all_instrs = emit_buf_new(ctx, &target, statement_id, expr.span);
                 return Ok((target, all_instrs));
             }
 

@@ -1334,10 +1334,6 @@ fn maybe_spillage_table_init(
     Ok(instrs)
 }
 
-/// Runtime string concatenation. Allocates a fresh reference-counted string holding the two
-/// operands' bytes, laid out under the shared object header just like a string literal:
-/// `[descriptor id][refcount][byte length][bytes]`, with the refcount starting at 1. The operands
-/// are read at the same offsets (length at `STRING_LENGTH_OFFSET`, bytes at `STRING_BYTES_OFFSET`).
 /// Materialize a string literal into `target_reg`: allocate a reference-counted string object and
 /// fill its header and content in the lowering, so the neutral ISA holds no string layout. The
 /// descriptor, refcount, and byte length are compile-time constants written here; `StoreConstantArray`
@@ -2100,7 +2096,7 @@ mod codegen_tests {
     #[test]
     fn runtime_string_concat() {
         // With folding off, `a + b` compiles to a runtime concatenation rather than a folded
-        // constant, exercising emit_string_concat.
+        // constant, exercising the StrBuf-build desugar.
         let (_, out) = run_src_no_opt("let a = \"hello\"\nlet b = \"world\"\nprint(a + b)\n");
         assert_eq!(out, "helloworld\n");
     }
@@ -2109,6 +2105,23 @@ mod codegen_tests {
     fn runtime_string_concat_of_literals() {
         let (_, out) = run_src_no_opt("print(\"x\" + \"y\")\n");
         assert_eq!(out, "xy\n");
+    }
+
+    #[test]
+    fn opt_mode_folds_literal_concatenation() {
+        // With folding on, a run of only string literals folds to one constant at compile time, so
+        // the concatenation compiles to exactly the bytecode of the equivalent single literal (the
+        // prelude is identical in both, so only the folded statement differs). The no-opt
+        // counterpart above builds the buffer instead, and both produce the same string.
+        let concat = decoded_for("let r = \"a\" + \"b\" + \"c\"\nprint(r)\n");
+        let literal = decoded_for("let r = \"abc\"\nprint(r)\n");
+        assert_eq!(
+            concat.len(),
+            literal.len(),
+            "opt-mode literal concatenation should fold to the same bytecode as the single literal"
+        );
+        let (_, out) = run_src("let r = \"a\" + \"b\" + \"c\"\nprint(r)\n");
+        assert_eq!(out, "abc\n");
     }
 
     #[test]
@@ -2176,7 +2189,8 @@ mod codegen_tests {
     #[test]
     fn runtime_concat_does_not_leak() {
         // Each iteration allocates concatenated strings that must be freed. Repeating keeps the heap
-        // bounded, so emit_string_concat's result and its operands are reference counted correctly.
+        // bounded, so the concat desugar's buffer, its result, and its operands are reference counted
+        // correctly.
         let (vm, _) = run_src_no_opt(
             "let i = 0\nwhile i < 50:\n    let s = \"a\" + \"b\"\n    let t = s + \"c\"\n    i = i + 1\n",
         );

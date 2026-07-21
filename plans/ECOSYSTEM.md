@@ -8,9 +8,11 @@ visibility once the pieces they need exist.
   and `run_streaming` in `runner.rs`, output through a host callback sink). Build a static page
   that compiles and runs Solid Snake in the browser, host it on GitHub Pages, and link it from the
   README. The streaming sink already exists for live output.
-- **Runnable examples in the demo.** Let the web demo load the `examples/*.ss` programs and run
-  them in WASM, so the examples double as an interactive gallery. The golden harness already keeps
-  them correct, so they are a trustworthy source.
+- **Runnable examples in the demo.** A clickable list down the side of the page, one entry per
+  `examples/*.ss` program. Clicking an entry loads that example's source into the editor or prompt
+  and runs it, so the examples double as an interactive gallery. The golden harness already keeps
+  them correct, so they are a trustworthy source, and the list can be generated from the examples
+  directory rather than hand-maintained.
 - **A Lisp interpreter example.** A small Lisp (or similar) interpreter written in Solid Snake, as
   a showcase program that exercises recursion, enums or tagged data, string parsing, and the
   collections. Good stress test for the language surface and a compelling demo entry. Wants the

@@ -7195,6 +7195,18 @@ mod function_lowering_tests {
     }
 
     #[test]
+    fn intrinsic_float_param_rejects_int_literal() {
+        // The language has no implicit numeric coercion, so a float-parameter intrinsic given an
+        // integer literal is a type error, the same as `let x: Float = 42`. This pins the boundary
+        // so a future coercion cannot silently let a wrong-width value reach the builtin.
+        let ctx = analyze_src("let s = float_to_str(42)\n");
+        assert!(
+            ctx.errors().is_fatal(),
+            "expected a type error for an int literal passed to a float parameter"
+        );
+    }
+
+    #[test]
     fn generic_protocol_conformance_checked_at_instantiation() {
         // Holder[T] claims Container[T]. The Int instance provides get(self) -> Int, satisfying
         // the substituted signature, so no error.

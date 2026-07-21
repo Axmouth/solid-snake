@@ -46,16 +46,30 @@ the array into a fresh, uniquely owned backing (retaining reference elements so 
 the list own their references), rather than sharing the array. Found by the arc 1a adversarial
 review.
 
-## Bug 12 (OPEN, moderate): intrinsic-builtin call arguments are not type-checked
+## Bug 12 (FIXED): intrinsic-builtin call arguments were not type-checked
 
-An `@intrinsic.builtin` binding checks only arity, never parameter types, so an ill-typed call to
-a prelude intrinsic compiles and reaches the VM. `buf_push(b, 42)` (declared `buf_push(b: StrBuf,
-s: String)`) compiles and traps with NullPointerException; worse, an `Int` that happens to alias a
-live heap section index makes the builtin read that section as a string and copy foreign bytes,
-silent type confusion with no trap. The gap is general (it affects `push`, `write_str`, and every
-intrinsic), not specific to the buffer, but the buffer widened the surface. Fix: type-check call
-arguments against the prelude declaration's parameter types when an intrinsic binding is resolved.
-Found by the arc 1a adversarial review.
+An `@intrinsic.builtin` binding checked only arity, never parameter types, so an ill-typed call to
+a prelude intrinsic compiled and reached the VM. `buf_push(b, 42)` (declared `buf_push(b: StrBuf,
+s: String)`) compiled and trapped with NullPointerException, and worse, an `Int` that happens to
+alias a live heap section index made the builtin read that section as a string and copy foreign
+bytes, silent type confusion with no trap.
+
+Fixed by recording each intrinsic's declared parameter types when the binding is resolved
+(intrinsics are never generic, so the types are concrete) and flattening each call argument with
+its declared parameter type as the hint, at both the value-returning and effect-only call sites.
+The existing hint enforcement then reports a mismatch as a descriptive, well-spanned type error
+before codegen. An adversarial review confirmed no bypass path, that the name key matches every
+prelude intrinsic (including the `__`-prefixed ones), and that no valid call is rejected.
+
+There is no implicit numeric coercion in this language, so an intrinsic float parameter given an
+integer literal (`float_to_str(42)`) is now a type error rather than a garbage read, the same as
+`let x: Float = 42` everywhere else. That is a correctness improvement, not an over-rejection.
+
+Honest limit: an argument whose static type stays indeterminate has no declared mismatch to catch,
+so it is still coerced and can reach the VM ill-typed. The only source is a call to a function
+declared without a return-type annotation (its inferred return is indeterminate). This is the same
+loose typing the dedicated paths had, narrowed here rather than fully closed. Found by the arc 1a
+adversarial review, reconfirmed as the residual channel by the arc 1b and Bug 12 reviews.
 
 ## Bug 13 (FIXED): a block match-arm in value position yielded the wrong value
 

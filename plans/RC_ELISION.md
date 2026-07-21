@@ -187,4 +187,26 @@ assumption, and the melding is three layers, from safest to most optimized:
    at the owner's scope end rather than at the consuming call, the documented borrow timing.
 3. **Refine.** Alias-aware escape inside callees, a task-entry wrapper so spawn targets can borrow,
    dominance-based move elision, return-value moves, and the orphan-temp direct free that attacks
-   the per-request allocation count.
+   the per-request allocation count. Added by the report unification below: a variable local to a
+   function with a return carries two drops (the return-path drop plus the unreachable fall-through
+   drop), so the single-drop guard blocks every function-local move today, and moves fire only for
+   temporaries and top-level bindings. The dominance refinement, or dead fall-through drop
+   elimination, unlocks the function-local class.
+
+## Step 2 review outcomes
+
+Four parallel reviews cleared the flip. The soundness review proved residual equivalence per
+consumer surface against the pre-flip build (including a borrowed value surviving a mid-call
+green-thread suspension) and traced the one behavioral divergence: an explicit `r.delete()` call,
+where the old build silently leaked and the new build frees correctly but runs the finalizer body
+twice, recorded as the Bug 16 decision in KNOWN_BUGS. The adversarial review reproduced no
+miscompile across escape laundering, payload extraction, spawn tricks, deep chains, and split
+generic instantiations, and found pre-existing Bug 15 (a function referencing a top-level binding
+segfaults). The efficiency review measured the analyses at about 3.5 percent of compile time with
+an explicit do-not-optimize list, whose quadratic entries expire if inlining grows body sizes past
+tens of thousands of instructions (INLINING.md). The simplification review's findings were applied:
+the report now consumes the same `elidable_moves` and parameter modes codegen uses, so it counts
+what is actually emitted and elided and cannot drift (the drift it caught was real, the old report
+claimed 78 movable where codegen elided 35, and the truthful http numbers are 35 moves plus 46
+borrowed call positions), plus the stranded doc comments, the deduplicated dependency edges, and
+the shared `borrowed_param_ids` helper.

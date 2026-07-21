@@ -55,3 +55,8 @@ transform, so nothing here bets on the interpreter.
   aligned view stays honest across splices.
 - Unrolling scope: small constant trip counts and hot parse loops first, driven by the profiling
   counters rather than guessed.
+- Re-measure the body-size-quadratic analyses when inlining lands. The elision analyses and the
+  pre-existing `loop_depths` scale in function-body size, which inlining multiplies. The efficiency
+  review measured them harmless at today's sizes and recorded fix directions, with `loop_depths`
+  about ten times costlier than the new code on the same shapes, so it trips first. The do-not-do
+  verdicts on those quadratics expire when bodies grow past tens of thousands of instructions.

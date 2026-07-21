@@ -12,7 +12,7 @@ use crate::intermediate_pass1::{
     Builtin, IrParam, TypedIRExpr, TypedIRInstruction, TypedIRStmt, TypedIrFunction,
 };
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BCType {
@@ -369,10 +369,6 @@ fn position_in(order: &[usize], v: usize) -> usize {
     order.iter().position(|&x| x == v).unwrap_or(usize::MAX)
 }
 
-/// The loop-nesting depth of each statement in the flat IR. A loop is a back-edge: a jump whose
-/// target label sits earlier in the stream, spanning `[label, jump]`. A statement's depth is how
-/// many such spans contain it, so nested loops read as deeper. Used to weight accesses when choosing
-/// spill victims.
 /// The instruction ranges of loops, as `(header index, back-jump index)` for each back-edge (a jump
 /// to an earlier label). An index inside such a range can re-execute, so a variable read there may be
 /// read again on a later iteration, which is what makes a linear last-use unsound as a move signal.
@@ -403,6 +399,9 @@ fn loop_ranges(ir: &[TypedIRInstruction]) -> Vec<(usize, usize)> {
     back_edges
 }
 
+/// The loop-nesting depth of each statement in the flat IR. A statement's depth is how many loop
+/// ranges contain it, so nested loops read as deeper. Used to weight accesses when choosing spill
+/// victims.
 fn loop_depths(ir: &[TypedIRInstruction]) -> Vec<usize> {
     let back_edges = loop_ranges(ir);
     (0..ir.len())
@@ -472,18 +471,20 @@ fn for_each_stmt_var(stmt: &TypedIRStmt, f: &mut impl FnMut(usize)) {
     }
 }
 
-/// Read-only measurement of reference-count elision opportunity over one function body (no codegen
-/// change). It counts each emitted retain by category, and for the categories that are a move when the
-/// source's last real use is the retain site (an aliasing copy, a call argument, or a spawn argument),
-/// how many are movable. A movable retain pairs with the moved-from variable's drop, so eliding it
-/// elides both. The kept categories (a borrowed element load, a store into an aggregate) are genuinely
-/// shared references. See plans/PROFILING.md.
+/// Read-only measurement of what the lowering emits and elides for one function body, produced by
+/// the same classification codegen consults (`elidable_moves` and the parameter modes), so the
+/// report cannot drift from the transform. Totals count retains that are actually emitted (Owned
+/// call positions, aliasing copies, spawn arguments), movable counts the elided subset, and
+/// `call_arg_borrowed` counts reference arguments at Borrowed positions, which need no retain at
+/// all. The kept categories (a borrowed element load, a store into an aggregate) are genuinely
+/// shared references. See plans/RC_ELISION.md.
 #[derive(Default, Clone, Copy)]
 pub struct RcElisionReport {
     pub alias_total: u64,
     pub alias_movable: u64,
     pub call_arg_total: u64,
     pub call_arg_movable: u64,
+    pub call_arg_borrowed: u64,
     pub spawn_arg_total: u64,
     pub spawn_arg_movable: u64,
     pub indexed_load_kept: u64,
@@ -496,6 +497,7 @@ impl RcElisionReport {
         self.alias_movable += other.alias_movable;
         self.call_arg_total += other.call_arg_total;
         self.call_arg_movable += other.call_arg_movable;
+        self.call_arg_borrowed += other.call_arg_borrowed;
         self.spawn_arg_total += other.spawn_arg_total;
         self.spawn_arg_movable += other.spawn_arg_movable;
         self.indexed_load_kept += other.indexed_load_kept;
@@ -508,9 +510,10 @@ impl RcElisionReport {
 
     pub fn line(&self) -> String {
         format!(
-            "rc-elision (static, per function set): alias {}/{} movable, call-arg {}/{} movable, spawn-arg {}/{} movable, indexed-load {} kept, aggregate-store {} kept; movable retains total {} (each pairs with a drop)",
+            "rc-elision (static, per function set): alias {}/{} moved, call-arg {}/{} moved plus {} borrowed (no retain), spawn-arg {}/{} moved, indexed-load {} kept, aggregate-store {} kept; elided moves total {} (each pairs with a drop)",
             self.alias_movable, self.alias_total,
             self.call_arg_movable, self.call_arg_total,
+            self.call_arg_borrowed,
             self.spawn_arg_movable, self.spawn_arg_total,
             self.indexed_load_kept, self.aggregate_store_kept,
             self.movable(),
@@ -591,7 +594,7 @@ fn for_each_stmt_read(stmt: &TypedIRStmt, f: &mut impl FnMut(usize)) {
 fn elidable_moves(
     ir: &[TypedIRInstruction],
     modes: &HashMap<String, Vec<ParamMode>>,
-    own_borrowed: &std::collections::HashSet<usize>,
+    own_borrowed: &HashSet<usize>,
 ) -> HashMap<usize, usize> {
     let last = last_real_use(ir);
     let loops = loop_ranges(ir);
@@ -694,58 +697,55 @@ fn elidable_moves(
     elidable
 }
 
-/// Classify one function body's retains into elision categories. Read-only, mirrors the retain rules
-/// in `lower_body`/`lower_expr_to_bytecode_stage_one`.
-pub fn analyze_rc_elision(ir: &[TypedIRInstruction]) -> RcElisionReport {
-    let last = last_real_use(ir);
-    let loops = loop_ranges(ir);
-    // Every index at which each variable is defined (written), used to tell a per-iteration
-    // temporary from a loop-carried variable.
-    let mut defs: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, instr) in ir.iter().enumerate() {
-        if let Some(v) = stmt_def_var(&instr.kind) {
-            defs.entry(v).or_default().push(i);
-        }
-    }
+/// The ids of a function's Borrowed parameters under the given modes. Shared by the lowering, the
+/// report, and the tests, so every consumer reads the same set.
+pub fn borrowed_param_ids(
+    f: &TypedIrFunction,
+    modes: &HashMap<String, Vec<ParamMode>>,
+) -> HashSet<usize> {
+    f.params
+        .iter()
+        .zip(modes.get(&f.name).map(Vec::as_slice).unwrap_or(&[]))
+        .filter(|(_, m)| **m == ParamMode::Borrowed)
+        .map(|(p, _)| p.id)
+        .collect()
+}
+
+/// Classify one function body for the report using exactly the decisions codegen makes: the elided
+/// moves come from `elidable_moves` and the borrowed positions from the parameter modes, so the
+/// report counts what the lowering emits and cannot drift from it.
+pub fn analyze_rc_elision(
+    ir: &[TypedIRInstruction],
+    modes: &HashMap<String, Vec<ParamMode>>,
+    own_borrowed: &HashSet<usize>,
+) -> RcElisionReport {
+    let elidable = elidable_moves(ir, modes, own_borrowed);
+    let moved_here = |v: usize, i: usize| elidable.get(&v) == Some(&i);
     let mut r = RcElisionReport::default();
-    // A retain is a move only if the source's last real use is here and, for every loop enclosing
-    // this use, the source is also defined inside that loop at or before the use. A variable carried
-    // in from outside a loop is live across the back-edge, so its last linear use is not a move.
-    let is_movable = |v: usize, i: usize| -> bool {
-        if last.get(&v) != Some(&i) {
-            return false;
-        }
-        for &(start, end) in &loops {
-            if start <= i && i <= end {
-                let defined_in_loop = defs
-                    .get(&v)
-                    .is_some_and(|ds| ds.iter().any(|&d| start <= d && d <= i));
-                if !defined_in_loop {
-                    return false;
-                }
-            }
-        }
-        true
-    };
     for (i, instr) in ir.iter().enumerate() {
         match &instr.kind {
-            // Aliasing `q = p` retains the copied reference.
+            // Aliasing `q = p` retains the copied reference unless the source is moved here.
             TypedIRStmt::Assign {
                 target,
                 value: TypedIRExpr::Var(src),
             } if is_rc(target.typ()) => {
                 r.alias_total += 1;
-                if is_movable(src.id(), i) {
+                if moved_here(src.id(), i) {
                     r.alias_movable += 1;
                 }
             }
-            // Every reference argument to a user call is retained (the callee drops it).
-            TypedIRStmt::Call { args, .. } => {
-                for a in args {
+            // A reference argument at an Owned position is retained (the callee drops it) unless it
+            // is moved here. A Borrowed position needs no retain at all.
+            TypedIRStmt::Call { function_name, args, .. } => {
+                for (j, a) in args.iter().enumerate() {
                     if is_rc(a.typ()) {
-                        r.call_arg_total += 1;
-                        if is_movable(a.id(), i) {
-                            r.call_arg_movable += 1;
+                        if param_mode(modes, function_name, j) == ParamMode::Borrowed {
+                            r.call_arg_borrowed += 1;
+                        } else {
+                            r.call_arg_total += 1;
+                            if moved_here(a.id(), i) {
+                                r.call_arg_movable += 1;
+                            }
                         }
                     }
                 }
@@ -756,7 +756,7 @@ pub fn analyze_rc_elision(ir: &[TypedIRInstruction]) -> RcElisionReport {
                     for (idx, a) in args.iter().enumerate() {
                         if idx > 0 && is_rc(a.typ()) {
                             r.spawn_arg_total += 1;
-                            if is_movable(a.id(), i) {
+                            if moved_here(a.id(), i) {
                                 r.spawn_arg_movable += 1;
                             }
                         }
@@ -792,11 +792,11 @@ pub fn analyze_rc_elision(ir: &[TypedIRInstruction]) -> RcElisionReport {
 }
 
 /// A function parameter's ownership mode under the borrow analysis (plans/RC_ELISION.md). Borrowed
-/// means the callee only reads the parameter, so a caller could pass it without a retain and keep
-/// its own drop. Owned means the parameter escapes (stored, returned, reassigned, spawned, aliased,
-/// or handed to an Owned position elsewhere) and keeps the callee-owns convention. Non-reference
-/// parameters carry no count and report as Borrowed trivially. This is analysis and report only, no
-/// codegen consults it yet.
+/// means the callee only reads the parameter, so the caller passes it without a retain and keeps
+/// its own drop, and the callee never drops it. Owned means the parameter escapes (stored,
+/// returned, reassigned, spawned, aliased, or handed to an Owned position elsewhere) and keeps the
+/// callee-owns convention. Non-reference parameters carry no count and report as Borrowed
+/// trivially. One summary map drives both sides of the calling convention in `lower_program`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamMode {
     Borrowed,
@@ -892,7 +892,7 @@ pub fn analyze_param_modes(ir_functions: &[&TypedIrFunction]) -> HashMap<String,
         .map(|f| (f.name.clone(), vec![false; f.params.len()]))
         .collect();
     // (dependent function, param index) escapes when (callee, callee param index) does.
-    let mut deps: Vec<((String, usize), (String, usize))> = Vec::new();
+    let mut deps: HashSet<((String, usize), (String, usize))> = HashSet::new();
     let by_raw_id: HashMap<u64, &TypedIrFunction> = ir_functions
         .iter()
         .map(|f| (f.id.raw() as u64, *f))
@@ -936,7 +936,7 @@ pub fn analyze_param_modes(ir_functions: &[&TypedIrFunction]) -> HashMap<String,
                     for (j, a) in args.iter().enumerate() {
                         if let Some(&i) = param_index.get(&a.id()) {
                             if escapes.contains_key(function_name) {
-                                deps.push(((f.name.clone(), i), (function_name.clone(), j)));
+                                deps.insert(((f.name.clone(), i), (function_name.clone(), j)));
                             } else {
                                 escapes.get_mut(&f.name).expect("seeded above")[i] = true;
                             }
@@ -1327,7 +1327,7 @@ fn lower_body(
     func_ids: &HashMap<String, u64>,
     has_spill_table: bool,
     modes: &HashMap<String, Vec<ParamMode>>,
-    borrowed_params: &std::collections::HashSet<usize>,
+    borrowed_params: &HashSet<usize>,
 ) -> Result<Vec<UnprocessedInstruction>, CompileError> {
     let mut instructions = Vec::with_capacity(ir.len());
 
@@ -1841,14 +1841,6 @@ pub fn lower_program(
     all_funcs.push(main);
     all_funcs.extend(functions.iter());
     let modes = analyze_param_modes(&all_funcs);
-    let borrowed_of = |f: &TypedIrFunction| -> std::collections::HashSet<usize> {
-        f.params
-            .iter()
-            .zip(modes.get(&f.name).map(Vec::as_slice).unwrap_or(&[]))
-            .filter(|(_, m)| **m == ParamMode::Borrowed)
-            .map(|(p, _)| p.id)
-            .collect()
-    };
 
     // Main, at byte offset 0. Main runs once and ends in Halt, so its spill table (if any) is
     // reclaimed at VM teardown rather than per call, and needs no explicit free.
@@ -1856,7 +1848,7 @@ pub fn lower_program(
         let mut reg_alloc = RegisterAllocator::new(MAX_REGISTERS);
         reg_alloc.plan(&main.body, &[]);
         program.extend(maybe_spillage_table_init(&mut reg_alloc)?);
-        let no_params = std::collections::HashSet::new();
+        let borrowed_params = borrowed_param_ids(main, &modes);
         program.extend(lower_body(
             &main.body,
             &mut reg_alloc,
@@ -1864,7 +1856,7 @@ pub fn lower_program(
             &func_ids,
             false,
             &modes,
-            &no_params,
+            &borrowed_params,
         )?);
         program.push(UnprocessedInstruction::Halt((0,)));
     }
@@ -1890,7 +1882,7 @@ pub fn lower_program(
             reg_alloc.end_statement();
         }
 
-        let borrowed_params = borrowed_of(f);
+        let borrowed_params = borrowed_param_ids(f, &modes);
         program.extend(lower_body(
             &f.body,
             &mut reg_alloc,
@@ -2239,45 +2231,53 @@ mod codegen_tests {
         analyze_ast_with_opts(&ast, AnalysisOptions::default())
     }
 
-    /// Compile `src`, then run the reference-count elision analysis on one function's IR. Function
-    /// names are mangled by parameter types, so a bare name matches its mangled form. Use "main" for
+    use super::ParamMode::{Borrowed, Owned};
+
+    /// The whole program's IR (main first) for the elision analyses. Function names are mangled by
+    /// parameter types, so `find_fn` matches a bare name against its mangled form, and "main" names
     /// the top-level body.
+    fn program_ir(ctx: &crate::intermediate_pass1::AnalysisContext) -> Vec<crate::intermediate_pass1::TypedIrFunction> {
+        let mut ir_functions = vec![ctx.main_function()];
+        ir_functions.extend(ctx.functions().to_vec());
+        ir_functions
+    }
+
+    fn find_fn<'a>(
+        ir_functions: &'a [crate::intermediate_pass1::TypedIrFunction],
+        fn_name: &str,
+    ) -> &'a crate::intermediate_pass1::TypedIrFunction {
+        let mangled = format!("{fn_name}$");
+        ir_functions
+            .iter()
+            .find(|f| f.name == fn_name || f.name.starts_with(&mangled))
+            .unwrap_or_else(|| panic!("no function named {fn_name}"))
+    }
+
+    /// Compile `src`, then run the elision report for one function with the same modes codegen uses.
     fn rc_report_for(src: &str, fn_name: &str) -> super::RcElisionReport {
         let ctx = analyze_source(src);
         assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
-        if fn_name == "main" {
-            return super::analyze_rc_elision(&ctx.main_function().body);
-        }
-        let mangled = format!("{fn_name}$");
-        let func = ctx
-            .functions()
-            .iter()
-            .find(|f| f.name == fn_name || f.name.starts_with(&mangled))
-            .unwrap_or_else(|| panic!("no function named {fn_name}"));
-        super::analyze_rc_elision(&func.body)
+        let ir_functions = program_ir(&ctx);
+        let func_refs: Vec<_> = ir_functions.iter().collect();
+        let modes = super::analyze_param_modes(&func_refs);
+        let func = find_fn(&ir_functions, fn_name);
+        let own_borrowed = super::borrowed_param_ids(func, &modes);
+        super::analyze_rc_elision(&func.body, &modes, &own_borrowed)
     }
 
-    const RC_SINK: &str = "def sink(s: String) -> Int:\n    return len(s)\n\n";
+    /// A sink that owns its parameter (it returns it), so passing to it stays an Owned position and
+    /// the move-elision categories are exercised rather than dissolving into borrows.
+    const RC_SINK: &str = "def sink(s: String) -> String:\n    return s\n\n";
 
-    /// The borrow analysis's parameter modes for one function (mangled names match by prefix).
+    /// The borrow analysis's parameter modes for one function.
     fn param_modes_for(src: &str, fn_name: &str) -> Vec<super::ParamMode> {
         let ctx = analyze_source(src);
         assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
-        let mut ir_functions = vec![ctx.main_function()];
-        ir_functions.extend(ctx.functions().to_vec());
-        let func_refs: Vec<&crate::intermediate_pass1::TypedIrFunction> =
-            ir_functions.iter().collect();
+        let ir_functions = program_ir(&ctx);
+        let func_refs: Vec<_> = ir_functions.iter().collect();
         let modes = super::analyze_param_modes(&func_refs);
-        let mangled = format!("{fn_name}$");
-        let name = ir_functions
-            .iter()
-            .map(|f| f.name.clone())
-            .find(|n| n == fn_name || n.starts_with(&mangled))
-            .unwrap_or_else(|| panic!("no function named {fn_name}"));
-        modes[&name].clone()
+        modes[&find_fn(&ir_functions, fn_name).name].clone()
     }
-
-    use super::ParamMode::{Borrowed, Owned};
 
     #[test]
     fn borrow_read_only_param_is_borrowed() {
@@ -2353,10 +2353,13 @@ mod codegen_tests {
 
     #[test]
     fn rc_call_arg_last_use_is_movable() {
-        // `x`'s only use is the call, so passing it is a move: the retain is elidable.
+        // `x`'s only use is the call, so passing it is a move: the retain is elidable. Top level,
+        // because a variable local to a function with a return carries two drops (the return path
+        // plus the fall-through) and the single-drop guard rightly refuses those until the
+        // dominance refinement lands.
         let r = rc_report_for(
-            &format!("{RC_SINK}def caller() -> Int:\n    let x = \"ab\"\n    return sink(x)\n"),
-            "caller",
+            &format!("{RC_SINK}let x = read_line()\nlet y = sink(x)\nwrite_str(y)\n"),
+            "main",
         );
         assert_eq!(r.call_arg_total, 1, "one reference argument");
         assert_eq!(r.call_arg_movable, 1, "its last use is the call, so movable");
@@ -2366,8 +2369,8 @@ mod codegen_tests {
     fn rc_value_used_after_is_not_movable() {
         // `x` is passed twice, so the first pass is not a move (it is still live), only the last.
         let r = rc_report_for(
-            &format!("{RC_SINK}def twice() -> Int:\n    let x = \"ab\"\n    let a = sink(x)\n    let b = sink(x)\n    return a + b\n"),
-            "twice",
+            &format!("{RC_SINK}let x = read_line()\nlet a = sink(x)\nlet b = sink(x)\nwrite_str(a)\nwrite_str(b)\n"),
+            "main",
         );
         assert_eq!(r.call_arg_total, 2, "two reference arguments");
         assert_eq!(r.call_arg_movable, 1, "only the last use is a move");
@@ -2378,8 +2381,8 @@ mod codegen_tests {
         // `x` is read every iteration, so it is live across the back-edge: its last linear use inside
         // the loop is NOT a move. A linear last-use analysis would wrongly mark it movable.
         let r = rc_report_for(
-            &format!("{RC_SINK}def loopy() -> Int:\n    let x = \"ab\"\n    let total = 0\n    let i = 0\n    while i < 2:\n        total = total + sink(x)\n        i = i + 1\n    return total\n"),
-            "loopy",
+            &format!("{RC_SINK}let x = read_line()\nlet total = 0\nlet i = 0\nwhile i < 2:\n    total = total + len(sink(x))\n    i = i + 1\nprint(total)\n"),
+            "main",
         );
         assert_eq!(r.call_arg_total, 1, "one reference argument, in the loop");
         assert_eq!(
@@ -2474,11 +2477,12 @@ mod codegen_tests {
 
     #[test]
     fn rc_aliasing_last_use_is_movable() {
-        // `let b = a` with `a` dead afterward is a move of the reference into `b`. `a` is a parameter
-        // so it is not a folded constant (a literal aliasing would fold away and emit no retain).
+        // `let b = a` with `a` dead afterward is a move of the reference into `b`. The source is a
+        // runtime string (a literal would fold away and emit no retain), at top level so the source
+        // has the single scope-end drop the move guard requires.
         let r = rc_report_for(
-            "def f(a: String) -> Int:\n    let b = a\n    return len(b)\n",
-            "f",
+            "let a = read_line()\nlet b = a\nwrite_str(b)\n",
+            "main",
         );
         assert_eq!(r.alias_total, 1, "one aliasing copy");
         assert_eq!(r.alias_movable, 1, "the source is dead after, so it is a move");

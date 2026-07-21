@@ -71,6 +71,39 @@ declared without a return-type annotation (its inferred return is indeterminate)
 loose typing the dedicated paths had, narrowed here rather than fully closed. Found by the arc 1a
 adversarial review, reconfirmed as the residual channel by the arc 1b and Bug 12 reviews.
 
+## Bug 15 (OPEN, serious): a function referencing a top-level `let` variable segfaults
+
+A top-level binding used inside a function compiles without diagnostics and then faults at runtime:
+
+    let g: List[Int] = list()
+    def add(x: Int) -> Int:
+        push(g, x)
+        return len(g)
+    let n = add(5)
+
+runs to `VM error: SegmentationFault`. Top-level `let` bindings live in main's frame, a function
+body runs in its own frame, and nothing bridges the two, so the function reads a register that
+holds unrelated data. Either module-level bindings should be real globals reachable from functions
+(the global-cell machinery the prelude scheduler uses exists but is not wired to user bindings), or
+capturing a top-level binding in a function should be a descriptive compile error until they are.
+Silent wrong-frame access is the worst of the options. Found pre-existing by the borrow-elision
+adversarial review (identical on builds with and without elision).
+
+## Bug 16 (OPEN, decision): calling a `Delete` finalizer directly runs its body twice
+
+`r.delete()` called explicitly runs the finalizer body at the call, and the runtime runs it again
+when the reference count reaches zero. Before borrow elision the explicit call instead leaked the
+object silently (the caller's argument retain was never balanced, so the count never reached zero
+and the runtime finalize never happened), which was also wrong. Borrow elision balanced the books
+(the finalizer's `self` classifies Borrowed, the caller keeps ownership) and the object is now
+correctly freed, exposing the double-run. No memory unsafety either way, the second run executes on
+a still-valid object before the free, but a resource finalizer running twice is a hazard (a double
+close). Decision needed: forbid calling a finalizer directly (a descriptive compile error, the
+lifecycle hook is the runtime's to invoke), or mark the object finalized at the explicit call so
+the runtime skips its run, or pin the double-run as documented behavior. The compile-error option
+is the cheapest reliable answer. Found by the borrow-elision soundness review, which traced both
+builds' counts.
+
 ## Bug 14 (FIXED): `continue` and `break` skipped drops of references created in the loop body
 
 A `continue` inside a `while` jumped to the next iteration without releasing reference-typed values

@@ -246,39 +246,40 @@ pub fn run_streaming(
     Ok(())
 }
 
-/// An aligned source-to-IR explanation: each function's typed IR printed grouped under the source
-/// line it lowered from, so a reader can see what each line became. Built into one preallocated
-/// buffer and appended, which is both the efficient shape and a dogfood of the growable-string
-/// pattern the language now supports. Used by the CLI `--explain` flag, and handy for debugging
-/// lowering (which source construct produced which IR).
-/// A read-only reference-count elision report over the whole program's IR, for `--rc-report`. It sums
-/// the per-function retain-category counts, so the movable share of the emitted retain traffic is
-/// visible before any elision is applied. Changes no codegen.
+/// A read-only reference-count elision report over the whole program's IR, for `--rc-report`. It
+/// counts what the lowering actually emits and elides (the same classification codegen uses), plus
+/// the borrow analysis's per-function parameter modes. Changes no codegen. The compile that
+/// preceded this already ran the same analyses for lowering, so the flag pays the cost twice, which
+/// is fine for a diagnostic that runs once and exits.
 pub fn rc_report(ir_functions: &[TypedIrFunction]) -> String {
-    use crate::bytecode_gen::{analyze_param_modes, analyze_rc_elision, ParamMode, RcElisionReport};
+    use crate::bytecode_gen::{
+        analyze_param_modes, analyze_rc_elision, borrowed_param_ids, is_rc, ParamMode,
+        RcElisionReport,
+    };
     use std::fmt::Write as _;
+
+    let mut func_refs: Vec<&TypedIrFunction> = ir_functions.iter().collect();
+    let modes = analyze_param_modes(&func_refs);
 
     let mut report = RcElisionReport::default();
     for func in ir_functions {
-        report.add(&analyze_rc_elision(&func.body));
+        let own_borrowed = borrowed_param_ids(func, &modes);
+        report.add(&analyze_rc_elision(&func.body, &modes, &own_borrowed));
     }
     let mut out = report.line();
     out.push('\n');
 
     // The borrow analysis: per-function parameter modes, listed for every function with at least one
     // reference parameter, sorted for a stable report. See plans/RC_ELISION.md.
-    let func_refs: Vec<&TypedIrFunction> = ir_functions.iter().collect();
-    let modes = analyze_param_modes(&func_refs);
+    func_refs.sort_by(|a, b| a.name.cmp(&b.name));
     let mut ref_params = 0usize;
     let mut borrowed = 0usize;
     let mut lines: Vec<String> = Vec::new();
-    let mut names: Vec<&TypedIrFunction> = ir_functions.iter().collect();
-    names.sort_by(|a, b| a.name.cmp(&b.name));
-    for f in names {
+    for f in func_refs {
         let f_modes = &modes[&f.name];
         let mut parts: Vec<String> = Vec::new();
         for (p, mode) in f.params.iter().zip(f_modes) {
-            if crate::bytecode_gen::is_rc(&p.typ) {
+            if is_rc(&p.typ) {
                 ref_params += 1;
                 let word = match mode {
                     ParamMode::Borrowed => {
@@ -304,6 +305,11 @@ pub fn rc_report(ir_functions: &[TypedIrFunction]) -> String {
     out
 }
 
+/// An aligned source-to-IR explanation: each function's typed IR printed grouped under the source
+/// line it lowered from, so a reader can see what each line became. Built into one preallocated
+/// buffer and appended, which is both the efficient shape and a dogfood of the growable-string
+/// pattern the language now supports. Used by the CLI `--explain` flag, and handy for debugging
+/// lowering (which source construct produced which IR).
 pub fn explain(source: &str, ir_functions: &[TypedIrFunction]) -> String {
     use std::fmt::Write as _;
 

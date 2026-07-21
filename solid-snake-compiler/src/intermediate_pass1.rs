@@ -3369,6 +3369,121 @@ fn fresh_temp_var(
     (IRVar::Temp { metadata }, id)
 }
 
+/// Collect the operands of a left-associative run of string `+`, flattening nested string
+/// concatenations so `a + b + c` yields `[a, b, c]`. Recursion stops at any node that is not a
+/// string-typed `+`, which becomes one operand of the run.
+fn collect_string_concat_operands<'a>(
+    expr: &'a Expr,
+    ctx: &AnalysisContext,
+    out: &mut Vec<&'a Expr>,
+) {
+    if let ExprKind::BinaryOp {
+        left,
+        op: BinaryOp::Add,
+        right,
+    } = &expr.kind
+    {
+        if matches!(infer_expr_type(left, ctx), IntermediateType::String)
+            && matches!(infer_expr_type(right, ctx), IntermediateType::String)
+        {
+            collect_string_concat_operands(left, ctx, out);
+            collect_string_concat_operands(right, ctx, out);
+            return;
+        }
+    }
+    out.push(expr);
+}
+
+/// Lower a run of string concatenation `a + b + c ...` to a single `StrBuf` build: create one
+/// buffer, append each operand's bytes, and finish it into a string. Concatenation is thus ordinary
+/// library-style lowering over the buffer rather than a dedicated machine path, and a whole run
+/// builds in one buffer, so it is linear rather than a chain of pairwise allocations. See
+/// plans/GROWABLE_BUFFER.md.
+fn lower_string_concat_run(
+    operands: &[&Expr],
+    ctx: &mut AnalysisContext,
+    target: IRVar,
+    statement_id: usize,
+    span: Span,
+) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
+    let mut instrs = Vec::new();
+
+    // buf = str_buf(): the buffer object and its byte backing carry compiler-known descriptor ids,
+    // injected as arguments exactly as the `str_buf()` builtin lowering does.
+    let buf_desc = ctx.layout.strbuf_descriptor_id();
+    let backing_desc = ctx.layout.strbuf_backing_descriptor_id();
+    let buf = fresh_temp_of_type(ctx, IntermediateType::StrBuf, span);
+    let buf_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::Assign {
+            target: buf_desc_arg.clone(),
+            value: IRExpr::Int(buf_desc as i64),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+    let backing_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::Assign {
+            target: backing_desc_arg.clone(),
+            value: IRExpr::Int(backing_desc as i64),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+    instrs.push(IRInstruction {
+        kind: IRStmt::CallBuiltin {
+            builtin: Builtin::BufNew,
+            args: vec![buf_desc_arg, backing_desc_arg],
+            dest: Some(buf.clone()),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    // Append each operand's bytes. `buf_push` only reads the string, so operands are not retained;
+    // a temporary operand is released once its bytes are copied.
+    for operand in operands {
+        let (op_temp, _) = fresh_temp_var(operand, ctx, Some(&IntermediateType::String));
+        ctx.set_scope_id(op_temp.id(), ctx.current_scope);
+        let (op_var, op_instrs) =
+            flatten_expr_to_var(operand, ctx, op_temp, Some(&IntermediateType::String), statement_id)?;
+        instrs.extend(op_instrs);
+        instrs.push(IRInstruction {
+            kind: IRStmt::CallBuiltin {
+                builtin: Builtin::BufPush,
+                args: vec![buf.clone(), op_var.clone()],
+                dest: None,
+            },
+            span,
+            statement_id,
+            scope_id: ctx.current_scope,
+        });
+        if op_var.is_temp() {
+            instrs.push(IRInstruction::drop(op_var, span, statement_id, ctx.current_scope));
+        }
+    }
+
+    // target = buf_to_str(buf), then release the buffer (its backing frees with it).
+    ctx.set_type(target.id(), IntermediateType::String, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::CallBuiltin {
+            builtin: Builtin::BufToStr,
+            args: vec![buf.clone()],
+            dest: Some(target.clone()),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+    instrs.push(IRInstruction::drop(buf, span, statement_id, ctx.current_scope));
+
+    Ok((target, instrs))
+}
+
 pub fn flatten_expr_to_var(
     expr: &Expr,
     ctx: &mut AnalysisContext,
@@ -3616,6 +3731,19 @@ pub fn flatten_expr_to_var(
             Ok((target, inner_instrs))
         }
         ExprKind::BinaryOp { left, op, right } => {
+            // String `+` desugars to a `StrBuf` build over the whole run of concatenations, so
+            // concatenation is library-style lowering rather than a dedicated machine path and a run
+            // builds in one buffer. Non-string `+` and every other operator fall through to the
+            // general binary lowering below.
+            if *op == BinaryOp::Add
+                && matches!(infer_expr_type(left, ctx), IntermediateType::String)
+                && matches!(infer_expr_type(right, ctx), IntermediateType::String)
+            {
+                let mut operands = Vec::new();
+                collect_string_concat_operands(expr, ctx, &mut operands);
+                return lower_string_concat_run(&operands, ctx, target, statement_id, expr.span);
+            }
+
             let type_hint_left =
                 IntermediateType::type_from_expr(left).unwrap_or(IntermediateType::Indeterminate);
             let type_hint_right =

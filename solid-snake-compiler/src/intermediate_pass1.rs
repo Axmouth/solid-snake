@@ -102,9 +102,21 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrInstruction<Ty> {
 impl IrInstruction<IntermediateType> {
     pub fn drop(var: IRVar, span: Span, statement_id: usize, scope_id: usize) -> Self {
         Self {
-            kind: IRStmt::Drop { target: var },
+            kind: IRStmt::Drop { target: var, scope_end: false },
             span,
             statement_id,
+            scope_id,
+        }
+    }
+
+    /// A drop that releases a scope-scoped binding at the end of its scope or function. It carries no
+    /// owning source statement, so `statement_id` is the `usize::MAX` sentinel; the deferral decision
+    /// keys off the `scope_end` flag, not that sentinel.
+    pub fn drop_scope_end(var: IRVar, span: Span, scope_id: usize) -> Self {
+        Self {
+            kind: IRStmt::Drop { target: var, scope_end: true },
+            span,
+            statement_id: usize::MAX,
             scope_id,
         }
     }
@@ -537,6 +549,11 @@ pub enum IrStmt<Ty> {
     },
     Drop {
         target: IrVar<Ty>,
+        /// True when this releases a scope-scoped binding at the end of its scope or function,
+        /// rather than a temporary of a specific statement. Such drops are appended after a block's
+        /// statements, so when the block is a value-position match arm they must be deferred past the
+        /// trailing value expression that still reads those bindings (see `lower_match`).
+        scope_end: bool,
     },
     Jump {
         target: Label,
@@ -604,7 +621,7 @@ impl<Ty: std::fmt::Display> std::fmt::Display for IrStmt<Ty> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IrStmt::Assign { target, value } => write!(f, "{} = {}", target, value),
-            IrStmt::Drop { target } => write!(f, "(x) {}", target),
+            IrStmt::Drop { target, .. } => write!(f, "(x) {}", target),
             IrStmt::Jump { target } => write!(f, "jump {}", target),
             IrStmt::JumpIf { condition, target } => write!(f, "jump {} if {}", target, condition),
             IrStmt::JumpIfNot { condition, target } => {
@@ -695,8 +712,9 @@ impl IrStmt<IntermediateType> {
                     scope_id,
                 )?,
             }),
-            IRStmt::Drop { target } => Ok(TypedIRStmt::Drop {
+            IRStmt::Drop { target, scope_end } => Ok(TypedIRStmt::Drop {
                 target: target.try_to_typed_ir_var(ctx)?,
+                scope_end: *scope_end,
             }),
             IRStmt::Jump { target } => Ok(TypedIRStmt::Jump {
                 target: target.clone(),
@@ -1767,7 +1785,7 @@ fn resolve_ir_buffer(ctx: &mut AnalysisContext, ir: &[IRInstruction]) -> Vec<Typ
                 }
             }
 
-            IRStmt::Drop { target } => {
+            IRStmt::Drop { target, .. } => {
                 sync_irvar_type(target, ctx);
             }
 
@@ -1965,7 +1983,7 @@ fn function_var_count(body: &[TypedIRInstruction], params: &[IrParam<ProcessedTy
                 vars.insert(target.id());
                 vars.extend(value.read_vars());
             }
-            TypedIRStmt::Drop { target } => {
+            TypedIRStmt::Drop { target, .. } => {
                 vars.insert(target.id());
             }
             TypedIRStmt::JumpIf { condition, .. } | TypedIRStmt::JumpIfNot { condition, .. } => {
@@ -2016,7 +2034,7 @@ fn perform_dead_code_elimination(typed_ir: &[TypedIRInstruction]) -> Vec<TypedIR
     let mut result = Vec::with_capacity(typed_ir.len());
     for instr in typed_ir {
         let keep = match &instr.kind {
-            TypedIRStmt::Assign { target, .. } | TypedIRStmt::Drop { target } => {
+            TypedIRStmt::Assign { target, .. } | TypedIRStmt::Drop { target, .. } => {
                 !target.is_temp() || live.contains(&target.id())
             }
             _ => true,
@@ -5146,16 +5164,18 @@ fn lower_match(
                 let block_instrs = ctx.ir_output.split_off(start);
 
                 if let Some(e) = tail_expr {
-                    // The block's own scope-end drops (which `create_scopes_map_ast` appends,
-                    // marked with statement id `usize::MAX`) must fire after the trailing
-                    // expression reads the block's locals, not before. Split that trailing drop
-                    // batch off, emit the value expression into `target`, then the deferred drops.
-                    // Without this the block's locals were freed before the value read them, so the
-                    // arm produced a stale or unassigned result.
+                    // The block's own scope-end drops (which `create_scopes_map_ast` appends, each
+                    // flagged `scope_end`) must fire after the trailing expression reads the block's
+                    // locals, not before. Split that trailing drop batch off, emit the value
+                    // expression into `target`, then the deferred drops. Without this the block's
+                    // locals were freed before the value read them, so the arm produced a stale or
+                    // unassigned result.
                     let mut split = block_instrs.len();
                     while split > 0
-                        && block_instrs[split - 1].statement_id == usize::MAX
-                        && matches!(block_instrs[split - 1].kind, IRStmt::Drop { .. })
+                        && matches!(
+                            block_instrs[split - 1].kind,
+                            IRStmt::Drop { scope_end: true, .. }
+                        )
                     {
                         split -= 1;
                     }
@@ -5434,7 +5454,7 @@ fn return_param_drops(
                 let var = IRVar::Var {
                     metadata: v.metadata(typ, span),
                 };
-                drops.push(IRInstruction::drop(var, span, usize::MAX, scope));
+                drops.push(IRInstruction::drop_scope_end(var, span, scope));
             }
         }
         if is_fn_scope {
@@ -6509,8 +6529,7 @@ pub fn create_scopes_map_ast(
                 let var = IRVar::Var {
                     metadata: varinfo.metadata(typ, span),
                 };
-                // Figure a better id
-                let drop_instr = IRInstruction::drop(var, span, usize::MAX, ctx.current_scope);
+                let drop_instr = IRInstruction::drop_scope_end(var, span, ctx.current_scope);
                 drop_instructions.push(drop_instr);
             }
         }

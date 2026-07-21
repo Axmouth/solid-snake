@@ -418,7 +418,7 @@ fn for_each_stmt_var(stmt: &TypedIRStmt, f: &mut impl FnMut(usize)) {
                 f(v);
             }
         }
-        TypedIRStmt::Drop { target } => f(target.id()),
+        TypedIRStmt::Drop { target, .. } => f(target.id()),
         TypedIRStmt::Jump { .. } | TypedIRStmt::Label(_) => {}
         TypedIRStmt::JumpIf { condition, .. } | TypedIRStmt::JumpIfNot { condition, .. } => {
             f(condition.id())
@@ -770,7 +770,7 @@ fn lower_body(
     // decrement the refcount) but keep the register reserved.
     let mut last_drop_index: HashMap<usize, usize> = HashMap::new();
     for (idx, ir_instr) in ir.iter().enumerate() {
-        if let TypedIRStmt::Drop { target } = &ir_instr.kind {
+        if let TypedIRStmt::Drop { target, .. } = &ir_instr.kind {
             last_drop_index.insert(target.id(), idx);
         }
     }
@@ -787,7 +787,7 @@ fn lower_body(
                     emit_retain(target.typ(), reg, &mut instructions);
                 }
             }
-            TypedIRStmt::Drop { target } => {
+            TypedIRStmt::Drop { target, .. } => {
                 // Releasing a reference at end of life, freeing the object at zero.
                 if is_rc(target.typ()) {
                     let (reg, instrs) = get_var_register(target.id(), reg_alloc)?;

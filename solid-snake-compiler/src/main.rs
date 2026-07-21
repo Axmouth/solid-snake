@@ -50,6 +50,11 @@ struct Cli {
     #[arg(short, long)]
     verbose: bool,
 
+    /// Print an aligned source-to-IR explanation (each source line with the IR it lowered to), then
+    /// exit without running. For understanding and debugging lowering.
+    #[arg(long)]
+    explain: bool,
+
     /// Disable optimizations (constant folding), so runtime paths run instead of being folded away
     #[arg(long = "no-opt")]
     no_opt: bool,
@@ -77,6 +82,19 @@ fn main() {
     let opts = AnalysisOptions {
         fold_constants: !cli.no_opt,
     };
+
+    // `--explain` prints the aligned source-to-IR view and exits without running.
+    if cli.explain {
+        match runner::compile_named(&source, &label, opts) {
+            Ok(compiled) => print!("{}", runner::explain(&source, &compiled.ir_functions)),
+            Err(failure) => {
+                for err in failure.errors.err_iter() {
+                    report_error_attributed(err, &failure.sources);
+                }
+            }
+        }
+        return;
+    }
 
     // Run the injected program first, then optionally stay in an interactive session, so the
     // session continues from a process that has already executed the given code.

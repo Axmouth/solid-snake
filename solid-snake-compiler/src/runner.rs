@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::ast::SourceId;
 use crate::bytecode_gen::lower_program;
 use crate::error_reporting::{CompileError, CompileErrorKind, CompileErrorList};
-use crate::intermediate_pass1::{analyze_ast_with_opts, AnalysisOptions};
+use crate::intermediate_pass1::{analyze_ast_with_opts, AnalysisOptions, TypedIrFunction};
 use crate::parser::TokenStream;
 use crate::parser::lexer::lex_with_source;
 use crate::parser::lexer::token::{Spanned, Token};
@@ -27,6 +27,9 @@ pub struct Compiled {
     pub descriptors: Vec<Descriptor>,
     /// The decoded instruction stream, kept for inspection (the CLI `--verbose` dump).
     pub decoded: Vec<DecodedInstruction>,
+    /// The typed IR per function, each instruction carrying its source span, kept so the CLI can
+    /// print an aligned source-to-IR-to-bytecode explanation (`--explain`).
+    pub ir_functions: Vec<TypedIrFunction>,
 }
 
 /// Compilation diagnostics, with the source map kept so callers can render rich spans against
@@ -161,12 +164,17 @@ pub fn compile_named(
         .flat_map(DecodedInstruction::encode)
         .collect();
 
+    // Keep the typed IR (main first, then the rest) for the aligned `--explain` view.
+    let mut ir_functions = vec![main];
+    ir_functions.extend(funcs);
+
     Ok(Compiled {
         bytecode,
         constants,
         functions,
         descriptors,
         decoded,
+        ir_functions,
     })
 }
 
@@ -236,6 +244,54 @@ pub fn run_streaming(
         .map_err(|e| vec![format!("VM error: {e:?}")])?;
 
     Ok(())
+}
+
+/// An aligned source-to-IR explanation: each function's typed IR printed grouped under the source
+/// line it lowered from, so a reader can see what each line became. Built into one preallocated
+/// buffer and appended, which is both the efficient shape and a dogfood of the growable-string
+/// pattern the language now supports. Used by the CLI `--explain` flag, and handy for debugging
+/// lowering (which source construct produced which IR).
+pub fn explain(source: &str, ir_functions: &[TypedIrFunction]) -> String {
+    use std::fmt::Write as _;
+
+    let lines: Vec<&str> = source.lines().collect();
+    // A generous preallocation: the IR is a few times the source size, plus the source echoed.
+    let mut out = String::with_capacity(source.len() * 8 + 256);
+
+    for func in ir_functions {
+        let params = func
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, p.typ))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ret = func
+            .ret
+            .as_ref()
+            .map(|t| format!(" -> {t}"))
+            .unwrap_or_default();
+        let _ = writeln!(out, "\nfn {}({params}){ret}  [{} instrs]", func.name, func.body.len());
+
+        // Walk the body in order. Whenever the source line changes, echo that line, then indent the
+        // IR beneath it. Synthesized instructions (line 0, no real source) group under a marker so
+        // they are visible rather than misattributed to line 1.
+        let mut shown_line: Option<usize> = None;
+        for instr in &func.body {
+            let line = instr.span.line;
+            if shown_line != Some(line) {
+                shown_line = Some(line);
+                if line == 0 && instr.span.start == 0 && instr.span.end == 0 {
+                    let _ = writeln!(out, "  (synthesized)");
+                } else if let Some(text) = lines.get(line) {
+                    let _ = writeln!(out, "  {:>4} | {}", line + 1, text.trim_end());
+                } else {
+                    let _ = writeln!(out, "  line {}:", line + 1);
+                }
+            }
+            let _ = writeln!(out, "         {}", instr.kind);
+        }
+    }
+    out
 }
 
 /// A readable one-line diagnostic with file attribution: `[file:line:col] message` for spans

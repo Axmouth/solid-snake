@@ -1807,6 +1807,39 @@ mod codegen_tests {
     }
 
     #[test]
+    fn expression_match_block_arm_yields_trailing_value() {
+        // A block match-arm in value position yields its trailing expression, not its
+        // second-to-last statement. A leading statement may use the arm's payload binding, and the
+        // trailing value may start with a literal. Previously the trailing expression was dropped
+        // and the match result left unassigned, so this returned a stale value.
+        let (_, out) = run_src(
+            "enum Shape:\n    Circle(Int)\n    Square(Int)\n\ndef area(s: Shape) -> Int:\n    return match s:\n        case Circle(r):\n            let a = 3 * r * r\n            a\n        case Square(side):\n            let a = side * side\n            a\n\nprint(area(Circle(2)))\nprint(area(Square(3)))\n",
+        );
+        assert_eq!(out, "12\n9\n");
+
+        // A String result, and a trailing value that begins with a string literal.
+        let (_, out2) = run_src(
+            "enum Shape:\n    Circle(Int)\n\ndef describe(s: Shape) -> String:\n    return match s:\n        case Circle(r):\n            let a = 3 * r * r\n            \"circle \" + str(a)\n\nprint(describe(Circle(2)))\n",
+        );
+        assert_eq!(out2, "circle 12\n");
+    }
+
+    #[test]
+    fn expression_match_block_arm_reference_result_does_not_leak() {
+        // The trailing value's scope-end drops fire after it is read, so a reference result built
+        // from arm-local strings stays balanced. Repeatedly evaluating keeps the heap flat.
+        let (vm, out) = run_src(
+            "enum Msg:\n    Text(String)\n    Empty\n\ndef shout(m: Msg) -> String:\n    return match m:\n        case Text(s):\n            let loud = s + \"!\"\n            loud\n        case Empty:\n            \"quiet\"\n\nprint(shout(Text(\"hi\")))\nlet i = 0\nwhile i < 60:\n    let r = shout(Text(\"row\" + str(i)))\n    i = i + 1\n",
+        );
+        assert_eq!(out, "hi!\n");
+        assert!(
+            vm.heap_section_count() <= 12,
+            "block-arm value leaked, heap grew to {} sections",
+            vm.heap_section_count()
+        );
+    }
+
+    #[test]
     fn match_binds_reference_payload_without_leaking() {
         // A reference payload bound in an arm and returned is retained correctly, so repeatedly
         // matching a fresh value keeps the heap flat.

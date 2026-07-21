@@ -4698,7 +4698,7 @@ pub fn flatten_expr_to_var(
             Ok((target, instrs))
         }
         ExprKind::Match { scrutinee, arms } => {
-            lower_match(scrutinee, arms, ctx, target, statement_id)
+            lower_match(scrutinee, arms, ctx, target, statement_id, true)
         }
         ExprKind::Try { inner } => lower_try(inner, ctx, target, expr.span, statement_id),
         ExprKind::Invalid => Ok((target, vec![])),
@@ -4897,6 +4897,7 @@ fn lower_match(
     ctx: &mut AnalysisContext,
     target: IRVar,
     statement_id: usize,
+    value_position: bool,
 ) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
     use solid_snake_vm::executor::interpreted::opcode_impl::memory::DESCRIPTOR_OFFSET;
     let span = scrutinee.span;
@@ -5116,17 +5117,80 @@ fn lower_match(
                 }
             }
             MatchArmBody::Block(stmts) => {
-                // Lower the block in a child scope so its own end-of-scope drops fire there, without
-                // touching the arm bindings (dropped below). The statement pass emits into
-                // `ir_output`; capture just what it appended and fold it in.
                 let body_scope = create_new_scope(ctx, false);
                 ctx.current_scope = body_scope;
+
+                // In value position, the block's trailing expression is the arm's value: lower the
+                // leading statements for effect, then flatten the trailing expression into `target`.
+                // A statement match runs the whole block for effect. Without this the trailing
+                // expression was dropped and the match result left unassigned (Bug 13).
+                let tail_expr = if value_position {
+                    match stmts.split_last() {
+                        Some((last, _)) => match &last.node {
+                            ASTNode::ExprStmt(e) => Some(e.clone()),
+                            _ => None,
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                let lead = if tail_expr.is_some() {
+                    &stmts[..stmts.len() - 1]
+                } else {
+                    &stmts[..]
+                };
+
                 let start = ctx.ir_output.len();
-                // Inherit the enclosing loop context: an assignment in this arm inside a loop is
-                // a loop write, and dropping that fact folds loop conditions into constants.
-                create_scopes_map_ast(stmts, ctx, ctx.current_repeat);
+                create_scopes_map_ast(lead, ctx, ctx.current_repeat);
                 let block_instrs = ctx.ir_output.split_off(start);
-                instrs.extend(block_instrs);
+
+                if let Some(e) = tail_expr {
+                    // The block's own scope-end drops (which `create_scopes_map_ast` appends,
+                    // marked with statement id `usize::MAX`) must fire after the trailing
+                    // expression reads the block's locals, not before. Split that trailing drop
+                    // batch off, emit the value expression into `target`, then the deferred drops.
+                    // Without this the block's locals were freed before the value read them, so the
+                    // arm produced a stale or unassigned result.
+                    let mut split = block_instrs.len();
+                    while split > 0
+                        && block_instrs[split - 1].statement_id == usize::MAX
+                        && matches!(block_instrs[split - 1].kind, IRStmt::Drop { .. })
+                    {
+                        split -= 1;
+                    }
+                    let deferred_drops = block_instrs[split..].to_vec();
+                    instrs.extend_from_slice(&block_instrs[..split]);
+
+                    let arm_type = infer_expr_type(&e, ctx);
+                    let (result_var, body_instrs) = flatten_expr_to_var(
+                        &e,
+                        ctx,
+                        target.clone(),
+                        Some(target.typ()),
+                        statement_id,
+                    )?;
+                    instrs.extend(body_instrs);
+                    if !matches!(arm_type, IntermediateType::Indeterminate) {
+                        ctx.set_type(target.id(), arm_type, span);
+                    } else if !matches!(result_var.typ(), IntermediateType::Indeterminate) {
+                        ctx.set_type(target.id(), result_var.typ().clone(), span);
+                    }
+                    if result_var != target {
+                        instrs.push(IRInstruction {
+                            kind: IRStmt::Assign {
+                                target: target.clone(),
+                                value: IRExpr::Var(result_var),
+                            },
+                            span,
+                            statement_id,
+                            scope_id: ctx.current_scope,
+                        });
+                    }
+                    instrs.extend(deferred_drops);
+                } else {
+                    instrs.extend(block_instrs);
+                }
                 ctx.current_scope = arm_scope;
             }
         }
@@ -5824,13 +5888,24 @@ pub fn create_scopes_map_ast(
                     (ExprKind::Call { args, .. }, Some(builtin)) => {
                         lower_builtin_call(builtin, args, expr, ctx, node_c.statement_id);
                     }
+                    // A bare `match:` statement: its value is discarded, so lower it in statement
+                    // position (arms run for effect). Routed directly rather than through the
+                    // generic flatten below, which is value position and would try to write a block
+                    // arm's trailing expression into the throwaway.
+                    (ExprKind::Match { scrutinee, arms }, _) => {
+                        let (temp, _) = fresh_temp_var(expr, ctx, None);
+                        ctx.set_scope_id(temp.id(), ctx.current_scope);
+                        match lower_match(scrutinee, arms, ctx, temp, node_c.statement_id, false) {
+                            Ok((_, mut instrs)) => ctx.ir_output.append(&mut instrs),
+                            Err(e) => ctx.errors.push_error(e),
+                        }
+                    }
                     // Any other expression statement is lowered and its result discarded into a
                     // throwaway temporary, never silently dropped: a bare `nonexistent` must
-                    // report an undefined name like any other use of it (Bug 9), and a `match`
-                    // run for effect lowers its arm blocks. A call to a function that returns
-                    // nothing leaves the temporary's type unresolved, so it is pinned to Int
-                    // afterwards: the destination register receives whatever the call convention
-                    // left there, nothing reads it, and an Int emits no release.
+                    // report an undefined name like any other use of it (Bug 9). A call to a
+                    // function that returns nothing leaves the temporary's type unresolved, so it
+                    // is pinned to Int afterwards: the destination register receives whatever the
+                    // call convention left there, nothing reads it, and an Int emits no release.
                     _ => {
                         let (temp, _) = fresh_temp_var(expr, ctx, None);
                         ctx.set_scope_id(temp.id(), ctx.current_scope);

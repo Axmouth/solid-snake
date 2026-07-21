@@ -57,11 +57,11 @@ intrinsic), not specific to the buffer, but the buffer widened the surface. Fix:
 arguments against the prelude declaration's parameter types when an intrinsic binding is resolved.
 Found by the arc 1a adversarial review.
 
-## Bug 13 (PARTIALLY FIXED): a block match-arm in value position yields the wrong value
+## Bug 13 (FIXED): a block match-arm in value position yielded the wrong value
 
 Three distinct issues surfaced together while prototyping a lisp interpreter. Their status differs:
 
-1. **The lowering defect (OPEN).** A `match` used as an expression (`return match e: ...` or `let
+1. **The lowering defect (FIXED).** A `match` used as an expression (`return match e: ...` or `let
    x = match e: ...`) whose arm is a multi-statement block yields the arm's second-to-last value,
    silently ignoring the trailing expression. `case A: let z = 5; z + 100` yields `5`, not `105`.
    Single-expression arms are correct, so it is specific to block arms. Silent wrong answer, the
@@ -70,11 +70,13 @@ Three distinct issues surfaced together while prototyping a lisp interpreter. Th
    `value_position` flag threaded into `lower_match`) fixed the simple cases and passed the whole
    suite, but introduced a register-allocation regression: when a **leading statement references a
    match payload binding** (`case C(r): let a = 3 * r * r; a`), the binding reads as garbage, so the
-   result is wrong in a new way. The attempt was reverted. The likely correct approach is to lower
-   the trailing expression in the arm scope (the way the working single-expression arm does via
-   `flatten_expr_to_var`) rather than in the child block scope the attempt created, so the payload
-   binding's liveness is not disturbed. Next attempt should start there and test payload-binding
-   cases explicitly.
+   result is wrong in a new way. The attempt was reverted. The real cause, found with the
+   `--explain` aligned source-to-IR view: `create_scopes_map_ast` appends the block's scope-end
+   drops at its end (marked with statement id `usize::MAX`), which freed the block's locals before
+   the trailing expression read them. Fixed by splitting that trailing drop batch off and emitting
+   it after the value expression is flattened into the match target. Regression tests
+   `expression_match_block_arm_yields_trailing_value` and
+   `expression_match_block_arm_reference_result_does_not_leak`.
 2. **Expression statements could not start with a literal (FIXED).** A statement whose first token
    was a string, number, `true`/`false`, `(`, `[`, `-`, or `not` failed to parse (only an
    identifier or a keyword reached expression parsing). This is why a block arm value like `case

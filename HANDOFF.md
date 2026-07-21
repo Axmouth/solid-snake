@@ -1,7 +1,68 @@
 # Handoff Notes (living, update or delete later)
 
-Last updated 2026-07-19. std.http v1 landed and adversarially reviewed (plans/HTTP.md): `import std.http` gives Request/Response/Handler, `http_serve` spawns a green thread per connection, `examples/http_server.ss` serves real curl requests, ~925 req/s hello-world. Built on static imports v1 (plans/MODULES.md: `import std.name` from the embedded registry, spans carry SourceId so diagnostics attribute the right file). Building http also gave spawn generic task bodies and fixed generic-instance protocol conformance. Bugs 8, 9, 10 fixed (plans/KNOWN_BUGS.md). Next arc: Python-faithful per-file import visibility (plans/MODULES.md endgame). This is a working status note for picking up cold next session. Trim
-or remove sections as they stop being true.
+Last updated 2026-07-21. On branch `fix-bug-13-match-arm-value` (branched from `main`, which is at
+the merged std.http and growable-buffer work). Trim sections as they stop being true.
+
+## IN PROGRESS: Bug 13 fix on this branch (the working fix is UNCOMMITTED)
+
+Bug 13 (a block match-arm in value position yielded the wrong value) is FIXED and working, but the
+fix is not yet committed. State right now:
+
+- **The fix works.** `return match e: case X: let a = ...; trailing_expr` now yields
+  `trailing_expr`. Verified: e8=105, e10=circle 12/square 9, e13=12, lenum=6, a string+reference
+  payload case, and full suites (373 compiler, 683 VM) all green. Scratch cases are in the job
+  scratchpad (`$CLAUDE_JOB_DIR/tmp/.../scratchpad/e8.ss` etc.), easy to recreate from KNOWN_BUGS.
+- **What the fix is.** In `intermediate_pass1.rs`: `lower_match` gained a `value_position: bool`.
+  In value position a block arm splits off its trailing `ExprStmt` and flattens it into the match
+  `target`. The key subtlety the `--explain` tool revealed: `create_scopes_map_ast` appends the
+  block's scope-end drops (marked `statement_id == usize::MAX`) at its end, which freed the block's
+  locals BEFORE the trailing expression read them. The fix splits that trailing drop batch off and
+  emits it AFTER the tail flatten. The bare `match:` statement path (in the `ExprStmt` lowering)
+  calls `lower_match(..., value_position=false)` so statement matches still run arms for effect
+  (this is what the http tests need). Also fixed: `parse_statement` now routes literal/`(`/`[`/`-`/
+  `not`-led statements to expression parsing (a block arm value could start with a literal).
+- **REMAINING to finish and commit this branch:** (1) add regression tests in `bytecode_gen.rs`
+  near `expression_match_yields_a_value` (a value-position block arm with a leading let, both Int
+  and String result, plus a leak-check that a reference result across many iterations keeps the
+  heap flat, mirroring `match_binds_reference_payload_without_leaking`). (2) Clean up in-code
+  comment references to "Bug 9 / Bug 11 / Bug 13" (a reader does not know the tracker) into
+  self-contained why-explanations, per the prose directive. (3) Mark Bug 13 FIXED in
+  `plans/KNOWN_BUGS.md` (currently "PARTIALLY FIXED"), keeping the note that `if`/`else` as an
+  expression is a separate language decision (SYNTAX_POLISH), not part of this. (4) Commit, then
+  merge to `main`.
+- **User's suggested cleaner approach (future):** instead of the `statement_id == usize::MAX`
+  partition heuristic, put a per-drop flag on the drop instruction marking whether it must defer
+  past a value expression (reassignment/return/arm-value). More explicit than the marker. Worth a
+  refactor pass, not blocking.
+
+## The `--explain` tool (committed this session, 978f5f3)
+
+`solid-snake-compiler -- --explain file.ss` prints each source line with the IR it lowered to,
+grouped by span. It made Bug 13 tractable (showed the drop firing before the read). Built in
+`runner.rs` (`explain`), wired in `main.rs`. `Compiled` now carries `ir_functions`.
+
+## Prior session landmarks (all on `main`)
+
+std.http v1 landed and adversarially reviewed (plans/HTTP.md). Static imports v1 (plans/MODULES.md,
+`SourceId` on spans for correct diagnostic attribution). Green threads, error handling, generics.
+The pluggable builtin registry (plans/BUILTIN_REGISTRY.md). The growable string buffer / `StrBuf`
+(plans/GROWABLE_BUFFER.md, stage 1a done and reviewed; stage 1b programmable strings PLANNED). Web
+demo rebuilt with a clickable examples sidebar and a Lisp interpreter example
+(`examples/lisp.ss`), GitHub Pages workflow (`.github/workflows/pages.yml`, needs Pages turned on
+in repo settings; demo URL guessed as axmouth.github.io/solid-snake). Bugs 8-11 fixed. Bug 12
+(intrinsic call args are not type-checked) is OPEN (plans/KNOWN_BUGS.md). HTTP hello-world is
+~285us p50, unchanged by the buffer (buffer helps large-string building, not hello-world;
+keep-alive is the real lever). Design corpus and status live in `plans/INDEX.md`.
+
+## Next arcs after Bug 13
+
+Per the chosen order: Python-faithful per-file import visibility (plans/MODULES.md v2 section, the
+resolver-chokepoint audit gates it), then the intrinsically-safe-concurrency design consolidation
+(plans/CONCURRENCY.md + DESIGN_NOTES Owned/Ref). Also queued: Bug 12, the `is_reference`
+consolidation, stage 1b programmable strings, and the doctrine cleanup (mostly absorbed by 1b).
+The per-task process is the `arc` skill (.claude/skills/arc). The review-angle palette:
+correctness, simplification, altitude, efficiency, adversarial, consistency, test-coverage,
+API/future-compat.
 
 ## Branch and state
 

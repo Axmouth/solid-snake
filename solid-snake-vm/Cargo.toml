@@ -3,6 +3,12 @@ name = "solid-snake-vm"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Count dispatched instructions, heap allocations, and incref/decref per run, printed on exit. Off
+# by default so the increments compile out entirely and the normal build pays nothing. See
+# plans/PROFILING.md. Build with `--features vm-counters` to read the per-run tallies.
+vm-counters = []
+
 [dependencies]
 solid-snake-vm-macros = { path = "../solid-snake-vm-macros" }
 env_logger = "0.11.8"

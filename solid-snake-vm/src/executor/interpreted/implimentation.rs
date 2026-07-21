@@ -136,6 +136,11 @@ pub trait VmHeapExt {
 pub struct VmHeap {
     memory_sections: Vec<VmMemorySection>,
     freed_sections: Vec<usize>,
+    /// Total allocations over the run, only under `vm-counters`. Unlike `section_count`, this counts
+    /// every `alloc` including those that reuse a freed slot, so it measures allocation traffic (what
+    /// reference-count elision would reduce), not live sections.
+    #[cfg(feature = "vm-counters")]
+    alloc_count: u64,
 }
 
 impl VmHeap {
@@ -143,6 +148,8 @@ impl VmHeap {
         Self {
             freed_sections: Vec::new(),
             memory_sections: Vec::new(),
+            #[cfg(feature = "vm-counters")]
+            alloc_count: 0,
         }
     }
 
@@ -151,10 +158,20 @@ impl VmHeap {
     pub fn section_count(&self) -> usize {
         self.memory_sections.len()
     }
+
+    /// Total allocations over the run (only meaningful under `vm-counters`).
+    #[cfg(feature = "vm-counters")]
+    pub fn alloc_count(&self) -> u64 {
+        self.alloc_count
+    }
 }
 
 impl VmHeapExt for VmHeap {
     fn alloc(&mut self, n: usize) -> Result<usize, VmExecutionError> {
+        #[cfg(feature = "vm-counters")]
+        {
+            self.alloc_count += 1;
+        }
         let memory_block: Vec<u8> = vec![0; n];
         let new_section = VmMemorySection::new_with_bytes(memory_block);
         if let Some(idx) = self.freed_sections.pop() {
@@ -464,6 +481,18 @@ impl InputSource {
     }
 }
 
+/// Per-run profiling counters, populated only under the `vm-counters` feature. The counts are
+/// deterministic (a program does the same work every run), so they measure the interpreter workload
+/// shape without depending on wall-clock, and the increments compile out of the normal build. See
+/// plans/PROFILING.md.
+#[cfg(feature = "vm-counters")]
+#[derive(Default, Debug, Clone, Copy)]
+pub struct PerfCounters {
+    pub instructions: u64,
+    pub incref: u64,
+    pub decref: u64,
+}
+
 pub struct VmInterpretedExecutor {
     pub frame_stack: Vec<CallFrame>,
     pub stack_top: usize,
@@ -521,6 +550,10 @@ pub struct VmInterpretedExecutor {
     /// add or override handlers through `register_builtin`, so the VM core does not hardcode which
     /// builtins exist. See `plans/BUILTIN_REGISTRY.md`.
     builtins: BuiltinRegistry,
+    /// Per-run profiling counters, only under the `vm-counters` feature so the increments compile
+    /// out of the normal build.
+    #[cfg(feature = "vm-counters")]
+    perf: PerfCounters,
 }
 
 impl VmInterpretedExecutor {
@@ -552,7 +585,48 @@ impl VmInterpretedExecutor {
             handles: HandleTable::default(),
             program: Vec::new(),
             builtins: BuiltinRegistry::with_defaults(),
+            #[cfg(feature = "vm-counters")]
+            perf: PerfCounters::default(),
         }
+    }
+
+    // The counter methods are no-ops without `vm-counters`, so call sites stay unconditional.
+    #[cfg(feature = "vm-counters")]
+    #[inline(always)]
+    pub fn perf_instr(&mut self) {
+        self.perf.instructions += 1;
+    }
+    #[cfg(not(feature = "vm-counters"))]
+    #[inline(always)]
+    pub fn perf_instr(&mut self) {}
+
+    #[cfg(feature = "vm-counters")]
+    #[inline(always)]
+    pub fn perf_incref(&mut self) {
+        self.perf.incref += 1;
+    }
+    #[cfg(not(feature = "vm-counters"))]
+    #[inline(always)]
+    pub fn perf_incref(&mut self) {}
+
+    #[cfg(feature = "vm-counters")]
+    #[inline(always)]
+    pub fn perf_decref(&mut self) {
+        self.perf.decref += 1;
+    }
+    #[cfg(not(feature = "vm-counters"))]
+    #[inline(always)]
+    pub fn perf_decref(&mut self) {}
+
+    #[cfg(feature = "vm-counters")]
+    pub fn perf_report(&self) -> String {
+        format!(
+            "vm-counters: instructions={} allocations={} incref={} decref={}",
+            self.perf.instructions,
+            self.heap.alloc_count(),
+            self.perf.incref,
+            self.perf.decref,
+        )
     }
 
     /// The builtin handler at an index, if one is installed. Read out before dispatch so the call
@@ -959,11 +1033,14 @@ impl VmExecutorExt for VmInterpretedExecutor {
             let decoded = self.program[self.program_counter];
 
             if let DecodedInstruction::Halt((exit_code,)) = decoded {
+                #[cfg(feature = "vm-counters")]
+                eprintln!("{}", self.perf_report());
                 return Ok(exit_code);
             }
             self.prev_error_code = self.error_code;
             self.error_code = 0; // TODO: examine if any instruction will need it kept set between multiple instructions.
             self.program_counter += 1;
+            self.perf_instr();
             decoded.exec(self)?;
         }
     }

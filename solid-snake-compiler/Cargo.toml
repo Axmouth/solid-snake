@@ -3,6 +3,11 @@ name = "solid-snake-compiler"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Pass through the VM's per-run profiling counters, so `--features vm-counters` on the CLI enables
+# them end to end. Off by default. See plans/PROFILING.md.
+vm-counters = ["solid-snake-vm/vm-counters"]
+
 [dependencies]
 solid-snake-vm = { path = "../solid-snake-vm" }
 ariadne = "0.5.1"

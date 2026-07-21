@@ -18,9 +18,14 @@ Three tools, since heavyweight profilers are often unavailable in a sandbox:
 - **`strace -f -c`** on the server gives the syscall histogram, which is where the connection-lifecycle
   cost shows up. It roughly triples the runtime, so read the counts and the distribution, not the
   absolute times.
-- **VM instrumentation counters** (planned, not yet built): dispatched instructions, allocations, and
-  incref/decref per request. These are deterministic, so they double as a regression gate, and they
-  are what sizes the interpreter-internal levers (RC elision, fusion) that strace cannot see.
+- **VM instrumentation counters** (built, behind the `vm-counters` cargo feature, off by default):
+  dispatched instructions, heap allocations, and incref/decref per run, printed to stderr on exit.
+  The increments compile out of the normal build, so it pays nothing by default. Build with
+  `cargo build --release -p solid-snake-compiler --features vm-counters`, run a bounded program, and
+  divide the totals by the request count. The counts are deterministic, so they double as a
+  regression gate, and they size the interpreter-internal levers (RC elision, fusion) that strace
+  cannot see. Read counts from this build and wall-clock from the plain build, so the counters' own
+  cost never contaminates a timing.
 
 Two server shapes bracket the cost. The full `std.http` library server measures the realistic path
 (request parsing included). A raw server (`srv_perreq.ss`, `srv_ka.ss`) that reads a request and
@@ -54,16 +59,31 @@ requests). Reference counting reclaims each request's allocations immediately, s
 bounded with no per-request growth. This is lean, well under a typical Node idle footprint and in
 Go's range.
 
+Interpreter internals per request, from the `vm-counters` build (two-point measurement subtracting a
+1000-request run from a 4000-request run, so fixed setup cancels, and the counts are perfectly
+linear):
+
+- dispatched instructions: about 3,865
+- heap allocations: about 94
+- incref: about 102, decref: about 172, so about 274 reference-count operations
+
+That is a large amount of allocation and reference-count traffic for a fixed-response hello-world.
+Most of it is request-parsing temporaries that are uniquely owned and short-lived, which is exactly
+what reference-count elision targets. So of the roughly 24 us of interpreter parsing, a large share
+is the allocation and reference-count work these counts expose, not raw dispatch.
+
 ## The levers, sized
 
 - **Keep-alive is the syscall lever.** It removes a hard 27 us per request. On the raw path that is a
   3.3x jump (25k to 83k). On the full library the ratio is smaller, because once the connection
   syscalls are gone the parse cost dominates, so the estimate is roughly 15.8k to 28k. The server is
   `Connection: close` today (`std.http` defers keep-alive deliberately), so this is unbuilt.
-- **The interpreter is the next lever.** The roughly 24 us of parsing is where RC elision (skip the
-  retain and release where a value is provably uniquely owned and does not escape, which is most
-  temporaries) and instruction fusion (cut dispatch and register traffic on hot runs) pay off. The
-  VM counters will break this down into how much is RC traffic versus raw dispatch.
+- **The interpreter is the next lever, and it is allocation and reference counting more than raw
+  dispatch.** The counters show about 94 allocations and about 274 reference-count operations per
+  request. RC elision (skip the retain and release where a value is provably uniquely owned and does
+  not escape, which is most temporaries) removes RC operations and the allocations tied to them, and
+  instruction fusion cuts dispatch on the roughly 3,865 instructions. The allocation and RC traffic
+  is the larger, more concrete target of the two.
 
 ## Where this sits
 

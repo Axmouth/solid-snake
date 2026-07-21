@@ -245,6 +245,7 @@ pub fn incref_handler(
     args: IncRefArgs,
 ) -> Result<(), VmExecutionError> {
     let (reg_target,) = args;
+    executor.perf_incref();
     let section_idx: u64 = executor.registers().get_value(reg_target)?;
     adjust_refcount(executor, section_idx as usize, 1)?;
     Ok(())
@@ -255,6 +256,7 @@ pub fn decref_handler(
     args: DecRefArgs,
 ) -> Result<(), VmExecutionError> {
     let (reg_target,) = args;
+    executor.perf_decref();
     let root: u64 = executor.registers().get_value(reg_target)?;
     release_cascade(executor, root as usize)
 }

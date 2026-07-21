@@ -41,3 +41,17 @@ grep -E 'VmRSS|VmHWM' /proc/<pid>/status    # resident and peak memory
 
 The `srv_ka.ss` and `srv_perreq.ss` servers serve a bounded number of connections and then exit, so
 the accept count in each file must be at least the number of client connections used.
+
+## Interpreter counters
+
+Build with the `vm-counters` feature to print dispatched instructions, heap allocations, and
+incref/decref on exit, then divide by the request count (or subtract two run sizes to cancel fixed
+setup). Off by default, so the normal build pays nothing.
+
+```
+cargo build --release -p solid-snake-compiler --features vm-counters
+./target/release/solid-snake-compiler tools/profiling/hello_server.ss &   # serves a bounded count
+python3 tools/profiling/load.py 3000 8
+# the server prints: vm-counters: instructions=... allocations=... incref=... decref=...
+```
+

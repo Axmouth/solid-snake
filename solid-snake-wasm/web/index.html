@@ -73,12 +73,43 @@
             50%, to { background-position-y: calc(100% + 8rem); }
         }
 
-        .screen {
+        .layout {
             position: relative;
             z-index: 2;
-            max-width: 60rem;
+            display: flex;
+            gap: 1.5rem;
+            max-width: 72rem;
             margin: 0 auto;
             padding: 1.5rem 1.5rem 3rem;
+        }
+        .screen {
+            flex: 1 1 auto;
+            min-width: 0;
+        }
+
+        .examples {
+            flex: 0 0 12rem;
+            border-right: 1px solid var(--primary-color-alpha);
+            padding-right: 1rem;
+        }
+        .examples .label { margin-top: 0; }
+        .examples ul { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+        .examples li {
+            padding: 0.3rem 0.5rem;
+            border-radius: 0.25rem;
+            cursor: pointer;
+            opacity: 0.8;
+        }
+        .examples li:hover { background: var(--primary-color-alpha); opacity: 1; }
+        .examples li.active {
+            background: var(--primary-color-alpha);
+            opacity: 1;
+            text-shadow: var(--primary-color) 0 0 0.5rem;
+        }
+        @media (max-width: 48rem) {
+            .layout { flex-direction: column; }
+            .examples { flex-basis: auto; border-right: none; border-bottom: 1px solid var(--primary-color-alpha); padding-right: 0; padding-bottom: 0.5rem; }
+            .examples ul { display: flex; flex-wrap: wrap; gap: 0.25rem; }
         }
 
         pre.banner {
@@ -133,7 +164,12 @@
 
 <body>
 <div class="crt scanlines">
-    <div class="screen glow">
+    <div class="layout glow">
+    <nav class="examples">
+        <div class="label">examples</div>
+        <ul id="example-list"></ul>
+    </nav>
+    <div class="screen">
         <pre class="banner"> ___      _ _    _   ___           _
 / __| ___| (_)__| | / __|_ _  __ _| |_____
 \__ \/ _ \ | / _` | \__ \ ' \/ _` | / / -_)
@@ -141,7 +177,7 @@
 
         <div class="prompt">&gt; a recursive fibonacci, printed in a loop. edit and run.</div>
 
-        <textarea id="source" spellcheck="false">fn fib(n: Int) -> Int:
+        <textarea id="source" spellcheck="false">def fib(n: Int) -> Int:
     if n < 2:
         return n
     return fib(n - 1) + fib(n - 2)
@@ -160,13 +196,17 @@ while i < 16:
         <div class="label">output</div>
         <pre class="output" id="output"></pre>
     </div>
+    </div>
 </div>
 
 <script type="module">
+    import { EXAMPLES } from "./examples.js";
+
     const runButton = document.getElementById("run");
     const stopButton = document.getElementById("stop");
     const source = document.getElementById("source");
     const output = document.getElementById("output");
+    const exampleList = document.getElementById("example-list");
 
     let worker = null;
     let running = false;
@@ -254,6 +294,32 @@ while i < 16:
             execute();
         }
     });
+
+    // The example list, generated from examples/*.ss. Clicking one loads its source and runs it.
+    let activeItem = null;
+    function loadExample(entry, item) {
+        source.value = entry.source;
+        if (activeItem) {
+            activeItem.classList.remove("active");
+        }
+        activeItem = item;
+        if (item) {
+            item.classList.add("active");
+        }
+        if (running) {
+            stop();
+        }
+        execute();
+    }
+    for (const entry of EXAMPLES) {
+        const item = document.createElement("li");
+        item.textContent = entry.name;
+        if (entry.desc) {
+            item.title = entry.desc;
+        }
+        item.addEventListener("click", () => loadExample(entry, item));
+        exampleList.appendChild(item);
+    }
 
     spawnWorker();
     runButton.disabled = false;

@@ -7,6 +7,9 @@ yourself in the foot, running on a small hardened VM that stays boring and predi
 The name is a Metal Gear Solid nod. There is no stealth action here, just a VM that tries not to mess
 around.
 
+**Try it in the browser:** the [web demo](https://axmouth.github.io/solid-snake/) compiles and runs
+Solid Snake in a sandboxed wasm build, with the `examples/` programs one click away. No install.
+
 ## What works today
 
 The language is real and runs end to end. Current surface:

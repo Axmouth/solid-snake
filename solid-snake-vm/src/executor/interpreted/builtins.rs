@@ -84,6 +84,7 @@ impl BuiltinRegistry {
             (BuiltinFn::BufToStr, builtin_buf_to_str),
             (BuiltinFn::BufLen, builtin_buf_len),
             (BuiltinFn::ArrayClone, builtin_array_clone),
+            (BuiltinFn::StrConcat2, builtin_str_concat2),
         ];
         for (builtin, handler) in defaults {
             // Every default index is distinct, so a collision here is a copy-paste mistake in the
@@ -353,6 +354,36 @@ fn builtin_buf_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExec
             .bytes_n_with_offset(len, ARRAY_DATA_OFFSET)?
             .to_vec()
     };
+    let out = alloc_rc_string(executor, &bytes)?;
+    executor.registers_mut().raw[0] = out as u64;
+    Ok(())
+}
+
+/// `str_concat2`: concatenate the strings in R1 and R2 into a fresh string in R0. The two-operand
+/// fast path for string `+`: it allocates one result and copies both operands, rather than the
+/// buffer object, backing, and finish allocation a general run needs. The operands are only read,
+/// so neither is retained.
+fn builtin_str_concat2(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        alloc_rc_string, STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+    };
+    let a = executor.registers().raw[1] as usize;
+    let b = executor.registers().raw[2] as usize;
+    let na = read_header_u64(executor, a, STRING_LENGTH_OFFSET)? as usize;
+    let nb = read_header_u64(executor, b, STRING_LENGTH_OFFSET)? as usize;
+    // Lift each operand's bytes out before the result section is borrowed mutably, then join them
+    // into the single result allocation.
+    let mut bytes = executor
+        .heap()
+        .section(a)?
+        .bytes_n_with_offset(na, STRING_BYTES_OFFSET)?
+        .to_vec();
+    let b_bytes = executor
+        .heap()
+        .section(b)?
+        .bytes_n_with_offset(nb, STRING_BYTES_OFFSET)?
+        .to_vec();
+    bytes.extend_from_slice(&b_bytes);
     let out = alloc_rc_string(executor, &bytes)?;
     executor.registers_mut().raw[0] = out as u64;
     Ok(())

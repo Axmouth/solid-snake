@@ -900,7 +900,8 @@ fn lower_body(
                 | Builtin::BufPushByte
                 | Builtin::BufToStr
                 | Builtin::BufLen
-                | Builtin::ArrayClone => {
+                | Builtin::ArrayClone
+                | Builtin::StrConcat2 => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -965,6 +966,7 @@ fn lower_body(
                         Builtin::BufToStr => BuiltinFn::BufToStr,
                         Builtin::BufLen => BuiltinFn::BufLen,
                         Builtin::ArrayClone => BuiltinFn::ArrayClone,
+                        Builtin::StrConcat2 => BuiltinFn::StrConcat2,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));

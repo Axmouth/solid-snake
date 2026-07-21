@@ -235,6 +235,10 @@ pub enum Builtin {
     BufToStr,
     BufLen,
     ArrayClone,
+    /// The two-operand fast path for string `+`: concatenate two strings into a fresh string in one
+    /// allocation, rather than a full buffer build. Compiler-internal, emitted by the concatenation
+    /// desugar for a run of exactly two operands.
+    StrConcat2,
     Substring,
     /// The fallible-builtin convention (see `plans/BUILTINS.md`). A fallible builtin sets a status
     /// (0 = ok, nonzero = an error code) and returns a value; a prelude wrapper reads the status with
@@ -365,6 +369,7 @@ impl Builtin {
             Builtin::BufToStr => "buf_to_str",
             Builtin::BufLen => "buf_len",
             Builtin::ArrayClone => "<array_clone>",
+            Builtin::StrConcat2 => "<str_concat2>",
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
             Builtin::Status => "__status",
@@ -416,6 +421,7 @@ impl Builtin {
             Builtin::BufToStr => Some(1),
             Builtin::BufLen => Some(1),
             Builtin::ArrayClone => Some(1),
+            Builtin::StrConcat2 => Some(2),
             Builtin::Substring => Some(3),
             Builtin::ParseInt => Some(1),
             Builtin::Status => Some(0),
@@ -470,6 +476,7 @@ impl Builtin {
             Builtin::BufToStr => Some(IntermediateType::String),
             Builtin::BufLen => Some(IntermediateType::Int),
             Builtin::ArrayClone => None,
+            Builtin::StrConcat2 => Some(IntermediateType::String),
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
             Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
@@ -3461,6 +3468,55 @@ fn emit_buf_new(
     ]
 }
 
+/// Lower a two-operand string concatenation `a + b` to one `str_concat2` call: the operands are
+/// flattened, the builtin allocates the result and copies both, then temporary operands are released
+/// (the builtin only reads them). This is the fast path for the common pairwise case, one allocation
+/// rather than the buffer object, backing, and finish a general run builds.
+fn lower_string_concat2(
+    a: &Expr,
+    b: &Expr,
+    ctx: &mut AnalysisContext,
+    target: IRVar,
+    statement_id: usize,
+    span: Span,
+) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
+    let mut instrs = Vec::new();
+
+    let (a_temp, _) = fresh_temp_var(a, ctx, Some(&IntermediateType::String));
+    ctx.set_scope_id(a_temp.id(), ctx.current_scope);
+    let (a_var, a_instrs) =
+        flatten_expr_to_var(a, ctx, a_temp, Some(&IntermediateType::String), statement_id)?;
+    instrs.extend(a_instrs);
+
+    let (b_temp, _) = fresh_temp_var(b, ctx, Some(&IntermediateType::String));
+    ctx.set_scope_id(b_temp.id(), ctx.current_scope);
+    let (b_var, b_instrs) =
+        flatten_expr_to_var(b, ctx, b_temp, Some(&IntermediateType::String), statement_id)?;
+    instrs.extend(b_instrs);
+
+    ctx.set_type(target.id(), IntermediateType::String, span);
+    instrs.push(IRInstruction {
+        kind: IRStmt::CallBuiltin {
+            builtin: Builtin::StrConcat2,
+            args: vec![a_var.clone(), b_var.clone()],
+            dest: Some(target.clone()),
+        },
+        span,
+        statement_id,
+        scope_id: ctx.current_scope,
+    });
+
+    // Both operands are read by the call and not retained, so release any temporaries after it.
+    if a_var.is_temp() {
+        instrs.push(IRInstruction::drop(a_var, span, statement_id, ctx.current_scope));
+    }
+    if b_var.is_temp() {
+        instrs.push(IRInstruction::drop(b_var, span, statement_id, ctx.current_scope));
+    }
+
+    Ok((target, instrs))
+}
+
 fn lower_string_concat_run(
     operands: &[&Expr],
     ctx: &mut AnalysisContext,
@@ -3468,6 +3524,13 @@ fn lower_string_concat_run(
     statement_id: usize,
     span: Span,
 ) -> Result<(IRVar, Vec<IRInstruction>), CompileError> {
+    // Two operands take the fast path: one `str_concat2` allocation, avoiding the buffer object,
+    // backing, and finish allocation a longer run amortizes. Three or more build one buffer for the
+    // whole run.
+    if let [a, b] = operands {
+        return lower_string_concat2(a, b, ctx, target, statement_id, span);
+    }
+
     // buf = str_buf(): the buffer collects each operand's bytes and is finished into a string.
     let buf = fresh_temp_of_type(ctx, IntermediateType::StrBuf, span);
     let mut instrs = emit_buf_new(ctx, &buf, statement_id, span);

@@ -204,6 +204,11 @@ pub enum BuiltinFn {
     /// reserve requires before it may free on grow. Compiler-internal, not a
     /// prelude intrinsic.
     ArrayClone = 53,
+    /// Concatenate the strings in R1 and R2 into a fresh string in R0. The two-operand fast path for
+    /// string `+`: one result allocation and two copies, rather than the buffer object, backing, and
+    /// finish allocation a general run needs. Operands are only read, never retained.
+    /// Compiler-internal, emitted by the concatenation desugar.
+    StrConcat2 = 54,
 }
 
 impl BuiltinFn {

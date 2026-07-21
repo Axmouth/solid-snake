@@ -57,6 +57,23 @@ intrinsic), not specific to the buffer, but the buffer widened the surface. Fix:
 arguments against the prelude declaration's parameter types when an intrinsic binding is resolved.
 Found by the arc 1a adversarial review.
 
+## Bug 13 (OPEN): a block match-arm in value position yields the wrong value
+
+A `match` used as an expression (`return match e: ...`) whose arm is a multi-statement block
+yields the arm's second-to-last value, silently ignoring the trailing expression. `case A: let z
+= 5; z + 100` yields `5`, not `105`. Single-expression arms are correct (`case Num(n): n` works),
+so the bug is specific to a block arm with statements before its result expression. This is a
+silent wrong answer, not a compile error, which makes it the dangerous kind: a recursive
+tree-walk written as `return match node: case Branch(a, b): let x = ...; let y = ...; combine(x,
+y)` returns `y` instead of `combine(x, y)`. Found while prototyping a lisp interpreter, where it
+made a depth function return 0.
+
+Related limitation, likely the same root: `if`/`else` is not usable as an expression at all (a
+`let x = if c: 1 else: 2` is a compile error, and an `if` directly as a match arm fails to
+compile). Whether `if` should be an expression is a language decision (`plans/SYNTAX_POLISH.md`);
+the block-arm value bug is a defect regardless. Workaround until fixed: use `match` as a statement
+with an explicit `return` in each arm rather than as an expression with multi-statement arms.
+
 ## Bug 10 (FIXED): type-mismatch diagnostics swapped expected and actual
 
 `let oops: Int = "text"` reported "Expected 'String', but got 'Int'", backwards: the declaration

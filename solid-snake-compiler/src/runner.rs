@@ -251,6 +251,18 @@ pub fn run_streaming(
 /// buffer and appended, which is both the efficient shape and a dogfood of the growable-string
 /// pattern the language now supports. Used by the CLI `--explain` flag, and handy for debugging
 /// lowering (which source construct produced which IR).
+/// A read-only reference-count elision report over the whole program's IR, for `--rc-report`. It sums
+/// the per-function retain-category counts, so the movable share of the emitted retain traffic is
+/// visible before any elision is applied. Changes no codegen.
+pub fn rc_report(ir_functions: &[TypedIrFunction]) -> String {
+    use crate::bytecode_gen::{analyze_rc_elision, RcElisionReport};
+    let mut report = RcElisionReport::default();
+    for func in ir_functions {
+        report.add(&analyze_rc_elision(&func.body));
+    }
+    report.line()
+}
+
 pub fn explain(source: &str, ir_functions: &[TypedIrFunction]) -> String {
     use std::fmt::Write as _;
 

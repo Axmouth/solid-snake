@@ -55,6 +55,11 @@ struct Cli {
     #[arg(long)]
     explain: bool,
 
+    /// Print the static reference-count elision report (how much emitted retain traffic is a movable
+    /// last-use) and exit without running. Changes no codegen. See plans/PROFILING.md.
+    #[arg(long = "rc-report")]
+    rc_report: bool,
+
     /// Disable optimizations (constant folding), so runtime paths run instead of being folded away
     #[arg(long = "no-opt")]
     no_opt: bool,
@@ -87,6 +92,19 @@ fn main() {
     if cli.explain {
         match runner::compile_named(&source, &label, opts) {
             Ok(compiled) => print!("{}", runner::explain(&source, &compiled.ir_functions)),
+            Err(failure) => {
+                for err in failure.errors.err_iter() {
+                    report_error_attributed(err, &failure.sources);
+                }
+            }
+        }
+        return;
+    }
+
+    // `--rc-report` prints the static reference-count elision report and exits without running.
+    if cli.rc_report {
+        match runner::compile_named(&source, &label, opts) {
+            Ok(compiled) => println!("{}", runner::rc_report(&compiled.ir_functions)),
             Err(failure) => {
                 for err in failure.errors.err_iter() {
                     report_error_attributed(err, &failure.sources);

@@ -212,3 +212,22 @@ site. Deferred as noted: the grow-path and buf_push temporary `Vec` copies (a sh
 when the reserve is next touched), consolidating the four inline `is_reference` copies onto
 `layout::is_reference` (pre-existing debt), and the `buf_to_str`-in-a-loop re-quadratic footgun
 (documented in the prelude).
+
+## Building throughput sanity check (informal, debug build)
+
+The 1a criterion was asymptotic (kill the O(n^2)), proven by the bounded-heap test, not a
+wall-clock target. This informal measurement confirms it. Building an N-character string two ways,
+debug build, times including compile and startup (a ~0.02s fixed floor):
+
+| N      | concat `s = s + "x"` | `buf_push_byte` | speedup |
+| ------ | -------------------- | --------------- | ------- |
+| 20000  | 0.09s                | 0.03s           | ~3x     |
+| 40000  | 0.18s                | 0.05s           | ~3.6x   |
+| 80000  | 0.41s                | 0.09s           | ~4.5x   |
+
+The point is not the raw multiple but that it widens as N doubles (3x to 4.5x), the quadratic
+versus linear signature: the buffer's work-time roughly doubles when N doubles, concat's grows
+faster. At millions of characters the gap is enormous. Not a regression gate, and not
+representative of the std.http workload (lowercasing short header names sees a negligible
+difference); the payoff is for large-string building, which keep-alive response assembly and
+future stdlib work will hit.

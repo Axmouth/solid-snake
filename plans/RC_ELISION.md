@@ -22,12 +22,24 @@ references), and a single drop the move dominates (approximated as no control fl
 drop). The `Drop` instruction itself stays in the IR, only its DecRef emission is skipped, so register
 lifetime bookkeeping is untouched.
 
-Measured on the http hello path: incref 102 to 81 and decref 172 to 151 per request. A soundness
-review traced the refcount balance per consumer kind against the pre-elision build (the residual
-`allocations + incref - decref` must match exactly) and found no imbalance anywhere, including the
-callee-returns-its-param and direct-finalizer cases. The invariant is caller-side pair cancellation:
-a matched retain and drop with the variable provably dead between them cancel regardless of what the
-consumer does.
+Measured on the http hello path: incref 102 to 81 and decref 172 to 151 per request. Two independent
+reviews confirmed soundness. The soundness review traced the refcount balance per consumer kind
+against the pre-elision build (the residual `allocations + incref - decref` must match exactly) and
+found no imbalance anywhere, including the callee-returns-its-param and direct-finalizer cases. The
+invariant is caller-side pair cancellation: a matched retain and drop with the variable provably dead
+between them cancel regardless of what the consumer does. The adversarial review ran about 29 attack
+programs (conditional moves, reassignment, spawn, loops with continue, match payloads, generics, a
+200-iteration stress with a printing finalizer as the oracle) differentially against the pre-elision
+build and reproduced no double-free, use-after-free, or elision-introduced leak. It also confirmed
+why the guards hold: single-drop plus no-control-flow-between put the move and its drop in one basic
+block, so the move trivially dominates the drop.
+
+Two review by-products are recorded elsewhere or below: a pre-existing `continue` drop-placement leak
+(KNOWN_BUGS Bug 14, identical on the pre-elision build), and two plausible-only approximation gaps.
+`control_flow_between` does not treat `Return` or `Call` as control flow. A `Return` between a move
+and the drop makes that drop dead code, and a `Call` returns to the next instruction, so neither was
+turnable into a fault, but the dominance-based refinement should make both explicit rather than
+incidental.
 
 ## The next lever: borrow elision (PLANNED)
 

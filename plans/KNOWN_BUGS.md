@@ -71,6 +71,17 @@ declared without a return-type annotation (its inferred return is indeterminate)
 loose typing the dedicated paths had, narrowed here rather than fully closed. Found by the arc 1a
 adversarial review, reconfirmed as the residual channel by the arc 1b and Bug 12 reviews.
 
+## Bug 14 (OPEN, moderate): `continue` skips drops of references created earlier in the loop body
+
+A `continue` inside a `while` jumps to the next iteration without releasing reference-typed values
+created earlier in that iteration's body, so each continued iteration leaks them (a finalizer-bearing
+resource created before the `continue` never runs its finalizer on the continued path). The normal
+fall-through end of the body drops them correctly, so this is drop placement on the `continue` jump
+path, the same family as the early-return drops that `emit_return_param_drops` handles for `return`.
+Pre-existing, found by the reference-count elision adversarial review by differential comparison
+against the pre-elision build (both leak identically, so the elision is unrelated). Fix direction:
+emit the current iteration's scope-end drops before the `continue` jump, mirroring the return path.
+
 ## Bug 13 (FIXED): a block match-arm in value position yielded the wrong value
 
 Three distinct issues surfaced together while prototyping a lisp interpreter. Their status differs:

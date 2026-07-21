@@ -181,6 +181,19 @@ pub enum BuiltinFn {
     /// for the rest of the program. Single-init: fails if the cell is already nonzero, so a cell
     /// never silently leaks or drops what it held. Trusted, prelude-internal.
     GlobalSetList = 47,
+    /// A new empty string buffer (the stride-1 growable, see `plans/GROWABLE_BUFFER.md`):
+    /// R1 = the buffer object's descriptor id, R2 = its byte backing's descriptor id (a non-ref
+    /// array descriptor, so freeing never traces the bytes). Returns the buffer in R0.
+    BufNew = 48,
+    /// Append the bytes of the string in R2 to the buffer in R1, growing through the shared
+    /// stride-generic reserve. The string is only read, never retained.
+    BufPush = 49,
+    /// The buffer's current contents as a fresh immutable string, in R0. The buffer is unchanged
+    /// and stays usable; there is no byte-level view in either direction, only whole strings in
+    /// and one string out.
+    BufToStr = 50,
+    /// The buffer's current length in bytes, in R0.
+    BufLen = 51,
 }
 
 impl BuiltinFn {

@@ -78,6 +78,10 @@ impl BuiltinRegistry {
             (BuiltinFn::GlobalGet, builtin_global_get),
             (BuiltinFn::GlobalGetList, builtin_global_get_retained),
             (BuiltinFn::GlobalSetList, builtin_global_set_retained),
+            (BuiltinFn::BufNew, builtin_buf_new),
+            (BuiltinFn::BufPush, builtin_buf_push),
+            (BuiltinFn::BufToStr, builtin_buf_to_str),
+            (BuiltinFn::BufLen, builtin_buf_len),
         ];
         for (builtin, handler) in defaults {
             // Every default index is distinct, so a collision here is a copy-paste mistake in the
@@ -235,6 +239,104 @@ fn builtin_list_set(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecut
     } else {
         write_header_u64(executor, backing, slot, value)?;
     }
+    Ok(())
+}
+
+/// `buf_new`: a new empty string buffer, the stride-1 growable (`plans/GROWABLE_BUFFER.md`).
+/// R1 = the buffer object's descriptor id (a struct descriptor tracing the backing field), R2 =
+/// the byte backing's descriptor id (a non-ref array descriptor, so freeing never traces bytes).
+/// Both come from the compiler like `map_new`'s. Returns the buffer in R0. Capacity starts at
+/// zero: the first append grows through the shared reserve.
+fn builtin_buf_new(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, DESCRIPTOR_OFFSET, LIST_BACKING_OFFSET,
+        LIST_CAP_OFFSET, LIST_LEN_OFFSET, LIST_SIZE, REFCOUNT_OFFSET,
+    };
+    let buf_desc = executor.registers().raw[1];
+    let backing_desc = executor.registers().raw[2];
+
+    let backing = executor.heap_mut().alloc(ARRAY_DATA_OFFSET)?;
+    write_header_u64(executor, backing, DESCRIPTOR_OFFSET, backing_desc)?;
+    write_header_u64(executor, backing, REFCOUNT_OFFSET, 1)?;
+    write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, 0)?;
+
+    let buf = executor.heap_mut().alloc(LIST_SIZE)?;
+    write_header_u64(executor, buf, DESCRIPTOR_OFFSET, buf_desc)?;
+    write_header_u64(executor, buf, REFCOUNT_OFFSET, 1)?;
+    write_header_u64(executor, buf, LIST_LEN_OFFSET, 0)?;
+    write_header_u64(executor, buf, LIST_CAP_OFFSET, 0)?;
+    write_header_u64(executor, buf, LIST_BACKING_OFFSET, backing as u64)?;
+    executor.registers_mut().raw[0] = buf as u64;
+    Ok(())
+}
+
+/// `buf_push`: append the bytes of the string in R2 to the buffer in R1. The string is only read;
+/// the buffer owns a copy of its bytes, so no retain happens and the string's life is the
+/// caller's business. Growth goes through the stride-generic reserve, so an append larger than
+/// one doubling still reallocates once.
+fn builtin_buf_push(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        growable_reserve, ARRAY_DATA_OFFSET, ARRAY_LENGTH_OFFSET, LIST_LEN_OFFSET,
+        STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+    };
+    let buf = executor.registers().raw[1] as usize;
+    let s = executor.registers().raw[2] as usize;
+
+    let n = read_header_u64(executor, s, STRING_LENGTH_OFFSET)? as usize;
+    if n == 0 {
+        return Ok(());
+    }
+    // Lifted out before the backing is borrowed mutably. The copy is the append itself, not an
+    // extra: bytes move from the string into the buffer's storage exactly once.
+    let bytes = executor
+        .heap()
+        .section(s)?
+        .bytes_n_with_offset(n, STRING_BYTES_OFFSET)?
+        .to_vec();
+
+    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)? as usize;
+    let backing = growable_reserve(executor, buf, n, 1)?;
+    executor
+        .heap_mut()
+        .section_mut(backing)?
+        .bytes_n_with_offset_mut(n, ARRAY_DATA_OFFSET + len)?
+        .copy_from_slice(&bytes);
+    // The backing's length field mirrors the byte count. Nothing traces it (the backing is a
+    // non-ref array), but keeping it true keeps the layout honest for inspection.
+    write_header_u64(executor, backing, ARRAY_LENGTH_OFFSET, (len + n) as u64)?;
+    write_header_u64(executor, buf, LIST_LEN_OFFSET, (len + n) as u64)?;
+    Ok(())
+}
+
+/// `buf_to_str`: the buffer's contents as a fresh immutable string in R0. The buffer is unchanged
+/// and stays usable. Whole strings in, one string out: no byte-level view crosses the boundary.
+fn builtin_buf_to_str(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::{
+        alloc_rc_string, ARRAY_DATA_OFFSET, LIST_BACKING_OFFSET, LIST_LEN_OFFSET,
+    };
+    let buf = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)? as usize;
+    let backing = read_header_u64(executor, buf, LIST_BACKING_OFFSET)? as usize;
+    let bytes = if len == 0 {
+        Vec::new()
+    } else {
+        executor
+            .heap()
+            .section(backing)?
+            .bytes_n_with_offset(len, ARRAY_DATA_OFFSET)?
+            .to_vec()
+    };
+    let out = alloc_rc_string(executor, &bytes)?;
+    executor.registers_mut().raw[0] = out as u64;
+    Ok(())
+}
+
+/// `buf_len`: the buffer's current length in bytes, in R0.
+fn builtin_buf_len(executor: &mut VmInterpretedExecutor) -> Result<(), VmExecutionError> {
+    use crate::executor::interpreted::opcode_impl::memory::LIST_LEN_OFFSET;
+    let buf = executor.registers().raw[1] as usize;
+    let len = read_header_u64(executor, buf, LIST_LEN_OFFSET)?;
+    executor.registers_mut().raw[0] = len;
     Ok(())
 }
 
@@ -1325,6 +1427,115 @@ mod tests {
             dispatch_builtin(&mut vm, 9998),
             Err(VmExecutionError::InvalidFunctionId)
         ));
+    }
+
+    /// Descriptors for buffer tests: id 0 = the buffer object (a struct tracing its backing
+    /// field), id 1 = the byte backing (a non-ref array, freed without tracing bytes).
+    fn buffer_test_vm() -> VmInterpretedExecutor {
+        use crate::executor::interpreted::implimentation::Descriptor;
+        use crate::executor::interpreted::opcode_impl::memory::LIST_BACKING_OFFSET;
+        let mut vm = VmInterpretedExecutor::new(None);
+        vm.set_descriptors(vec![
+            Descriptor {
+                size: 40,
+                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                finalizer: None,
+                array_elem_ref: None,
+                is_map: false,
+            },
+            Descriptor {
+                size: 24,
+                ref_field_offsets: vec![],
+                finalizer: None,
+                array_elem_ref: Some(false),
+                is_map: false,
+            },
+        ]);
+        vm
+    }
+
+    fn make_buf(vm: &mut VmInterpretedExecutor) -> usize {
+        vm.registers_mut().raw[1] = 0;
+        vm.registers_mut().raw[2] = 1;
+        builtin_buf_new(vm).expect("buf_new");
+        vm.registers().raw[0] as usize
+    }
+
+    fn push_str(vm: &mut VmInterpretedExecutor, buf: usize, s: &str) {
+        use crate::executor::interpreted::opcode_impl::memory::alloc_rc_string;
+        let sec = alloc_rc_string(vm, s.as_bytes()).expect("alloc string");
+        vm.registers_mut().raw[1] = buf as u64;
+        vm.registers_mut().raw[2] = sec as u64;
+        builtin_buf_push(vm).expect("buf_push");
+    }
+
+    fn buf_string(vm: &mut VmInterpretedExecutor, buf: usize) -> String {
+        use crate::executor::interpreted::opcode_impl::memory::{
+            STRING_BYTES_OFFSET, STRING_LENGTH_OFFSET,
+        };
+        vm.registers_mut().raw[1] = buf as u64;
+        builtin_buf_to_str(vm).expect("buf_to_str");
+        let out = vm.registers().raw[0] as usize;
+        let n = read_header_u64(vm, out, STRING_LENGTH_OFFSET).expect("len") as usize;
+        let bytes = vm
+            .heap()
+            .section(out)
+            .expect("section")
+            .bytes_n_with_offset(n, STRING_BYTES_OFFSET)
+            .expect("bytes")
+            .to_vec();
+        String::from_utf8(bytes).expect("utf8")
+    }
+
+    #[test]
+    fn buffer_appends_across_growth_and_reads_back() {
+        // Appends cross several doubling boundaries (cap 0 -> 4 -> ... ), including one append
+        // larger than a single doubling, and the contents come back byte-identical in order.
+        let mut vm = buffer_test_vm();
+        let buf = make_buf(&mut vm);
+
+        vm.registers_mut().raw[1] = buf as u64;
+        builtin_buf_len(&mut vm).expect("len");
+        assert_eq!(vm.registers().raw[0], 0);
+        assert_eq!(buf_string(&mut vm, buf), "");
+
+        push_str(&mut vm, buf, "he");
+        push_str(&mut vm, buf, "llo");
+        push_str(&mut vm, buf, ", ");
+        // Far larger than the current capacity, must land in one reallocation.
+        let big = "x".repeat(1000);
+        push_str(&mut vm, buf, &big);
+        push_str(&mut vm, buf, "!");
+
+        vm.registers_mut().raw[1] = buf as u64;
+        builtin_buf_len(&mut vm).expect("len");
+        assert_eq!(vm.registers().raw[0] as usize, 7 + 1000 + 1);
+        let expected = format!("hello, {big}!");
+        assert_eq!(buf_string(&mut vm, buf), expected);
+        // The buffer stays usable after to_str.
+        push_str(&mut vm, buf, "?");
+        assert_eq!(buf_string(&mut vm, buf), format!("{expected}?"));
+    }
+
+    #[test]
+    fn buffer_release_frees_its_backing() {
+        // The buffer's descriptor traces the backing field, so one release cascades to the
+        // backing: both sections are gone afterwards, no leak and no double-free.
+        use crate::executor::interpreted::opcode_impl::memory::{
+            release_cascade, LIST_BACKING_OFFSET,
+        };
+        let mut vm = buffer_test_vm();
+        let buf = make_buf(&mut vm);
+        push_str(&mut vm, buf, "grow me past the first backing");
+        let backing =
+            read_header_u64(&vm, buf, LIST_BACKING_OFFSET).expect("backing") as usize;
+
+        release_cascade(&mut vm, buf).expect("release");
+        assert!(vm.heap().section(buf).is_err(), "buffer section must be freed");
+        assert!(
+            vm.heap().section(backing).is_err(),
+            "backing section must be freed by the cascade"
+        );
     }
 
     #[test]

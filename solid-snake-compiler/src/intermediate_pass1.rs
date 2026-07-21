@@ -3369,6 +3369,19 @@ fn fresh_temp_var(
     (IRVar::Temp { metadata }, id)
 }
 
+/// Whether a `+` is string concatenation. It is when one operand is known to be a string and the
+/// other is a string or not yet inferable (a match value, say, whose type the inference pass leaves
+/// open). It is not when either side is a known non-string type, so numeric `+` falls through to the
+/// general binary lowering. A genuinely mixed `"a" + 5` is rejected by type checking before codegen,
+/// so admitting the string-with-indeterminate case cannot silently mis-lower a real type error.
+fn is_string_concat(left: &Expr, right: &Expr, ctx: &AnalysisContext) -> bool {
+    use IntermediateType::{Indeterminate, String};
+    matches!(
+        (infer_expr_type(left, ctx), infer_expr_type(right, ctx)),
+        (String, String) | (String, Indeterminate) | (Indeterminate, String)
+    )
+}
+
 /// Collect the operands of a left-associative run of string `+`, flattening nested string
 /// concatenations so `a + b + c` yields `[a, b, c]`. Recursion stops at any node that is not a
 /// string-typed `+`, which becomes one operand of the run.
@@ -3383,9 +3396,7 @@ fn collect_string_concat_operands<'a>(
         right,
     } = &expr.kind
     {
-        if matches!(infer_expr_type(left, ctx), IntermediateType::String)
-            && matches!(infer_expr_type(right, ctx), IntermediateType::String)
-        {
+        if is_string_concat(left, right, ctx) {
             collect_string_concat_operands(left, ctx, out);
             collect_string_concat_operands(right, ctx, out);
             return;
@@ -3735,10 +3746,7 @@ pub fn flatten_expr_to_var(
             // concatenation is library-style lowering rather than a dedicated machine path and a run
             // builds in one buffer. Non-string `+` and every other operator fall through to the
             // general binary lowering below.
-            if *op == BinaryOp::Add
-                && matches!(infer_expr_type(left, ctx), IntermediateType::String)
-                && matches!(infer_expr_type(right, ctx), IntermediateType::String)
-            {
+            if *op == BinaryOp::Add && is_string_concat(left, right, ctx) {
                 let mut operands = Vec::new();
                 collect_string_concat_operands(expr, ctx, &mut operands);
                 return lower_string_concat_run(&operands, ctx, target, statement_id, expr.span);
@@ -5801,6 +5809,7 @@ fn infer_expr_type(expr: &Expr, ctx: &AnalysisContext) -> IntermediateType {
         },
         ExprKind::Index { base, .. } => match infer_expr_type(base, ctx) {
             IntermediateType::Array { inner } | IntermediateType::List { inner } => *inner,
+            IntermediateType::Map { value, .. } => *value,
             _ => IntermediateType::Indeterminate,
         },
         ExprKind::FieldAccess { base, field } => match infer_expr_type(base, ctx) {

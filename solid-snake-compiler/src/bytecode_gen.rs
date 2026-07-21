@@ -603,11 +603,6 @@ fn lower_expr_to_bytecode_stage_one(
                 instructions.push(instr);
             } else if *left.typ() == ProcessedType::String && *right.typ() == ProcessedType::String {
                 match op {
-                    // `+` on strings concatenates into a fresh reference-counted string.
-                    BinaryOp::Add => {
-                        let instrs = emit_string_concat(target_reg, reg_left, reg_right, reg_alloc)?;
-                        instructions.extend(instrs);
-                    }
                     // `==`/`!=` compare by content through the StrEq builtin (heap identity would be
                     // wrong: a runtime-built string must equal an identical constant). Arguments go in
                     // R1/R2, the boolean result comes back in R0, and `!=` negates it.
@@ -623,6 +618,9 @@ fn lower_expr_to_bytecode_stage_one(
                             )));
                         }
                     }
+                    // `+` is desugared to a StrBuf build in the lowering (see
+                    // `lower_string_concat_run`), so no string concatenation reaches codegen; any
+                    // other string operator is unsupported.
                     other => {
                         return Err(CompileError::internal_compiler_error(format!(
                             "unsupported string operator {other}"
@@ -1402,141 +1400,6 @@ pub fn emit_string_literal(
 
     reg_alloc.scratch_pool.give_back(val);
     reg_alloc.scratch_pool.give_back(off);
-
-    Ok(instrs)
-}
-
-pub fn emit_string_concat(
-    target_reg: u8,
-    lhs_reg: u8,
-    rhs_reg: u8,
-    reg_alloc: &mut RegisterAllocator,
-) -> Result<Vec<UnprocessedInstruction>, CompileError> {
-    use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
-        DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
-        STRING_LENGTH_OFFSET,
-    };
-
-    // Concat needs five scratch registers live at once: the two operand lengths, the total length,
-    // and an offset and a value register reused across the header writes and the two copies.
-    let scratch = reg_alloc.scratch_pool.take_n(5).ok_or_else(|| {
-        CompileError::internal_compiler_error("not enough scratch registers for string concat")
-    })?;
-    let [len1, len2, total_len, off, val] = match scratch.as_slice() {
-        [a, b, c, d, e] => [*a, *b, *c, *d, *e],
-        _ => {
-            return Err(CompileError::internal_compiler_error(
-                "scratch pool returned the wrong number of registers",
-            ));
-        }
-    };
-
-    let mut instrs = vec![];
-
-    // Read each operand's byte length from its header.
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        off.into(),
-        STRING_LENGTH_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
-        len1.into(),
-        lhs_reg.into(),
-        off.into(),
-    )));
-    instrs.push(UnprocessedInstruction::LoadIndirectWithOffsetU64((
-        len2.into(),
-        rhs_reg.into(),
-        off.into(),
-    )));
-
-    // total_len = len1 + len2; allocate header + content (reuse `val` for the alloc size).
-    instrs.push(UnprocessedInstruction::AddU64((
-        total_len.into(),
-        len1.into(),
-        len2.into(),
-    )));
-    instrs.push(UnprocessedInstruction::MoveU64((val.into(), total_len.into())));
-    instrs.push(UnprocessedInstruction::IncrementU64((
-        val.into(),
-        STRING_BYTES_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::Allocate((
-        target_reg.into(),
-        val.into(),
-    )));
-
-    // Header: reserved string descriptor id, then an initial reference count of 1.
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        val.into(),
-        STRING_DESCRIPTOR_ID,
-    )));
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        off.into(),
-        DESCRIPTOR_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
-        target_reg.into(),
-        val.into(),
-        off.into(),
-    )));
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), 1)));
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        off.into(),
-        REFCOUNT_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
-        target_reg.into(),
-        val.into(),
-        off.into(),
-    )));
-
-    // Content length.
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        off.into(),
-        STRING_LENGTH_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
-        target_reg.into(),
-        total_len.into(),
-        off.into(),
-    )));
-
-    // Copy lhs bytes into the content region (dest and source both start at STRING_BYTES_OFFSET).
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        off.into(),
-        STRING_BYTES_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((
-        val.into(),
-        STRING_BYTES_OFFSET as u64,
-    )));
-    instrs.push(UnprocessedInstruction::Memcpy((
-        target_reg.into(),
-        off.into(),
-        lhs_reg.into(),
-        val.into(),
-        len1.into(),
-    )));
-
-    // Copy rhs bytes right after, at content offset STRING_BYTES_OFFSET + len1.
-    instrs.push(UnprocessedInstruction::AddU64((
-        off.into(),
-        off.into(),
-        len1.into(),
-    )));
-    instrs.push(UnprocessedInstruction::Memcpy((
-        target_reg.into(),
-        off.into(),
-        rhs_reg.into(),
-        val.into(),
-        len2.into(),
-    )));
-
-    reg_alloc.scratch_pool.give_back(len1);
-    reg_alloc.scratch_pool.give_back(len2);
-    reg_alloc.scratch_pool.give_back(total_len);
-    reg_alloc.scratch_pool.give_back(off);
-    reg_alloc.scratch_pool.give_back(val);
 
     Ok(instrs)
 }

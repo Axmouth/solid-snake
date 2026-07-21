@@ -213,6 +213,14 @@ pub enum Builtin {
     /// String primitives: `byte_at(s, i)` returns the byte at an index, `substring(s, a, b)` returns
     /// an allocated slice. Higher string operations are built on these in the prelude.
     ByteAt,
+    /// String buffer operations (the stride-1 growable, `plans/GROWABLE_BUFFER.md`). `BufNew`
+    /// builds an empty buffer (its args are the buffer and backing descriptor ids, injected at
+    /// the lowering site like `MapNew`'s); the rest are fixed-signature intrinsics declared in
+    /// the prelude.
+    BufNew,
+    BufPush,
+    BufToStr,
+    BufLen,
     Substring,
     /// The fallible-builtin convention (see `plans/BUILTINS.md`). A fallible builtin sets a status
     /// (0 = ok, nonzero = an error code) and returns a value; a prelude wrapper reads the status with
@@ -284,6 +292,9 @@ impl Builtin {
             "write_str" => Some(Builtin::WriteStr),
             "write_byte" => Some(Builtin::WriteByte),
             "byte_at" => Some(Builtin::ByteAt),
+            "buf_push" => Some(Builtin::BufPush),
+            "buf_str" => Some(Builtin::BufToStr),
+            "buf_len" => Some(Builtin::BufLen),
             "substring" => Some(Builtin::Substring),
             "parse_int" => Some(Builtin::ParseInt),
             "status" => Some(Builtin::Status),
@@ -333,6 +344,10 @@ impl Builtin {
             Builtin::WriteStr => "write_str",
             Builtin::WriteByte => "write_byte",
             Builtin::ByteAt => "byte_at",
+            Builtin::BufNew => "str_buf",
+            Builtin::BufPush => "buf_push",
+            Builtin::BufToStr => "buf_str",
+            Builtin::BufLen => "buf_len",
             Builtin::Substring => "substring",
             Builtin::ParseInt => "__parse_int",
             Builtin::Status => "__status",
@@ -378,6 +393,10 @@ impl Builtin {
             Builtin::MapLen => Some(1),
             Builtin::WriteStr | Builtin::WriteByte => Some(1),
             Builtin::ByteAt => Some(2),
+            Builtin::BufNew => Some(0),
+            Builtin::BufPush => Some(2),
+            Builtin::BufToStr => Some(1),
+            Builtin::BufLen => Some(1),
             Builtin::Substring => Some(3),
             Builtin::ParseInt => Some(1),
             Builtin::Status => Some(0),
@@ -426,6 +445,10 @@ impl Builtin {
             Builtin::MapLen => Some(IntermediateType::Int),
             Builtin::WriteStr | Builtin::WriteByte => None,
             Builtin::ByteAt => Some(IntermediateType::Int),
+            Builtin::BufNew => Some(IntermediateType::StrBuf),
+            Builtin::BufPush => None,
+            Builtin::BufToStr => Some(IntermediateType::String),
+            Builtin::BufLen => Some(IntermediateType::Int),
             Builtin::Substring => Some(IntermediateType::String),
             Builtin::ParseInt | Builtin::Status => Some(IntermediateType::Int),
             Builtin::FileOpen | Builtin::FileWrite | Builtin::Poll => Some(IntermediateType::Int),
@@ -3740,7 +3763,8 @@ pub fn flatten_expr_to_var(
                             | IntermediateType::String
                             | IntermediateType::Array { .. }
                             | IntermediateType::List { .. }
-                | IntermediateType::Map { .. }
+                            | IntermediateType::Map { .. }
+                            | IntermediateType::StrBuf
                     );
                     let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
                     let mut all_instrs = Vec::new();
@@ -3869,6 +3893,55 @@ pub fn flatten_expr_to_var(
 
             // `map()` builds an empty string-keyed hash map; its key and value types come from the
             // declared type (`let m: Map[String, Int] = map()`). The native builtin needs the value
+            // `str_buf()` builds an empty string buffer. Like `map`, its descriptor ids (the
+            // buffer object's and its byte backing's) are compiler knowledge injected as
+            // arguments. Not generic, so no annotation is needed.
+            if fn_name == "str_buf" {
+                if !args.is_empty() {
+                    return Err(CompileError::unexpected_error(
+                        format!("'str_buf' takes no arguments, got {}", args.len()),
+                        expr.span,
+                    ));
+                }
+                let buf_desc = ctx.layout.strbuf_descriptor_id();
+                let backing_desc = ctx.layout.strbuf_backing_descriptor_id();
+
+                let mut all_instrs = Vec::new();
+                let buf_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Assign {
+                        target: buf_desc_arg.clone(),
+                        value: IRExpr::Int(buf_desc as i64),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+                let backing_desc_arg = fresh_temp_of_type(ctx, IntermediateType::Int, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::Assign {
+                        target: backing_desc_arg.clone(),
+                        value: IRExpr::Int(backing_desc as i64),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+
+                ctx.set_type(target.id(), IntermediateType::StrBuf, expr.span);
+                all_instrs.push(IRInstruction {
+                    kind: IRStmt::CallBuiltin {
+                        builtin: Builtin::BufNew,
+                        args: vec![buf_desc_arg, backing_desc_arg],
+                        dest: Some(target.clone()),
+                    },
+                    span: expr.span,
+                    statement_id,
+                    scope_id: ctx.current_scope,
+                });
+                return Ok((target, all_instrs));
+            }
+
             // reference-ness and the map descriptor id, passed as arguments.
             if fn_name == "map" {
                 if !args.is_empty() {
@@ -3901,6 +3974,7 @@ pub fn flatten_expr_to_var(
                         | IntermediateType::Array { .. }
                         | IntermediateType::List { .. }
                         | IntermediateType::Map { .. }
+                        | IntermediateType::StrBuf
                 );
                 let desc_id = ctx.layout.map_descriptor_id();
 
@@ -4512,6 +4586,7 @@ pub fn flatten_expr_to_var(
                 | IntermediateType::Array { .. }
                 | IntermediateType::List { .. }
                 | IntermediateType::Map { .. }
+                | IntermediateType::StrBuf
             );
             let descriptor = ctx.layout.get_or_create_array_descriptor(&inner);
             ctx.set_type(
@@ -5257,7 +5332,8 @@ fn return_param_drops(
                     | IntermediateType::String
                     | IntermediateType::Array { .. }
                     | IntermediateType::List { .. }
-                    | IntermediateType::Map { .. }) {
+                    | IntermediateType::Map { .. }
+                    | IntermediateType::StrBuf) {
                 let var = IRVar::Var {
                     metadata: v.metadata(typ, span),
                 };

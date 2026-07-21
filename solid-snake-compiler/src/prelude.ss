@@ -43,6 +43,22 @@ def byte_at(s: String, i: Int) -> Int:
 def substring(s: String, start: Int, stop: Int) -> String:
     ...
 
+# The string buffer: linear string building (plans/GROWABLE_BUFFER.md). Create one with
+# `str_buf()`, append whole strings, read the result out once at the end. Appending is amortized
+# constant per byte where repeated `+` re-copies the whole accumulator every step. Strings go in
+# and one string comes out; there is no byte-level view of the contents.
+@intrinsic.builtin("buf_push")
+def buf_push(b: StrBuf, s: String):
+    ...
+
+@intrinsic.builtin("buf_str")
+def buf_str(b: StrBuf) -> String:
+    ...
+
+@intrinsic.builtin("buf_len")
+def buf_len(b: StrBuf) -> Int:
+    ...
+
 # The fallible-builtin convention: a fallible intrinsic sets a status (0 ok, 2+ an error code) that
 # `__status()` reads, and a wrapper turns the pair into a Result. `parse_int` below is the pattern.
 @intrinsic.builtin("parse_int")

@@ -154,6 +154,8 @@ pub enum LogosToken<'source> {
     Map,
     #[token("Byte", word_callback)]
     ByteType,
+    #[token("StrBuf", word_callback)]
+    StrBufType,
 
     // Operators
     #[token("==", word_callback)]

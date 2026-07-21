@@ -91,6 +91,7 @@ pub fn is_reference(typ: &IntermediateType) -> bool {
             | IntermediateType::Array { .. }
             | IntermediateType::List { .. }
             | IntermediateType::Map { .. }
+            | IntermediateType::StrBuf
     )
 }
 
@@ -109,6 +110,8 @@ pub struct LayoutRegistry {
     arrays: Vec<ArrayDescriptor>,
     list_descriptor: Option<usize>,
     map_descriptor: Option<usize>,
+    strbuf_descriptor: Option<usize>,
+    strbuf_backing_descriptor: Option<usize>,
     next_descriptor_id: usize,
 }
 
@@ -201,6 +204,27 @@ impl LayoutRegistry {
         id
     }
 
+    /// The string buffer's descriptor id, allocated on first use. One descriptor serves every
+    /// buffer: list-shaped, tracing only the backing field (`plans/GROWABLE_BUFFER.md`).
+    pub fn strbuf_descriptor_id(&mut self) -> usize {
+        if let Some(id) = self.strbuf_descriptor {
+            return id;
+        }
+        let id = self.alloc_descriptor_id();
+        self.strbuf_descriptor = Some(id);
+        id
+    }
+
+    /// The buffer's byte backing descriptor id: a non-ref array, so freeing never traces bytes.
+    pub fn strbuf_backing_descriptor_id(&mut self) -> usize {
+        if let Some(id) = self.strbuf_backing_descriptor {
+            return id;
+        }
+        let id = self.alloc_descriptor_id();
+        self.strbuf_backing_descriptor = Some(id);
+        id
+    }
+
     /// Descriptor id for an array with the given element type, creating one on first use.
     pub fn get_or_create_array_descriptor(&mut self, inner: &IntermediateType) -> usize {
         if let Some(existing) = self.arrays.iter().find(|a| &a.inner == inner) {
@@ -256,6 +280,26 @@ impl LayoutRegistry {
                 ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
                 finalizer: None,
                 array_elem_ref: None,
+                is_map: false,
+            };
+        }
+        // The string buffer: list-shaped, one traced field (the backing), and its byte backing, a
+        // non-ref array freed without tracing.
+        if let Some(id) = self.strbuf_descriptor {
+            descriptors[id] = Descriptor {
+                size: LIST_SIZE as u32,
+                ref_field_offsets: vec![LIST_BACKING_OFFSET as u32],
+                finalizer: None,
+                array_elem_ref: None,
+                is_map: false,
+            };
+        }
+        if let Some(id) = self.strbuf_backing_descriptor {
+            descriptors[id] = Descriptor {
+                size: 24,
+                ref_field_offsets: Vec::new(),
+                finalizer: None,
+                array_elem_ref: Some(false),
                 is_map: false,
             };
         }

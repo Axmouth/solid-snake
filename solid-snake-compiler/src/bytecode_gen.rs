@@ -52,6 +52,8 @@ impl BCType {
             ProcessedType::List { inner: _ } => Self::U64,
             // A map value is a heap section index, carried in a u64 register.
             ProcessedType::Map { .. } => Self::U64,
+            // A string buffer is a heap section index, carried in a u64 register.
+            ProcessedType::StrBuf => Self::U64,
             ProcessedType::Object { properties } => todo!(),
             ProcessedType::Tuple { inner } => todo!(),
             ProcessedType::Indirect { target } => todo!(),
@@ -724,6 +726,7 @@ fn is_rc(typ: &ProcessedType) -> bool {
             | ProcessedType::Array { .. }
             | ProcessedType::List { .. }
             | ProcessedType::Map { .. }
+            | ProcessedType::StrBuf
     )
 }
 
@@ -892,7 +895,11 @@ fn lower_body(
                 | Builtin::GlobalSet
                 | Builtin::GlobalGet
                 | Builtin::GlobalGetList
-                | Builtin::GlobalSetList => {
+                | Builtin::GlobalSetList
+                | Builtin::BufNew
+                | Builtin::BufPush
+                | Builtin::BufToStr
+                | Builtin::BufLen => {
                     // Builtins that take their arguments in R1.. and (optionally) return in R0.
                     for (i, arg) in args.iter().enumerate() {
                         let (reg, instrs) = get_var_register(arg.id(), reg_alloc)?;
@@ -951,6 +958,10 @@ fn lower_body(
                         Builtin::GlobalGet => BuiltinFn::GlobalGet,
                         Builtin::GlobalGetList => BuiltinFn::GlobalGetList,
                         Builtin::GlobalSetList => BuiltinFn::GlobalSetList,
+                        Builtin::BufNew => BuiltinFn::BufNew,
+                        Builtin::BufPush => BuiltinFn::BufPush,
+                        Builtin::BufToStr => BuiltinFn::BufToStr,
+                        Builtin::BufLen => BuiltinFn::BufLen,
                         Builtin::Print => unreachable!(),
                     };
                     instructions.push(UnprocessedInstruction::CallFn((func.id(),)));
@@ -2372,6 +2383,33 @@ mod codegen_tests {
             "def f(x: Int) -> Int:\n    # leading comment\n    # second consecutive comment\n    if x > 1:\n        # comment opening an if body\n        return x\n    while x < 1:\n        # comment opening a while body\n        x = x + 1\n    return x\n\nprint(f(0), f(2))\n",
         );
         assert_eq!(out, "1 2\n");
+    }
+
+    #[test]
+    fn str_buf_builds_across_growth_and_stays_usable() {
+        // The buffer grows through several doubling boundaries, reads back byte-identical, and
+        // stays usable after buf_str (which copies out rather than consuming).
+        let (vm, out) = run_src(
+            "let b = str_buf()\nlet i = 0\nwhile i < 100:\n    buf_push(b, \"ab\")\n    i = i + 1\nprint(buf_len(b))\nlet s = buf_str(b)\nprint(len(s))\nbuf_push(b, \"!\")\nprint(buf_len(b))\nprint(substring(s, 0, 4))\n",
+        );
+        assert_eq!(out, "200\n200\n201\nabab\n");
+        assert_eq!(vm.handles().live_count(), 0);
+    }
+
+    #[test]
+    fn str_buf_scoped_buffers_do_not_leak() {
+        // A buffer created and dropped per call must release its object and backing every time:
+        // heap peak stays flat across many iterations instead of growing by two sections each.
+        let (vm, out) = run_src(
+            "def build(n: Int) -> String:\n    let b = str_buf()\n    let i = 0\n    while i < n:\n        buf_push(b, \"x\")\n        i = i + 1\n    return buf_str(b)\n\nlet i = 0\nwhile i < 60:\n    let s = build(20)\n    i = i + 1\nprint(\"done\")\n",
+        );
+        assert_eq!(out, "done\n");
+        assert!(
+            vm.heap_section_count() <= 20,
+            "buffers leaked: peak {} sections",
+            vm.heap_section_count()
+        );
+        assert_eq!(vm.handles().live_count(), 0);
     }
 
     #[test]

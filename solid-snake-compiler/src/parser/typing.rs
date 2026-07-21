@@ -43,6 +43,7 @@ fn parse_type_inner(stream: &mut TokenStream, ctx: &mut ParseContext) -> Interme
         Token::BoolType => IntermediateType::Boolean,
         Token::StringType => IntermediateType::String,
         Token::ByteType => IntermediateType::Byte,
+        Token::StrBufType => IntermediateType::StrBuf,
         Token::Identifier(name) => {
             let name = name.to_string();
             // A trailing `[T, ...]` makes this a parameterized reference, `Box[Int]`. A bare

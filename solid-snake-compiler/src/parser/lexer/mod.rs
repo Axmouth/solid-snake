@@ -77,6 +77,7 @@ pub fn lex_with_source(
                     LogosToken::Array => Token::Array,
                     LogosToken::Map => Token::Map,
                     LogosToken::ByteType => Token::ByteType,
+                    LogosToken::StrBufType => Token::StrBufType,
                     LogosToken::EqEq => Token::EqEq,
                     LogosToken::NotEq => Token::NotEq,
                     LogosToken::Gte => Token::Gte,

@@ -1171,6 +1171,9 @@ pub enum IntermediateType {
         key: Box<IntermediateType>,
         value: Box<IntermediateType>,
     },
+    /// A growable string buffer (the stride-1 growable, `plans/GROWABLE_BUFFER.md`): strings go
+    /// in, one string comes out, no byte-level view in either direction.
+    StrBuf,
     Object {
         properties: BTreeMap<String, IntermediateType>,
     },
@@ -1211,6 +1214,7 @@ impl std::fmt::Display for IntermediateType {
             IntermediateType::Array { inner: _ } => write!(f, "[]"),
             IntermediateType::List { inner: _ } => write!(f, "[,]"),
             IntermediateType::Map { key, value } => write!(f, "Map[{key}, {value}]"),
+            IntermediateType::StrBuf => write!(f, "StrBuf"),
             IntermediateType::Object { properties: _ } => write!(f, "{{}}"),
             IntermediateType::Tuple { inner: _ } => write!(f, "()"),
             IntermediateType::Indirect { target } => write!(f, "->{}", target),
@@ -1237,6 +1241,7 @@ pub enum ProcessedEnumVariant {
 pub enum ProcessedType {
     Boolean,
     String,
+    StrBuf,
     Int,
     UInt,
     Float,
@@ -1281,6 +1286,7 @@ impl std::fmt::Display for ProcessedType {
             ProcessedType::Array { inner: _ } => write!(f, "[]"),
             ProcessedType::List { inner: _ } => write!(f, "[,]"),
             ProcessedType::Map { key, value } => write!(f, "Map[{key}, {value}]"),
+            ProcessedType::StrBuf => write!(f, "StrBuf"),
             ProcessedType::Object { properties: _ } => write!(f, "{{}}"),
             ProcessedType::Tuple { inner: _ } => write!(f, "()"),
             ProcessedType::Indirect { target } => write!(f, "->{}", target),
@@ -1301,6 +1307,7 @@ impl IntermediateType {
             IntermediateType::Number => Ok(ProcessedType::Int),
             IntermediateType::Boolean => Ok(ProcessedType::Boolean),
             IntermediateType::String => Ok(ProcessedType::String),
+            IntermediateType::StrBuf => Ok(ProcessedType::StrBuf),
             IntermediateType::Int => Ok(ProcessedType::Int),
             IntermediateType::UInt => Ok(ProcessedType::UInt),
             IntermediateType::Float => Ok(ProcessedType::Float),

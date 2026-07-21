@@ -43,6 +43,7 @@ pub enum Token<'source> {
     Map,
     Enum,
     ByteType,
+    StrBufType,
 
     // Operators
     EqEq,
@@ -120,6 +121,7 @@ impl Token<'_> {
             Token::FloatType => "type 'Float'".into(),
             Token::StringType => "type 'String'".into(),
             Token::ByteType => "type 'Byte'".into(),
+            Token::StrBufType => "type 'StrBuf'".into(),
             Token::List => "type constructor 'List'".into(),
             Token::Array => "type constructor 'Array'".into(),
             Token::Map => "type constructor 'Map'".into(),

@@ -353,3 +353,76 @@ without touching v1 programs.
    prelude's inclusion path into `include_module` itself can ride with a later cleanup.
 4. **Ship it under the HTTP arc**, whose `std.http` is the first real module and whose acceptance
    criterion 0 (`plans/HTTP.md`) is the completion gate.
+
+## Version 2 plan: per-file visibility (Python-faithful imports)
+
+V1 is one flat namespace. V2 makes `import` behave like Python: a module is bound for qualified
+access, only explicitly imported names enter a file unqualified, and a module's own names stop
+leaking into every other file. This is the "get imports right" arc. It rests entirely on the
+resolver becoming file-aware, which the design was shaped for (the `SourceId` on every span, the
+frontier table, and the retained per-file import lists are the inputs).
+
+### The opening move: the resolver-chokepoint audit
+
+Before any feature, find where names resolve to symbols today. V1 resolution is scattered or
+centralized, and which one decides whether V2 is a clean edit or an excavation (recorded as a
+verify item earlier in this doc). The audit lists every site that maps a name to a function, type,
+protocol, or variable, and classifies each as already-through-a-chokepoint or ad-hoc. The output is
+either "formalize the chokepoint, it is nearly there" or "here is the list of sites to route
+through it first." No V2 syntax lands until this is known.
+
+### Acceptance criteria (v2)
+
+1. **A file sees only what it should.** A name defined in module A is not visible unqualified in
+   module B or in the user program unless imported. The prelude stays implicitly visible
+   everywhere (it is the core). Proven by a test where two modules define the same private helper
+   name and both compile, which is a hard error under v1 and must succeed under v2.
+2. **Qualified access works.** After `import std.http`, the module's public names are reachable as
+   `http.name`. The dotted access parses and resolves to the module's symbol. Unqualified use of an
+   unimported module name is an undefined-name error attributed to the using file.
+3. **Selective import works.** `from std.http import Request, Response` brings exactly those names
+   into the file unqualified, and nothing else. Importing a name a module does not export is an
+   error naming the module.
+4. **Aliases work.** `import std.http as h` binds the qualifier to `h`. `from ... import X as Y`
+   binds `Y`.
+5. **Ambiguity is a use-site error, not an inclusion error.** Two modules both defining `derp`,
+   both imported unqualified into one file, is not a collision at inclusion (v1's behavior) but an
+   ambiguity error at the use of `derp`, or is disambiguated by qualification. This is the concrete
+   payoff of per-file scopes over the flat namespace.
+6. **Privacy has a rule.** A module's names are public unless marked internal (the leading
+   underscore convention, or an explicit marker decided during the build). Internal names are
+   never importable or qualified-accessible from outside the module.
+7. **The break from v1 is deliberate and clean.** V1's flat visibility was `from module import *`.
+   V2 tightens `import std.http` to Python semantics, which is a breaking change made while
+   pre-alpha, recorded as intended. Every example and std module updates to the new import forms in
+   the same arc, and the goldens re-bless where the change is legitimate.
+
+### Design core: per-file scope sets over one global symbol table
+
+Every declaration keeps its global symbol id (functions and type descriptors already have ids).
+Resolution becomes `resolve(file, name)`: consult the file's own declarations, then the names its
+imports make visible (qualified bindings, selectively imported names, aliases), then the prelude.
+The combined AST stays one flat item list, and the frontier table says which file each item came
+from, so the scope function is built per file from the retained import lists. Nothing about
+inclusion changes; only name resolution gains the file dimension. This is the resolver chokepoint
+with a non-constant scope function, exactly the invariant v1 was built to preserve.
+
+### Build order (v2)
+
+1. The resolver-chokepoint audit. Its result gates the rest.
+2. Symbol ids as the post-resolution currency, and per-file scope sets constructed from the
+   frontier table and import lists (still admitting everything, to prove the plumbing with no
+   behavior change).
+3. Qualified access (`import std.http` binds `http`, `http.name` resolves). Then unqualified use of
+   an unimported module name becomes an error.
+4. Selective import and aliases (`from ... import`, `as`).
+5. Ambiguity as a use-site error, and the privacy rule.
+6. Migrate examples and std modules to the new forms, re-bless goldens, multi-angle review, close.
+
+### Honest limits and risks
+
+The audit may reveal resolution is scattered enough that step 2 is itself a sizable refactor, in
+which case it becomes its own sub-arc before any syntax. Qualified access needs dotted-name
+resolution that does not collide with field access (`a.b` where `a` is a value versus a module
+qualifier), which the resolver must disambiguate by whether the head is a bound module qualifier.
+Recorded so the build starts with eyes open.

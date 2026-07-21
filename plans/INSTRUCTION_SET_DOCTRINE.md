@@ -100,3 +100,28 @@ Keep, with a caveat:
 
 `CallFunction` is kept as the address-level call primitive (see above), not retired. The debug
 channel is deferred for the same assembler reason.
+
+## Remaining cleanup after the registry (task 46)
+
+Arc 3 (BUILTIN_REGISTRY.md) executed the reserved-id host-function layer: dispatch is a pluggable
+registry, so adding a host capability never touches the ISA. What the doctrine still names as ISA
+shape, and where each piece now lives:
+
+- **`StoreConstantArray` bakes in the string header layout, and int/float/bool formatting is
+  native.** Both are string knowledge, so both fold into GROWABLE_BUFFER.md stage 1b, where the
+  literal lowering takes over the header (leaving the opcode a raw byte copy) and formatting moves
+  to language code over the buffer. Not a standalone task: it rides 1b.
+- **The `DebugPrint*` family (eleven opcodes) is still in the ISA.** It is emitted only by the VM's
+  text assembler (the demos), never by the compiler, so moving it out is blocked on the text
+  assembler learning to emit registry-based builtin calls (it only knows the address-based
+  `CallFunction` today). Low value (demo-only) and a separate subsystem, so it stays deferred until
+  the assembler is touched for another reason. This is the one genuinely-standalone doctrine
+  remainder.
+- **`WriteStr` and `WriteByte` are convenience native builtins over the raw `Write`.** Collapsing
+  them onto raw `Write` (computing pointer, offset, and length from the string header in the
+  lowering, and a one-byte store for the byte case) removes two native builtins. Small, and it
+  pairs naturally with 1b's string-literal work since both concern the string layout moving into
+  lowering.
+
+Net: task 46 is mostly absorbed by arc 1b, leaving only the `DebugPrint` deferral as standalone.
+When 1b lands, revisit task 46 to confirm nothing but the assembler-blocked `DebugPrint` remains.

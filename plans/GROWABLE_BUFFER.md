@@ -76,13 +76,65 @@ their O(n^2) into linear.
 
 ## Stage 1b: programmable strings (planned, follows 1a)
 
-Expose the raw byte load and store primitives and the buffer as language-level String, Bytes, and
-StringBuilder written in Solid Snake, with the compiler treating a string as an ordinary reference
-type whose `+` and literals desugar to library calls rather than being special-cased. This is the
-"less compiler-handled, more programmable" direction. It is larger because it touches the
-compiler's string special-casing and the StoreConstantArray opcode that bakes in the string header
-layout (the doctrine-cleanup item folds in here). Criteria for 1b are drafted when 1a lands, since
-1a settles the buffer shape 1b builds on.
+The direction is "less compiler-handled, more programmable": a string stops being a special case
+the compiler knows intimately and becomes an ordinary reference type whose operations are library
+code over primitives. 1a settled the substrate (the stride-1 buffer and the grow routine), so 1b
+is about moving string behavior out of the compiler and VM into the language.
+
+What is compiler-or-VM-known about strings today, and where each should go:
+
+- **Concatenation (`+` on strings).** The VM has a string-concat path and the compiler special
+  cases the `+` operator for strings. In 1b, string `+` desugars to a library function that builds
+  through a `StrBuf` and finishes, so the concat behavior lives in language code. The quadratic
+  concat stops being reachable at all because `a + b + c` in a loop is the pattern `StrBuf` exists
+  to replace, and the desugar can lower a run of `+` into one buffer.
+- **String literals (`StoreConstantArray`).** The opcode bakes in the string object header layout
+  (descriptor, refcount, length, bytes). Per INSTRUCTION_SET_DOCTRINE this ABI knowledge should
+  move into the builtin lowering, leaving the opcode to copy raw constant bytes only. The
+  doctrine-cleanup item (task 46) folds in here: a literal becomes an `Allocate` plus header
+  stores plus a raw byte copy, emitted by the lowering, so the machine no longer knows what a
+  string is.
+- **The string primitives (`byte_at`, `substring`, `len`).** These stay native for now (they are
+  the irreducible byte-access floor), but they become the primitives the rest of the string
+  library is written over, rather than the language leaning on a compiler-known String type.
+
+### Acceptance criteria (1b)
+
+1. **String `+` is library code.** The compiler lowers string concatenation to a library function
+   over `StrBuf`, and a run of concatenations (`a + b + c + d`) lowers to a single buffer build,
+   not a chain of pairwise allocations. Every existing string result is identical, both fold modes
+   agree, all suites and goldens green.
+2. **String literals carry no layout in the ISA.** `StoreConstantArray` copies raw constant bytes
+   only; the string header is written by the lowering. The opcode no longer references the string
+   descriptor or offsets. Behavior identical, proven by the suite and a VM-level test that the
+   opcode is layout-agnostic.
+3. **The string surface is honest about what is native.** A short, documented floor of native
+   primitives (`byte_at`, `substring`, `len`, raw alloc and byte store), with concatenation,
+   building, and the higher helpers all language or library code. No new user-facing bytes type
+   and no casting (still deferred, per 1a's scope note).
+4. **No regressions in reference counting or fold behavior.** Strings remain reference-counted
+   with identical lifetimes, and constant folding of literal concatenation (which currently folds
+   `"a" + "b"` at compile time) still folds where it did, now by folding into the library-call
+   desugar's constant path.
+
+### Build order (1b)
+
+1. Move `StoreConstantArray`'s header knowledge into the literal lowering (the doctrine cleanup),
+   leaving the opcode a raw byte copy. Prove literals unchanged.
+2. Desugar string `+` to a `StrBuf` build in the lowering, collapsing a run of `+` into one
+   buffer, with the constant-fold path preserved for literal-only concatenations.
+3. Retire the VM's dedicated string-concat path once nothing emits it.
+4. Multi-angle review (correctness on the fold and lifetime equivalence, altitude on how much
+   string behavior now reads as ordinary library code) and close-out.
+
+### Open question for 1b
+
+How far to push "programmable" in one step. The minimal 1b is concatenation and literals as above.
+A fuller version would express `substring`, `split`, and friends as library code over `byte_at`
+and the buffer, shrinking the native floor further. The recommendation is the minimal 1b first
+(it removes the quadratic and the ISA's string knowledge, the two concrete wins), then assess the
+fuller push separately, since the higher helpers are correctness-sensitive and better moved one at
+a time under test.
 
 ## On character width (why this arc does not touch it)
 

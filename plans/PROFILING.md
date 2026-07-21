@@ -85,6 +85,46 @@ is the allocation and reference-count work these counts expose, not raw dispatch
   instruction fusion cuts dispatch on the roughly 3,865 instructions. The allocation and RC traffic
   is the larger, more concrete target of the two.
 
+## Reference-count elision measurement
+
+`--rc-report` runs a read-only analysis over the typed IR and classifies each emitted retain, so the
+elision opportunity is measured before any elision is built. It changes no codegen. Retains fall into
+movable categories (an aliasing copy, a call argument, a spawn argument) and kept categories (a
+borrowed element load, a store into an aggregate, which are genuine shared references). A movable
+retain is one where the source's last real use is the retain site, so passing it is a move rather
+than a copy, and it pairs with the moved-from variable's drop, so eliding one elides both.
+
+The move test is loop-aware and conservative, since the whole point is to be safe: a variable carried
+into a loop from outside is live across the back-edge, so its last linear use inside the loop is not a
+move. The rule requires that for every loop enclosing a use, the variable is also defined inside that
+loop, which keeps per-iteration temporaries movable while rejecting loop-carried variables. The
+direction is always safe by construction: when the analysis cannot prove a move, it keeps the retain.
+Tests pin both directions (a last-use move, a value used again, a loop-carried variable, an aliasing
+move, a field-store escape, a borrowed load).
+
+First result on the http hello server: call-arg retains dominate (72 of the 97 movable-category
+retains) and 55 are movable, so the calling-convention retain (the caller retains, the callee drops)
+is the large lever and most arguments are moves.
+
+### Follow-ups (non-trivial, revisit before building the elision)
+
+- **The liveness is a first cut.** The loop rule is sound but coarse. A full version wants proper
+  dataflow liveness: nested loops, `break`/`continue`, conditionals and merge points, multiple
+  reaching definitions, and cross-block moves. The current rule is intentionally conservative, so it
+  under-counts rather than ever over-counting, but the real elision transform needs the stronger
+  analysis to catch the cases it currently rejects.
+- **Find more elision categories.** Beyond the three movable categories there are more: a value
+  returned moves ownership out of the function (its drop is elidable), a uniquely-owned orphan
+  temporary's drop can become a direct free rather than a decrement-and-check, a retain and release
+  that cancel within a block regardless of category, and a struct construction that moves its fields
+  in rather than retaining them. Each is its own rule to measure and prove.
+- **The counts are static, not runtime-weighted.** They count retain sites in the code, not their
+  execution frequency, so they show the shape of the opportunity rather than the exact runtime total.
+  Weighting by the per-request hot path would bridge to the runtime `vm-counters` number.
+- **Then build the transform.** The mechanism is already present: the dormant `moved` flag, which the
+  drop emitter already respects. The elision sets it for proven moves and skips the paired retain,
+  keyed on the same decision the measurement makes.
+
 ## Where this sits
 
 At about 15.8k realistic and 25k raw single-core, an interpreted register VM running a user-space

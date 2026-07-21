@@ -373,7 +373,10 @@ fn position_in(order: &[usize], v: usize) -> usize {
 /// target label sits earlier in the stream, spanning `[label, jump]`. A statement's depth is how
 /// many such spans contain it, so nested loops read as deeper. Used to weight accesses when choosing
 /// spill victims.
-fn loop_depths(ir: &[TypedIRInstruction]) -> Vec<usize> {
+/// The instruction ranges of loops, as `(header index, back-jump index)` for each back-edge (a jump
+/// to an earlier label). An index inside such a range can re-execute, so a variable read there may be
+/// read again on a later iteration, which is what makes a linear last-use unsound as a move signal.
+fn loop_ranges(ir: &[TypedIRInstruction]) -> Vec<(usize, usize)> {
     let mut label_index: HashMap<String, usize> = HashMap::new();
     for (i, instr) in ir.iter().enumerate() {
         if let TypedIRStmt::Label(name) = &instr.kind {
@@ -397,7 +400,11 @@ fn loop_depths(ir: &[TypedIRInstruction]) -> Vec<usize> {
             }
         }
     }
+    back_edges
+}
 
+fn loop_depths(ir: &[TypedIRInstruction]) -> Vec<usize> {
+    let back_edges = loop_ranges(ir);
     (0..ir.len())
         .map(|idx| {
             back_edges
@@ -574,8 +581,35 @@ fn for_each_stmt_read(stmt: &TypedIRStmt, f: &mut impl FnMut(usize)) {
 /// in `lower_body`/`lower_expr_to_bytecode_stage_one`.
 pub fn analyze_rc_elision(ir: &[TypedIRInstruction]) -> RcElisionReport {
     let last = last_real_use(ir);
+    let loops = loop_ranges(ir);
+    // Every index at which each variable is defined (written), used to tell a per-iteration
+    // temporary from a loop-carried variable.
+    let mut defs: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, instr) in ir.iter().enumerate() {
+        if let Some(v) = stmt_def_var(&instr.kind) {
+            defs.entry(v).or_default().push(i);
+        }
+    }
     let mut r = RcElisionReport::default();
-    let is_movable = |v: usize, i: usize| last.get(&v) == Some(&i);
+    // A retain is a move only if the source's last real use is here and, for every loop enclosing
+    // this use, the source is also defined inside that loop at or before the use. A variable carried
+    // in from outside a loop is live across the back-edge, so its last linear use is not a move.
+    let is_movable = |v: usize, i: usize| -> bool {
+        if last.get(&v) != Some(&i) {
+            return false;
+        }
+        for &(start, end) in &loops {
+            if start <= i && i <= end {
+                let defined_in_loop = defs
+                    .get(&v)
+                    .is_some_and(|ds| ds.iter().any(|&d| start <= d && d <= i));
+                if !defined_in_loop {
+                    return false;
+                }
+            }
+        }
+        true
+    };
     for (i, instr) in ir.iter().enumerate() {
         match &instr.kind {
             // Aliasing `q = p` retains the copied reference.
@@ -1789,6 +1823,98 @@ mod codegen_tests {
         let (ast, parse_errors) = parse_program(&mut stream);
         assert!(parse_errors.is_empty(), "parse errors: {parse_errors:?}");
         analyze_ast_with_opts(&ast, AnalysisOptions::default())
+    }
+
+    /// Compile `src`, then run the reference-count elision analysis on one function's IR. Function
+    /// names are mangled by parameter types, so a bare name matches its mangled form. Use "main" for
+    /// the top-level body.
+    fn rc_report_for(src: &str, fn_name: &str) -> super::RcElisionReport {
+        let ctx = analyze_source(src);
+        assert!(!ctx.errors().is_fatal(), "compile errors: {:?}", ctx.errors());
+        if fn_name == "main" {
+            return super::analyze_rc_elision(&ctx.main_function().body);
+        }
+        let mangled = format!("{fn_name}$");
+        let func = ctx
+            .functions()
+            .iter()
+            .find(|f| f.name == fn_name || f.name.starts_with(&mangled))
+            .unwrap_or_else(|| panic!("no function named {fn_name}"));
+        super::analyze_rc_elision(&func.body)
+    }
+
+    const RC_SINK: &str = "def sink(s: String) -> Int:\n    return len(s)\n\n";
+
+    #[test]
+    fn rc_call_arg_last_use_is_movable() {
+        // `x`'s only use is the call, so passing it is a move: the retain is elidable.
+        let r = rc_report_for(
+            &format!("{RC_SINK}def caller() -> Int:\n    let x = \"ab\"\n    return sink(x)\n"),
+            "caller",
+        );
+        assert_eq!(r.call_arg_total, 1, "one reference argument");
+        assert_eq!(r.call_arg_movable, 1, "its last use is the call, so movable");
+    }
+
+    #[test]
+    fn rc_value_used_after_is_not_movable() {
+        // `x` is passed twice, so the first pass is not a move (it is still live), only the last.
+        let r = rc_report_for(
+            &format!("{RC_SINK}def twice() -> Int:\n    let x = \"ab\"\n    let a = sink(x)\n    let b = sink(x)\n    return a + b\n"),
+            "twice",
+        );
+        assert_eq!(r.call_arg_total, 2, "two reference arguments");
+        assert_eq!(r.call_arg_movable, 1, "only the last use is a move");
+    }
+
+    #[test]
+    fn rc_loop_carried_is_not_movable() {
+        // `x` is read every iteration, so it is live across the back-edge: its last linear use inside
+        // the loop is NOT a move. A linear last-use analysis would wrongly mark it movable.
+        let r = rc_report_for(
+            &format!("{RC_SINK}def loopy() -> Int:\n    let x = \"ab\"\n    let total = 0\n    let i = 0\n    while i < 2:\n        total = total + sink(x)\n        i = i + 1\n    return total\n"),
+            "loopy",
+        );
+        assert_eq!(r.call_arg_total, 1, "one reference argument, in the loop");
+        assert_eq!(
+            r.call_arg_movable, 0,
+            "a loop-carried variable is live across iterations, so it must not be counted movable"
+        );
+    }
+
+    #[test]
+    fn rc_aliasing_last_use_is_movable() {
+        // `let b = a` with `a` dead afterward is a move of the reference into `b`. `a` is a parameter
+        // so it is not a folded constant (a literal aliasing would fold away and emit no retain).
+        let r = rc_report_for(
+            "def f(a: String) -> Int:\n    let b = a\n    return len(b)\n",
+            "f",
+        );
+        assert_eq!(r.alias_total, 1, "one aliasing copy");
+        assert_eq!(r.alias_movable, 1, "the source is dead after, so it is a move");
+    }
+
+    #[test]
+    fn rc_field_store_is_kept_not_movable() {
+        // Storing a reference into a struct field makes the struct share it, an escape that stays
+        // counted rather than becoming a move.
+        let r = rc_report_for(
+            "type Box:\n    v: String\n\ndef setit(b: Box, s: String):\n    b.v = s\n",
+            "setit",
+        );
+        assert_eq!(r.aggregate_store_kept, 1, "the field store is a kept escape");
+        assert_eq!(r.call_arg_movable, 0, "no movable call argument here");
+    }
+
+    #[test]
+    fn rc_indexed_load_is_kept() {
+        // A loaded element is a borrowed reference into a live collection, a genuine new reference
+        // that stays counted.
+        let r = rc_report_for(
+            "def geti(arr: Array[String]) -> Int:\n    let x = arr[0]\n    return len(x)\n",
+            "geti",
+        );
+        assert_eq!(r.indexed_load_kept, 1, "the element load is a kept borrow");
     }
 
     #[test]

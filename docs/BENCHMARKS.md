@@ -104,5 +104,5 @@ For glue/scripting workloads (I/O-bound, modest compute), a ~3–4 ns/op interpr
 - **End-to-end execution of a parsed program** is not benchable yet: the front-end produces an
   AST, but **function calls / definitions are unimplemented** (the IR/bytecode `Call`/`Return`
   paths are `todo!()` stubs, `builtin_*` are empty, and there are no `fn` definitions). Once
-  the functions milestone lands (see `solid-snake-compiler/plans/FUNCTIONS.md`), we can bench a
+  the functions milestone lands (see `plans/FUNCTIONS.md`), we can bench a
   realistic source-to-result pipeline and a proper op-mix.

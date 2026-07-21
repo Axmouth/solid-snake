@@ -5,8 +5,8 @@ bytecode, register allocation with spilling, control-flow lowering, and constant
 It is the target for the function-milestone codegen slices (see FUNCTIONS.md) and beyond.
 
 Companion: parser side is PARSER.md, IR/runtime substrate is
-`../../solid-snake-vm/plans/memory/`, optimization is
-`../../solid-snake-vm/plans/REWRITE_ENGINE.md`.
+`../../plans/memory/`, optimization is
+`../../plans/REWRITE_ENGINE.md`.
 
 ## Guiding order
 

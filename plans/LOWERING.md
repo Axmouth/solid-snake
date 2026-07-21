@@ -4,7 +4,7 @@ This defines a better shape for the AST-to-bytecode middle, before function code
 on top of it. The goal is to rework the layers, or stand up a cleaner pipeline alongside the
 current one, so functions, optimization, and good diagnostics have a sound base. Companion to
 CODEGEN.md (register allocation and final emission) and
-`../../solid-snake-vm/plans/REWRITE_ENGINE.md` (optimization passes).
+`../../plans/REWRITE_ENGINE.md` (optimization passes).
 
 ## Current layers, as they are
 

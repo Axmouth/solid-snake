@@ -120,7 +120,7 @@ inline handlers.
   selection (boxed vs direct picked once per call) is viable at **zero per-instruction cost**,
   but only fits once the function-table call model exists (a flag in `CodeObj`, branched per
   call, dispatching into one of two monomorphic loops). Deferred to that work — see
-  [plans RUNTIME_DESCRIPTORS §6-7](../solid-snake-vm/plans/memory/RUNTIME_DESCRIPTORS.md).
+  [plans RUNTIME_DESCRIPTORS §6-7](../plans/memory/RUNTIME_DESCRIPTORS.md).
 - **Caveat:** closure-threading is a legitimate design (stepping stone toward tail-call
   threading). The big multiples are inherent interpreter overhead, addressed later by
   JIT/superinstructions (`FUSED.md`) — dispatch choice is a wash by comparison.
@@ -160,7 +160,7 @@ The real problems:
    this by always initializing, but it's latent.
 
 - **Suggested direction:** a function table with `nlocals` so frames are sized to actual use
-  ([plans RUNTIME_DESCRIPTORS §6-7](../solid-snake-vm/plans/memory/RUNTIME_DESCRIPTORS.md)), or a
+  ([plans RUNTIME_DESCRIPTORS §6-7](../plans/memory/RUNTIME_DESCRIPTORS.md)), or a
   flat register-window arena (`Vec<u64>` + sliding base). Either kills the reservation and the
   128 MiB realloc steps, shrinks the cache footprint, and removes the stale-register footgun.
 - **Honest payoff:** big wins on memory + growth smoothness + the correctness footgun; only

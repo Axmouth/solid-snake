@@ -25,7 +25,7 @@ means implementing functions across the whole pipeline.
 
 Follow the VM's existing model (README): `CallFunction addr` slides the frame. Caller places
 args in `R1..Rn`, reads result from `R0`. `R0`=return, `R1..`=args, `R3` scratch. (The
-descriptor/function-table design in `../../solid-snake-vm/plans/memory/RUNTIME_DESCRIPTORS.md`
+descriptor/function-table design in `../../plans/memory/RUNTIME_DESCRIPTORS.md`
 is the eventual upgrade (`nlocals`-sized frames, `FuncId` table) but v1 can use the current
 address-based `CallFunction` + label resolution that the bytecode preprocessor already does.)
 

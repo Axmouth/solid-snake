@@ -66,7 +66,7 @@ these as opcodes (`Allocate`, `Memcpy`, the inline string-concat sequence emitte
 `bytecode_gen`). Native code needs them as a linked runtime library, where those become runtime
 calls rather than instruction sequences.
 
-This is the same memory-model work already on the roadmap (see `../../solid-snake-vm/plans/memory/`).
+This is the same memory-model work already on the roadmap (see `../../plans/memory/`).
 It argues for building the runtime as a shared library that both the VM and a native backend call
 into, rather than encoding the semantics twice. That also keeps memory management invisible to
 the end programmer as a single implementation that cannot drift between two backends.

@@ -125,7 +125,7 @@ keeps a future native or C compilation target on the table.
 
 ## Design notes and roadmap
 
-Design work happens in docs before code. `solid-snake-compiler/plans/` holds the detailed plans and the
+Design work happens in docs before code. `plans/` holds the detailed plans and the
 reasoning behind them, each written to be read cold:
 
 - `IO_DESIGN.md`: the I/O and concurrency model (readiness-based, colorless, thin primitives).

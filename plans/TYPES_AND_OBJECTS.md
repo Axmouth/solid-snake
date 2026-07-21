@@ -3,7 +3,7 @@
 Design direction for the next breadth arc: user-defined types (structs/records), an interface
 mechanism, and how both lower to heap objects and engage the memory model. This is a direction
 document to assess, not a spec to implement blindly. Companion to LOWERING.md, CODEGEN.md,
-BUILTINS.md, and the memory design in `../../solid-snake-vm/plans/memory/`.
+BUILTINS.md, and the memory design in `../../plans/memory/`.
 
 ## Why this arc, and why now
 
@@ -206,7 +206,7 @@ just another `Iterable`.
 
 Structs are where RC plus cycle collection start mattering, and the guiding principle stays:
 memory management is invisible to the end programmer, with explicit controls strictly opt-in (see
-`../../solid-snake-vm/plans/memory/OVERVIEW.md` and the invisible-memory principle).
+`../../plans/memory/OVERVIEW.md` and the invisible-memory principle).
 
 Baseline: reference-typed values are reference counted. Assignment and passing bump the count,
 drops release it, and the descriptor tells the runtime which fields are references to release

@@ -63,7 +63,7 @@ retroactive conformance), variadic `print` (Int/Float/Bool/String), `read_int()`
 from input, and reference counting for structs and strings (construction, recursive free, field- and
 variable-overwrite release). Detailed milestone sections are below.
 
-Methods, protocols, and extend (`solid-snake-compiler/plans/INTERFACES.md`): a method is hoisted to
+Methods, protocols, and extend (`plans/INTERFACES.md`): a method is hoisted to
 a top-level function `Type.method` with `self` typed as the owning type, reusing the whole function
 pipeline. `receiver.method(args)` resolves statically. Conformance is checked by matching name,
 explicit parameter types, and return type. The ownership gate is trivial in a single program (the
@@ -74,7 +74,7 @@ bit set (`FUNC_BUILTIN_FLAG`, `BuiltinFn` registry in `solid-snake-vm/src/opcode
 in `callfn` to native handlers in `executor/interpreted/builtins.rs` that read args from R1.. and
 write R0. `print` lowers to `Write*` builtins and the typed print opcodes are retired. Input mirrors
 `OutputSink` via `InputSource` (Stdin/Buffer/Forward/Empty) on the executor. The design is in
-`solid-snake-vm/plans/INSTRUCTION_SET_DOCTRINE.md` and `plans/BUILTIN_FUNCS.md`. The typed `Write*`
+`plans/INSTRUCTION_SET_DOCTRINE.md` and `plans/BUILTIN_FUNCS.md`. The typed `Write*`
 and the parse in `ReadInt` are documented native intermediates, meant to become language std
 functions over the raw `Write`/`ReadLine` once formatting is expressible.
 
@@ -100,7 +100,7 @@ Arrays are done: literal `[a, b, c]`, indexing `arr[i]` (bounds-checked, out-of-
 and reference counting including reference elements (the VM `Descriptor` gained `array_elem_ref` so
 `release_cascade` traces inline elements). Arrays are fixed-size (inline elements after the header).
 
-`for` over anything is unified through the iterator protocol (`solid-snake-compiler/plans/GENERIC_TYPES.md`).
+`for` over anything is unified through the iterator protocol (`plans/GENERIC_TYPES.md`).
 `for x in seq:` desugars to `let it = <iter>; while it.has_next(): let x = it.next(); body`, one path
 for every iterable. A user iterable supplies `iter()`. Arrays and lists get prelude generic iterators
 `ArrayIter[T]` / `ListIter[T]` (built on `len` and indexing), constructed at the loop since the
@@ -122,7 +122,7 @@ registration during lowering never shifts ids. A parameterized type reference is
 never reaches codegen.
 
 Overloading covers free functions and methods, by parameter types, with concrete overloads
-specializing generics (`solid-snake-compiler/plans/FUNCTIONS.md`).
+specializing generics (`plans/FUNCTIONS.md`).
 
 Runtime strings and formatting are done (Phase A of `plans/ROADMAP_GENERICS_STDLIB.md`). A `--no-opt`
 flag (`AnalysisOptions { fold_constants }`, threaded through `compile_with_opts`/`analyze_ast_with_opts`)
@@ -154,7 +154,7 @@ iteration are not built yet.
 `let`-type annotations (`let x: T = expr`) parse an optional declared type, checked against the
 initializer and used as a construction hint (this is what unblocks the empty `list()`/`map()`).
 
-Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` and
+Open work, in priority order (see `plans/GENERIC_TYPES.md` and
 `ROADMAP_GENERICS_STDLIB.md`):
 
 1. Phase B, std lib assembly: grow the prelude into a small embedded std tree, move `Write*`/`ReadInt`
@@ -168,7 +168,7 @@ Open work, in priority order (see `solid-snake-compiler/plans/GENERIC_TYPES.md` 
    scoped in `plans/GENERIC_TYPES.md`. The inference engine and module extractions are done.
 5. Dynamic dispatch (vtables). List polish already noted above.
 
-Function overloading is done (`solid-snake-compiler/plans/FUNCTIONS.md`): free functions overload by
+Function overloading is done (`plans/FUNCTIONS.md`): free functions overload by
 parameter types, resolved by exact match (no conversions), with a concrete overload specializing a
 generic of the same name (concrete-then-generic). The prelude now has `range(n)` and
 `range(start, stop)` (a `start > stop` range is empty). Methods stay single dispatch for now, and
@@ -274,7 +274,7 @@ land.
 The next breadth arc is types, objects/structs, and an interface mechanism, which also gives the
 memory model real work. `for`/range is deliberately deferred until range is a real type and
 iteration goes through an interface, so it generalizes instead of being a one-off. Design and the
-settled nominal-vs-structural model are in `solid-snake-compiler/plans/TYPES_AND_OBJECTS.md`.
+settled nominal-vs-structural model are in `plans/TYPES_AND_OBJECTS.md`.
 
 Structs (nominal) work end to end (`d12c2a9`): `type Point:` with indented fields parses to an
 ordered `StructDef`, `collect_struct_decls` registers a layout (descriptor id, per-field offsets),
@@ -355,13 +355,13 @@ error past the cap, rather than heap arg-spilling). Deeper F4 (variable-width fr
 - Deps: criterion 0.8, logos 0.16 (greedy-dot fix), strum 0.28, plus in-range updates.
 - Doc hygiene: instruction docs regenerated, `main.rs` no longer rewrites them on run, redundant
   top-level `INSTRUCTIONS.md` deleted (canonical is `solid-snake-vm/INSTRUCTIONS.md`).
-- Parser refactor (`solid-snake-compiler/plans/PARSER.md`): iterative precedence via shunting
+- Parser refactor (`plans/PARSER.md`): iterative precedence via shunting
   yard, non-self combinator toolkit (`parser/combinator.rs`), `MAX_NESTING_DEPTH` guard for
   blocks, dead `Parse` trait removed, fully iterative marker-based grouping (no recursion).
 - Function front-end (parsing only): `fn`, `return`, `->` tokens, postfix call parsing, `fn`
   definition parsing, `return` parsing. AST nodes, pretty-printing, and tests in place.
 - Plans authored or mined: architecture audit (`docs/ARCHITECTURE_AUDIT.md`), benchmark report
-  (`docs/BENCHMARKS.md`), memory and runtime design (`solid-snake-vm/plans/memory/` plus
+  (`docs/BENCHMARKS.md`), memory and runtime design (`plans/memory/` plus
   `DESIGN_NOTES.md`), `PARSER.md`, `FUNCTIONS.md`, `CODEGEN.md`, `REWRITE_ENGINE.md`,
   `LOWERING.md`.
 

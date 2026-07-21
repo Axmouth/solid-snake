@@ -2,7 +2,7 @@
 
 **Status:** design spec for refactoring the compiler's parser. This is a **refactor, not a
 restart**. Most of the foundation already exists and the 153 passing parser tests are the
-safety net. Companion to the VM plans under `../../solid-snake-vm/plans/`.
+safety net. Companion to the VM plans under `../../plans/`.
 
 ## Goals
 

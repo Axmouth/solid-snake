@@ -2,7 +2,7 @@
 
 The design for behavior abstraction: protocols, methods, conformance, and how generics use them.
 Companion to TYPES_AND_OBJECTS.md (nominal structs and structural records) and the descriptor and
-reference-counting design under `../../solid-snake-vm/plans/memory/`.
+reference-counting design under `../../plans/memory/`.
 
 ## One protocol system, nominal
 
@@ -122,7 +122,7 @@ representation.
 `Delete` (method `delete(self)`) is the finalizer protocol. A type implementing it has its
 `delete` method recorded as its `descriptor.finalizer`, run when the object is reclaimed at
 reference count zero. It is runtime-invoked only, never called directly. See
-`../../solid-snake-vm/plans/memory/DESCRIPTOR_TABLE.md` for how the finalizer fits the descriptor
+`../../plans/memory/DESCRIPTOR_TABLE.md` for how the finalizer fits the descriptor
 and the separation between automatic field release and custom cleanup.
 
 ## Build order

@@ -567,15 +567,15 @@ fn lower_expr_to_bytecode_stage_one(
         // TODO StoreArrayImmediate?
         TypedIRExpr::String(val) => {
             // TODO: Allocate string constants once and reuse them.
-            // The string object is built here, in the lowering: the compiler allocates it and writes
-            // the shared object header, then copies the literal's bytes into the content region. The
-            // machine holds no string layout, so `StoreConstantArray` copies raw bytes only (see
+            // The full string object image (header and content) is baked into the constant pool, and
+            // the literal is materialized by allocating a section and copying that image whole. The
+            // machine holds no string layout, it just copies an opaque blob (see
             // plans/INSTRUCTION_SET_DOCTRINE.md).
-            let bytes = val.as_bytes().to_vec();
-            let byte_len = bytes.len();
-            constants.push(bytes);
+            let image = string_object_image(val.as_bytes());
+            let total_size = image.len();
+            constants.push(image);
             let const_id = (constants.len() - 1) as u64;
-            let instrs = emit_string_literal(target_reg, const_id, byte_len, reg_alloc)?;
+            let instrs = emit_string_literal(target_reg, const_id, total_size, reg_alloc)?;
             instructions.extend(instrs);
         }
         TypedIRExpr::Binary { op, left, right } => {
@@ -1334,69 +1334,44 @@ fn maybe_spillage_table_init(
     Ok(instrs)
 }
 
-/// Materialize a string literal into `target_reg`: allocate a reference-counted string object and
-/// fill its header and content in the lowering, so the neutral ISA holds no string layout. The
-/// descriptor, refcount, and byte length are compile-time constants written here; `StoreConstantArray`
-/// then copies the literal's raw bytes into the content region. `byte_len` is the literal's byte
-/// length, known at compile time.
-pub fn emit_string_literal(
-    target_reg: u8,
-    const_id: u64,
-    byte_len: usize,
-    reg_alloc: &mut RegisterAllocator,
-) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+/// Build a string object's full image for the constant pool: the shared object header (descriptor, a
+/// reference count of 1, the byte length) at the object offsets, followed by the bytes. A literal is
+/// materialized by allocating a section and copying this whole image, so the machine writes no header
+/// fields and holds no string layout.
+pub fn string_object_image(bytes: &[u8]) -> Vec<u8> {
     use solid_snake_vm::executor::interpreted::opcode_impl::memory::{
         DESCRIPTOR_OFFSET, REFCOUNT_OFFSET, STRING_BYTES_OFFSET, STRING_DESCRIPTOR_ID,
         STRING_LENGTH_OFFSET,
     };
+    let mut image = vec![0u8; STRING_BYTES_OFFSET + bytes.len()];
+    image[DESCRIPTOR_OFFSET..DESCRIPTOR_OFFSET + 8]
+        .copy_from_slice(&STRING_DESCRIPTOR_ID.to_be_bytes());
+    image[REFCOUNT_OFFSET..REFCOUNT_OFFSET + 8].copy_from_slice(&1u64.to_be_bytes());
+    image[STRING_LENGTH_OFFSET..STRING_LENGTH_OFFSET + 8]
+        .copy_from_slice(&(bytes.len() as u64).to_be_bytes());
+    image[STRING_BYTES_OFFSET..].copy_from_slice(bytes);
+    image
+}
 
-    // Two scratch registers: a value to store and the field offset, reused across the header writes.
-    let scratch = reg_alloc.scratch_pool.take_n(2).ok_or_else(|| {
-        CompileError::internal_compiler_error("not enough scratch registers for string literal")
+/// Materialize a string literal into `target_reg`: allocate a section of `total_size` bytes and copy
+/// the literal's full object image (built into the constant pool by `string_object_image`) into it.
+/// The machine only allocates and copies an opaque blob, so it holds no string layout. `total_size`
+/// is the image's byte length, known at compile time.
+pub fn emit_string_literal(
+    target_reg: u8,
+    const_id: u64,
+    total_size: usize,
+    reg_alloc: &mut RegisterAllocator,
+) -> Result<Vec<UnprocessedInstruction>, CompileError> {
+    let size_reg = reg_alloc.scratch_pool.take().ok_or_else(|| {
+        CompileError::internal_compiler_error("no scratch register for string literal size")
     })?;
-    let [val, off] = match scratch.as_slice() {
-        [a, b] => [*a, *b],
-        _ => {
-            return Err(CompileError::internal_compiler_error(
-                "scratch pool returned the wrong number of registers",
-            ));
-        }
-    };
-
-    let mut instrs = vec![];
-
-    // Allocate header + content. The content length is known at compile time for a literal.
-    let total_size = (STRING_BYTES_OFFSET + byte_len) as u64;
-    instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), total_size)));
-    instrs.push(UnprocessedInstruction::Allocate((target_reg.into(), val.into())));
-
-    // Write one u64 header field: load the (constant) value, load its offset, store into the object.
-    let mut write_field = |field_offset: usize, value: u64| {
-        instrs.push(UnprocessedInstruction::LoadImmediateU64((val.into(), value)));
-        instrs.push(UnprocessedInstruction::LoadImmediateU64((
-            off.into(),
-            field_offset as u64,
-        )));
-        instrs.push(UnprocessedInstruction::StoreIndirectWithOffsetU64((
-            target_reg.into(),
-            val.into(),
-            off.into(),
-        )));
-    };
-    write_field(DESCRIPTOR_OFFSET, STRING_DESCRIPTOR_ID);
-    write_field(REFCOUNT_OFFSET, 1);
-    write_field(STRING_LENGTH_OFFSET, byte_len as u64);
-
-    // Copy the literal's bytes into the content region. The opcode copies raw bytes only.
-    instrs.push(UnprocessedInstruction::StoreConstantArray((
-        target_reg.into(),
-        STRING_BYTES_OFFSET as u64,
-        const_id,
-    )));
-
-    reg_alloc.scratch_pool.give_back(val);
-    reg_alloc.scratch_pool.give_back(off);
-
+    let instrs = vec![
+        UnprocessedInstruction::LoadImmediateU64((size_reg.into(), total_size as u64)),
+        UnprocessedInstruction::Allocate((target_reg.into(), size_reg.into())),
+        UnprocessedInstruction::StoreConstantArray((target_reg.into(), 0, const_id)),
+    ];
+    reg_alloc.scratch_pool.give_back(size_reg);
     Ok(instrs)
 }
 
